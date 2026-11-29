@@ -3,7 +3,7 @@ import { Link } from 'react-router-dom';
 import { useQuery } from '@tanstack/react-query';
 import { api } from '../lib/api';
 import type { QuotaStatus } from '../lib/types';
-import { formatDateTime, formatNumber, formatRelative, formatUSD, quotaTone } from '../lib/format';
+import { formatDateTime, formatQuotaValue, formatRelative, quotaTone } from '../lib/format';
 import { AsyncSection, Badge } from '../components/ui';
 import { t } from '../lib/i18n';
 import { Collection } from '../components/Collection';
@@ -117,7 +117,7 @@ export function QuotaPage(): ReactNode {
 
 function QuotaCard({ quota }: { quota: QuotaStatus }): ReactNode {
   const tone = quotaTone(quota.percent);
-  const format = (value: number) => (quota.unit === 'usd' ? formatUSD(value) : formatNumber(value));
+  const format = (value: number) => formatQuotaValue(quota.unit, value);
   const remaining = Math.max(0, quota.limit_value - quota.current_value);
 
   return (

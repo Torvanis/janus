@@ -59,7 +59,11 @@ func ParseTime(s string) time.Time {
 
 // Store is a handle on the gateway database.
 type Store struct {
-	db            *sql.DB
+	db *sql.DB
+	// ro is a separate read-only pool for long reporting reads on SQLite
+	// (nil on PostgreSQL and in-memory SQLite). See readDB.
+	ro            *sql.DB
+	optionsCache  *reportOptionsCache
 	tx            *sql.Tx
 	modelRevision *atomic.Uint64
 	dialect       Dialect
@@ -120,7 +124,7 @@ func OpenWithPool(ctx context.Context, url string, maxConns int) (*Store, error)
 		_ = db.Close()
 		return nil, fmt.Errorf("connect to database (%s): %w", dialect, err)
 	}
-	s := &Store{db: db, dialect: dialect, modelRevision: &atomic.Uint64{}}
+	s := &Store{db: db, dialect: dialect, modelRevision: &atomic.Uint64{}, optionsCache: newReportOptionsCache()}
 	if dialect == DialectSQLite {
 		for _, pragma := range []string{"PRAGMA journal_mode=WAL", "PRAGMA busy_timeout=5000", "PRAGMA foreign_keys=ON"} {
 			if _, err := db.ExecContext(ctx, pragma); err != nil {
@@ -132,6 +136,15 @@ func OpenWithPool(ctx context.Context, url string, maxConns int) (*Store, error)
 	if err := s.Migrate(ctx); err != nil {
 		_ = db.Close()
 		return nil, err
+	}
+	if dialect == DialectSQLite {
+		// Opened after migrations so WAL mode is already set on the file.
+		ro, err := openSQLiteReadPool(ctx, dsn)
+		if err != nil {
+			_ = db.Close()
+			return nil, err
+		}
+		s.ro = ro
 	}
 	return s, nil
 }
@@ -156,7 +169,12 @@ func (s *Store) Dialect() Dialect { return s.dialect }
 func (s *Store) DB() *sql.DB { return s.db }
 
 // Close releases the connection pool.
-func (s *Store) Close() error { return s.db.Close() }
+func (s *Store) Close() error {
+	if s.ro != nil {
+		_ = s.ro.Close()
+	}
+	return s.db.Close()
+}
 
 // Ping verifies connectivity for /readyz.
 func (s *Store) Ping(ctx context.Context) error { return s.db.PingContext(ctx) }

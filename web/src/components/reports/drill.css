@@ -1,0 +1,270 @@
+/* Row actions: a small dialog on wide screens, a bottom action sheet on phones. */
+.report-row-value {
+  all: unset;
+  cursor: pointer;
+  color: var(--janus-color-text-link);
+  text-decoration: underline;
+  text-decoration-style: dotted;
+  text-underline-offset: 0.2em;
+  overflow-wrap: anywhere;
+}
+.report-result .report-row-value {
+  border: 0;
+  background: none;
+  padding: 0;
+  color: var(--janus-color-text-link);
+}
+/* Touch screens: the value is a full 44 px tap target inside its cell. */
+@media (max-width: 600px), (pointer: coarse) {
+  .report-result .report-row-value {
+    display: inline-flex;
+    align-items: center;
+    min-height: 2.75rem;
+  }
+}
+.report-row-value:focus-visible {
+  outline: 2px solid var(--janus-color-border-focus);
+  outline-offset: 2px;
+  border-radius: 0.2rem;
+}
+.report-row-sheet-backdrop {
+  position: fixed;
+  inset: 0;
+  /* Above the sticky top bar and the phone tab bar (--janus-z-sticky). */
+  z-index: var(--janus-z-scrim, 600);
+  background: rgb(0 0 0 / 0.35);
+}
+/* The sheet is portaled to <body>, outside .report-result, so it carries its
+   own box sizing and control styles. */
+.report-row-sheet {
+  position: fixed;
+  z-index: var(--janus-z-modal, 810);
+  top: 18vh;
+  left: 50%;
+  transform: translateX(-50%);
+  box-sizing: border-box;
+  width: min(24rem, calc(100vw - 2rem));
+  max-height: 70dvh;
+  overflow-y: auto;
+  overscroll-behavior: contain;
+  display: grid;
+  gap: 0.75rem;
+  padding: 1rem;
+  border: 1px solid var(--janus-color-border-default);
+  border-radius: 0.75rem;
+  background: var(--janus-color-bg-surface-overlay, var(--janus-color-bg-surface));
+  color: var(--janus-color-text-primary);
+  box-shadow: var(--janus-shadow-md, 0 12px 30px rgb(0 0 0 / 0.18));
+  overflow-wrap: anywhere;
+}
+.report-row-sheet *,
+.report-row-sheet *::before,
+.report-row-sheet *::after {
+  box-sizing: border-box;
+}
+.report-row-sheet a,
+.report-row-sheet button,
+.report-row-sheet select {
+  border: 1px solid var(--janus-color-border-default);
+  background: var(--janus-color-bg-surface-raised);
+  color: var(--janus-color-text-primary);
+  padding: 0.5rem 0.75rem;
+  border-radius: 0.45rem;
+  font: inherit;
+  max-width: 100%;
+}
+.report-row-sheet a {
+  color: var(--janus-color-text-link);
+  text-decoration: none;
+}
+.report-row-sheet button:not(:disabled),
+.report-row-sheet select {
+  cursor: pointer;
+}
+.report-row-sheet button:disabled {
+  opacity: 0.45;
+}
+.report-row-sheet :is(button, a, select):focus-visible {
+  outline: 2px solid var(--janus-color-border-focus);
+  outline-offset: 3px;
+}
+/* Drag-handle grip: a visual cue for the phone sheet only. */
+.report-row-sheet-grip {
+  display: none;
+}
+.report-row-sheet h3,
+.report-row-sheet h4,
+.report-row-sheet p {
+  margin: 0;
+}
+.report-row-sheet h3 {
+  font-size: 1.05rem;
+}
+.report-row-sheet h4 {
+  font-size: var(--janus-text-sm, 0.875rem);
+  margin-bottom: 0.5rem;
+}
+.report-row-sheet-head {
+  display: flex;
+  justify-content: space-between;
+  align-items: flex-start;
+  gap: 0.75rem;
+}
+.report-row-sheet-head > div {
+  min-width: 0;
+}
+.report-row-sheet-kicker,
+.report-row-sheet-note {
+  color: var(--janus-color-text-secondary);
+  font-size: var(--janus-text-sm, 0.875rem);
+}
+.report-row-sheet-choices {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.5rem;
+}
+.report-row-sheet-more {
+  display: grid;
+  gap: 0.35rem;
+  margin-top: 0.6rem;
+  font-size: var(--janus-text-sm, 0.875rem);
+  color: var(--janus-color-text-secondary);
+}
+.report-row-sheet-links {
+  display: grid;
+  gap: 0.5rem;
+  justify-items: start;
+  border-top: 1px solid var(--janus-color-border-subtle);
+  padding-top: 0.75rem;
+}
+.report-row-sheet-links:empty {
+  display: none;
+}
+.report-row-sheet-error {
+  color: var(--janus-color-danger-fg);
+}
+.report-row-sheet .report-row-sheet-close {
+  border: 0;
+  background: none;
+  font-size: 1.4rem;
+  line-height: 1;
+  padding: 0.25rem 0.5rem;
+  min-width: 2.75rem;
+  min-height: 2.75rem;
+}
+.report-row-sheet button,
+.report-row-sheet select,
+.report-row-sheet a {
+  min-height: 2.75rem;
+}
+.report-row-sheet a {
+  display: inline-flex;
+  align-items: center;
+}
+@media (max-width: 600px) {
+  .report-row-sheet {
+    top: auto;
+    bottom: 0;
+    left: 0;
+    transform: none;
+    width: 100%;
+    max-height: 85dvh;
+    border-radius: 1rem 1rem 0 0;
+    border-bottom: 0;
+    padding: 0.5rem 1rem calc(1rem + env(safe-area-inset-bottom));
+  }
+  .report-row-sheet-grip {
+    display: block;
+    justify-self: center;
+    width: 2.5rem;
+    height: 0.25rem;
+    border-radius: 999px;
+    background: var(--janus-color-border-strong, var(--janus-color-border-default));
+  }
+  .report-row-sheet-choices button {
+    flex: 1 1 calc(50% - 0.5rem);
+  }
+  .report-row-sheet-links,
+  .report-row-sheet-links a,
+  .report-row-sheet-links button {
+    width: 100%;
+  }
+  .report-row-sheet-links a {
+    justify-content: center;
+  }
+}
+
+/* Drill-down breadcrumbs above a result: they wrap rather than overflow. */
+.report-drill-crumbs {
+  display: grid;
+  gap: 0.25rem;
+  min-width: 0;
+}
+.report-drill-crumbs ol {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 0.25rem 0.4rem;
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+.report-drill-crumbs li {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.4rem;
+  min-width: 0;
+  max-width: 100%;
+  overflow-wrap: anywhere;
+}
+.report-drill-crumbs li + li::before {
+  content: '›';
+  color: var(--janus-color-text-muted, var(--janus-color-text-secondary));
+}
+.report-drill-crumbs button {
+  border: 0;
+  background: none;
+  padding: 0.35rem 0;
+  min-height: 2.75rem;
+  color: var(--janus-color-text-link);
+  font: inherit;
+  text-align: left;
+  cursor: pointer;
+  text-decoration: underline;
+  text-underline-offset: 0.2em;
+}
+.report-drill-crumbs [aria-current='page'] {
+  font-weight: 600;
+}
+.report-drill-crumbs p {
+  margin: 0;
+  color: var(--janus-color-text-secondary);
+  font-size: var(--janus-text-sm, 0.875rem);
+}
+
+/* Saved-report actions on phones: the two primary actions and More share one
+   row; everything else is in the More sheet, with Delete set apart. */
+.report-library-actions-narrow {
+  flex-wrap: wrap;
+}
+.report-library-actions-narrow > .btn {
+  flex: 1 1 auto;
+  min-height: 2.75rem;
+}
+.report-library-sheet-actions {
+  display: grid;
+  gap: 0.5rem;
+}
+.report-library-sheet-actions button,
+.report-library-sheet-danger button {
+  width: 100%;
+  text-align: left;
+}
+.report-library-sheet-danger {
+  border-top: 1px solid var(--janus-color-border-subtle);
+  padding-top: 0.75rem;
+}
+.report-row-sheet .report-library-sheet-danger button {
+  border-color: var(--janus-color-danger-border);
+  color: var(--janus-color-danger-fg);
+}

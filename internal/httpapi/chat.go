@@ -36,12 +36,16 @@ import (
 const (
 	chatClientApp = "janus-chat"
 	// chatMaxCompare is how many models one message can be compared across.
-	chatMaxCompare       = 3
-	chatFlushEvery       = 500 * time.Millisecond
-	chatRunStaleAfter    = 30 * time.Second
-	chatReapEvery        = 15 * time.Second
-	chatLocalPollEvery   = 80 * time.Millisecond
-	chatRemotePollEvery  = 400 * time.Millisecond
+	chatMaxCompare      = 3
+	chatFlushEvery      = 500 * time.Millisecond
+	chatRunStaleAfter   = 30 * time.Second
+	chatReapEvery       = 15 * time.Second
+	chatLocalPollEvery  = 80 * time.Millisecond
+	chatRemotePollEvery = 400 * time.Millisecond
+	// chatStopPollEvery is how often the replica that owns live runs checks
+	// whether a stop was asked for on another replica (the stop flag in the
+	// database). Independent of token flow and of the tools a run is in.
+	chatStopPollEvery    = 250 * time.Millisecond
 	chatMaxMessageChars  = 200_000
 	chatUsageWaitTimeout = 5 * time.Second
 )
@@ -52,6 +56,8 @@ type chatRuntime struct {
 	runs map[string]*chatLiveRun
 	once sync.Once
 	host string
+	// watching: the stop watcher runs (only while there are live runs).
+	watching bool
 }
 
 type chatLiveRun struct {
@@ -754,10 +760,10 @@ func (s *Server) chatStartReply(r *http.Request, user *store.User, token *store.
 	// Fit the branch into the model's context window: the oldest turns go
 	// first, the new question always stays. The count is shown in the thread.
 	build := &chatHistoryBuild{s: s, vision: s.chatVision(ctx, user, model), model: model, user: user}
-	wire := s.chatHistory(ctx, build, byID, branchAtts, userMsgID)
 	var tools []string
 	var imageModel string
 	var assist chatAssist
+	var edit *chatEditPlan
 	imageRun := s.chatImageModel(ctx, model)
 	if !imageRun {
 		tools = s.chatToolsFor(ctx, c, model)
@@ -770,8 +776,19 @@ func (s *Server) chatStartReply(r *http.Request, user *store.User, token *store.
 		if group != "" {
 			assist.Ask = false // Compare: several models would each stop to ask
 		}
+		// Editing pictures: the branch's pictures get handles the model
+		// sees (only then; a chat with no edit model keeps its history).
+		if edit = s.chatEditPlanFor(ctx, user, c, tools, byID, branchAtts, userMsgID); edit != nil && len(edit.Refs.order) > 0 {
+			build.refs = edit.Refs
+		}
 	}
+	wire := s.chatHistory(ctx, build, byID, branchAtts, userMsgID)
 	sys := s.chatSystemPrompt(r, c)
+	if edit != nil && len(edit.Refs.order) == 0 {
+		// edit_image is offered only once there is a picture; say so, or
+		// the model tells the person it cannot edit pictures at all.
+		sys = strings.TrimSpace(sys + "\n\n" + chatEditLaterNote)
+	}
 	if assist.Memory {
 		if mem := s.chatMemoryPrompt(ctx, user.ID); mem != "" {
 			sys = strings.TrimSpace(sys + "\n\n" + mem)
@@ -824,13 +841,14 @@ func (s *Server) chatStartReply(r *http.Request, user *store.User, token *store.
 	rt.mu.Lock()
 	rt.runs[run.ID] = live
 	rt.mu.Unlock()
+	s.chatWatchStops()
 	if imageRun {
 		// An image model answers the message itself (no history: image
 		// endpoints take one description).
 		go s.runChatImage(runCtx, run, live, user, token, model, question, requestID)
 	} else {
 		go s.runChat(runCtx, run, live, user, token, chatRunPlan{Model: model, Effort: c.ReasoningEffort, Tools: tools,
-			ImageModel: imageModel, Assist: assist, Research: research, History: history, RequestID: requestID, Question: question})
+			ImageModel: imageModel, Edit: edit, Assist: assist, Research: research, History: history, RequestID: requestID, Question: question})
 	}
 	view.CompareGroup = group
 	warnings := build.warnings
@@ -881,8 +899,25 @@ func (s *Server) chatHistory(ctx context.Context, build *chatHistoryBuild, byID 
 			// its real kind. Text files it handed over come back in full
 			// (up to a budget) so the model can review or change them;
 			// larger ones, and images and media, are named, and
-			// read_file opens them.
-			out = append(out, build.generated(ctx, m, text, atts[m.ID]))
+			// read_file opens them. (Files made before a stop stay.)
+			g := build.generated(ctx, m, text, atts[m.ID])
+			if m.Status == store.ChatStatusStopped {
+				appendToolNote(&g, "\n\n"+s.chatStoppedNote(m, true))
+			}
+			out = append(out, g)
+			continue
+		}
+		if m.Role == store.ChatRoleAssistant && m.Status == store.ChatStatusStopped {
+			// A reply the user stopped stays in the context with a note,
+			// so the model knows the person cut it short (and does not
+			// pick it up again unasked). One stopped before any text is
+			// kept too: dropping it made the model answer the stopped
+			// question again as if nothing had happened.
+			if strings.TrimSpace(text) == "" {
+				out = append(out, chatWireMessage{Role: m.Role, Content: s.chatStoppedNote(m, false)})
+			} else {
+				out = append(out, chatWireMessage{Role: m.Role, Content: text + "\n\n" + s.chatStoppedNote(m, true)})
+			}
 			continue
 		}
 		if m.Role == store.ChatRoleAssistant && m.Status == store.ChatStatusComplete {
@@ -903,6 +938,58 @@ func (s *Server) chatHistory(ctx context.Context, build *chatHistoryBuild, byID 
 		out = append(out, chatWireMessage{Role: m.Role, Content: text})
 	}
 	return out
+}
+
+// chatStoppedNote is how a later turn's model learns that the user stopped
+// a reply: after its partial text (answered), or as the whole turn when it
+// had written nothing. It names the tool that was running, if any.
+func (s *Server) chatStoppedNote(m *store.ChatMessage, answered bool) string {
+	while := ""
+	if e := s.chatDecodeExtras(m.ExtrasEnc); e != nil {
+		for _, a := range e.Activity {
+			if a.Status == chatActivityStopped || a.Status == "searching" {
+				while = chatStoppedWhile(a.Type)
+			}
+		}
+	}
+	if while != "" {
+		while = ", while it was " + while
+	}
+	if answered {
+		return "[The user stopped this reply before it finished" + while + ". Do not continue or repeat it unless they ask.]"
+	}
+	return "(The user stopped this reply before it answered" + while + ". Do not answer that message now unless they ask again; respond to what they say next.)"
+}
+
+// chatStoppedWhile names what a tool was doing, for chatStoppedNote.
+func chatStoppedWhile(tool string) string {
+	switch tool {
+	case store.ChatToolImage:
+		return "making a picture"
+	case chatEditImageTool:
+		return "editing a picture"
+	case store.ChatToolVideo:
+		return "making a video"
+	case "watch":
+		return "watching a video"
+	case store.ChatToolMusic:
+		return "making music"
+	case store.ChatToolWebSearch, "x_search":
+		return "searching the web"
+	case store.ChatToolWebFetch:
+		return "reading a web page"
+	case store.ChatToolFile:
+		return "writing a file"
+	case chatReadFileTool:
+		return "reading a file"
+	case chatSearchChatsTool, chatReadChatTool, chatReadChatFileTool:
+		return "looking through earlier chats"
+	case "transcribe":
+		return "transcribing a recording"
+	case "code_execution":
+		return "running code"
+	}
+	return "using a tool"
 }
 
 // --- the run -----------------------------------------------------------------
@@ -1097,7 +1184,7 @@ func (s *Server) runChat(ctx context.Context, run *store.ChatRun, live *chatLive
 		hosted = append(hosted, t)
 	}
 	box := &chatToolbox{s: s, run: run, live: live, user: user, token: token, plan: plan, search: janusSearch,
-		image: plan.ImageModel != "" && slices.Contains(tools, store.ChatToolImage), maxSearch: chatMaxSearchRounds}
+		image: plan.ImageModel != "" && slices.Contains(tools, store.ChatToolImage), maxSearch: chatMaxSearchRounds, borrowed: map[string]bool{}}
 	box.judge = s.chatToolJudgeFor(ctx, user, plan, live)
 	// Sound and video this model cannot take become text first.
 	box.convertMedia(ctx, history)
@@ -1246,6 +1333,15 @@ func (s *Server) runChat(ctx context.Context, run *store.ChatRun, live *chatLive
 			s.alertChatFailure(model, code, msg)
 		}(m.ErrorCode, m.ErrorMessage)
 	}
+	if status == store.ChatStatusStopped {
+		// A stop shows at once on every replica (the reply's row and the
+		// run): the usage of what was generated before it is attached
+		// below, which can take a few seconds.
+		s.chatPersist(live, content, reasoning, status)
+		sbg, scancel := context.WithTimeout(context.Background(), 5*time.Second)
+		_ = s.Store.FinishChatRun(sbg, run.ID, status)
+		scancel()
+	}
 	s.chatAttachUsage(ctx, m, requestID)
 	s.chatPersist(live, content, reasoning, status)
 	bg, cancel := context.WithTimeout(context.Background(), 5*time.Second)
@@ -1342,7 +1438,7 @@ func (s *Server) chatAttachUsage(ctx context.Context, m *store.ChatMessage, requ
 	}
 	m.TokensOutPerSecond, m.LatencyMs, m.TTFBMs = first.TokensOutPerSecond, first.LatencyMs, first.TTFBMs
 	m.ServedModel = first.ModelName
-	if m.ErrorCode == "" && first.ErrorCode != "" && first.HTTPStatus >= 400 {
+	if m.ErrorCode == "" && first.ErrorCode != "" && store.IsErrorStatus(first.HTTPStatus) {
 		m.ErrorCode = first.ErrorCode
 	}
 }
@@ -1504,6 +1600,54 @@ func (s *Server) handleChatEvents(w http.ResponseWriter, r *http.Request) {
 		case <-time.After(poll):
 		}
 	}
+}
+
+// chatWatchStops makes sure this replica watches its live runs for a stop
+// asked on any replica. Stop requests land on whichever pod the load
+// balancer picks; the owning pod sees the flag within chatStopPollEvery
+// whatever the run is doing (waiting for a first token, streaming, or
+// inside a slow tool that makes no gateway call), and cancels the run's
+// context, which closes the upstream request. The watcher ends when the
+// replica has no live runs.
+func (s *Server) chatWatchStops() {
+	rt := s.chatRT()
+	rt.mu.Lock()
+	if rt.watching {
+		rt.mu.Unlock()
+		return
+	}
+	rt.watching = true
+	rt.mu.Unlock()
+	go func() {
+		tick := time.NewTicker(chatStopPollEvery)
+		defer tick.Stop()
+		for range tick.C {
+			rt.mu.Lock()
+			if len(rt.runs) == 0 {
+				rt.watching = false
+				rt.mu.Unlock()
+				return
+			}
+			ids := make([]string, 0, len(rt.runs))
+			for id := range rt.runs {
+				ids = append(ids, id)
+			}
+			rt.mu.Unlock()
+			ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
+			stop, err := s.Store.ChatRunsToStop(ctx, ids)
+			cancel()
+			if err != nil {
+				continue
+			}
+			rt.mu.Lock()
+			for _, id := range stop {
+				if live := rt.runs[id]; live != nil {
+					live.cancel()
+				}
+			}
+			rt.mu.Unlock()
+		}
+	}()
 }
 
 func (s *Server) handleChatStop(w http.ResponseWriter, r *http.Request) {

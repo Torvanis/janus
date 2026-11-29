@@ -1,0 +1,283 @@
+/* Report builder controls: chips, period, filters, size preview.
+   Everything wraps at 390 px; nothing sets a fixed width wider than a phone. */
+.report-chip-field,
+.report-date-range,
+.report-top-n {
+  min-width: 0;
+  margin: 0;
+  padding: 0;
+  border: 0;
+}
+.report-chip-field > legend,
+.report-date-range > legend {
+  padding: 0;
+  margin-bottom: 6px;
+  font-weight: 600;
+  font-size: var(--janus-text-sm);
+}
+.report-chips {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+  min-width: 0;
+}
+.report-chip {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  min-height: 36px;
+  max-width: 100%;
+  padding: 4px 12px 4px 8px;
+  border-radius: 999px;
+  border: 1px solid var(--janus-color-border-strong);
+  background: var(--janus-color-bg-surface-overlay);
+  color: var(--janus-color-text-primary);
+  font: inherit;
+  font-size: var(--janus-text-sm);
+  text-align: left;
+  overflow-wrap: anywhere;
+  cursor: pointer;
+}
+.report-chip:focus-visible {
+  outline: 2px solid var(--janus-color-border-focus);
+  outline-offset: 2px;
+}
+.report-chip.is-on {
+  border-color: var(--janus-color-primary-border, var(--janus-color-border-focus));
+  background: var(--janus-color-primary-subtle, var(--janus-color-bg-surface-overlay));
+  color: var(--janus-color-primary-on-subtle, var(--janus-color-text-primary));
+  font-weight: 600;
+}
+.report-chip.is-unknown {
+  border-style: dashed;
+}
+.report-chip-mark {
+  display: inline-flex;
+  justify-content: center;
+  width: 1em;
+  flex: 0 0 auto;
+}
+.report-grouping-chip {
+  cursor: default;
+  padding-right: 4px;
+}
+.report-chip-order {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  min-width: 20px;
+  height: 20px;
+  border-radius: 999px;
+  background: var(--janus-color-bg-sunken);
+  font-size: var(--janus-text-xs);
+  flex: 0 0 auto;
+}
+.report-chip-remove {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  min-width: 28px;
+  min-height: 28px;
+  border: 0;
+  border-radius: 999px;
+  background: none;
+  color: var(--janus-color-text-muted);
+  font: inherit;
+  cursor: pointer;
+}
+.report-chip-remove:focus-visible {
+  outline: 2px solid var(--janus-color-border-focus);
+}
+.report-inline-field {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+  margin-top: 8px;
+  min-width: 0;
+}
+.report-inline-field > .input {
+  width: auto;
+  max-width: 100%;
+  min-width: 0;
+}
+.report-period {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  min-width: 0;
+}
+.report-date-range-inputs {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: flex-end;
+  gap: 8px 12px;
+  min-width: 0;
+}
+.report-date-range-inputs > .field {
+  flex: 1 1 140px;
+  min-width: 0;
+}
+.report-filter {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  min-width: 0;
+}
+.report-top-n-inputs {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0 12px;
+  min-width: 0;
+}
+.report-top-n-count {
+  max-width: 8rem;
+}
+/* One line high while checking, so the page does not jump. */
+.report-preview {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+  min-height: 1.75rem;
+  min-width: 0;
+  font-size: var(--janus-text-sm);
+  overflow-wrap: anywhere;
+}
+.report-preview-checking {
+  color: var(--janus-color-text-muted);
+}
+.report-preview.is-refused {
+  padding: 8px 12px;
+  border-left: 3px solid var(--janus-color-warning-border, var(--janus-color-border-strong));
+  background: var(--janus-color-bg-sunken);
+  border-radius: 6px;
+}
+.report-preview-problem {
+  flex: 1 1 220px;
+  min-width: 0;
+}
+
+/* Comparison and run-time question settings */
+.report-compare,
+.report-parameters {
+  border: 0;
+  padding: 0;
+  margin: 0;
+  display: grid;
+  gap: 0.5rem;
+  min-width: 0;
+}
+.report-compare legend,
+.report-parameters legend {
+  font-weight: 600;
+  padding: 0;
+  margin-bottom: 0.25rem;
+}
+.report-compare-body {
+  display: grid;
+  gap: 0.75rem;
+  grid-template-columns: repeat(auto-fit, minmax(min(100%, 14rem), 1fr));
+  align-items: end;
+}
+.report-compare-body .field-hint,
+.report-compare-body .report-date-range-inputs {
+  grid-column: 1 / -1;
+}
+/* Two dates need no more than a phone's width, even on a wide screen. */
+.report-compare-body .report-date-range-inputs {
+  max-width: 30rem;
+}
+.report-parameters label,
+.report-compare > label {
+  gap: 0.5rem;
+  min-height: 44px;
+}
+.report-parameter-form {
+  min-width: 0;
+}
+/* The threshold is a short number: size the box to it, with a % suffix. */
+.report-compare-threshold-input {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.375rem;
+}
+.report-compare-threshold-input > .input {
+  width: 7rem;
+  text-align: right;
+}
+
+/* Calculated columns: one bordered group per column; fields stack on a phone. */
+.report-calc {
+  display: grid;
+  gap: 0.75rem;
+  min-width: 0;
+}
+.report-calc > h3 {
+  margin: 0;
+}
+.report-calc-column {
+  display: grid;
+  gap: 0.4rem;
+  min-width: 0;
+  margin: 0;
+  padding: 0.75rem;
+  border: 1px solid var(--janus-color-border-subtle);
+  border-radius: 0.5rem;
+}
+.report-calc-column > legend {
+  padding: 0 0.25rem;
+  font-weight: 600;
+  font-size: var(--janus-text-sm);
+}
+.report-calc-field {
+  display: grid;
+  gap: 2px;
+  min-width: 0;
+}
+.report-calc-field .input {
+  width: 100%;
+  min-width: 0;
+}
+.report-calc-formula {
+  font-family: var(--janus-font-mono, ui-monospace, monospace);
+}
+.report-calc-row {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(12rem, 1fr));
+  gap: 0.5rem;
+  min-width: 0;
+}
+.report-calc-column .field-hint,
+.report-calc-column .field-error {
+  margin: 0;
+}
+.report-calc-remove {
+  justify-self: start;
+}
+/* Operations report settings (SLA targets, model change, unused days). */
+.report-ops-fieldset {
+  min-width: 0;
+  margin: 0;
+  padding: 0;
+  border: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+.report-ops-fieldset > legend {
+  padding: 0;
+  margin-bottom: 6px;
+  font-weight: 600;
+  font-size: var(--janus-text-sm);
+}
+.report-ops-inputs {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px 12px;
+  min-width: 0;
+}
+.report-ops-inputs > * {
+  flex: 1 1 160px;
+  min-width: 0;
+}

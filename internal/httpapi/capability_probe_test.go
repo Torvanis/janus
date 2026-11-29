@@ -130,10 +130,20 @@ func (h *harness) probeModel(t *testing.T, p *probedProvider, name, status strin
 	return m
 }
 
+// probeWait is a harness budget, not a product contract: the waits below
+// return as soon as the probe has finished or its usage rows are stored.
+// A probe is about twenty upstream calls, each metered by its own usage
+// insert, and its result is a store write queued behind them on the SQLite
+// test store's one writer; on a loaded CI runner every commit can wait on
+// fsync. A probe that takes 30 ms here took over 10 s in a FIPS CI job
+// whose store package ran twice its usual time, and holding the writer
+// for 12 s made a probe finish in 12.03 s.
+const probeWait = 90 * time.Second
+
 // probeDone waits for the model's probe to leave the running state.
 func (h *harness) probeDone(t *testing.T, id string) *store.Model {
 	t.Helper()
-	deadline := time.Now().Add(10 * time.Second)
+	deadline := time.Now().Add(probeWait)
 	for time.Now().Before(deadline) {
 		m, err := h.store.ModelByID(context.Background(), id)
 		if err != nil {
@@ -151,7 +161,7 @@ func (h *harness) probeDone(t *testing.T, id string) *store.Model {
 func probeUsage(t *testing.T, h *harness, want int) []*store.UsageEvent {
 	t.Helper()
 	var out []*store.UsageEvent
-	deadline := time.Now().Add(5 * time.Second)
+	deadline := time.Now().Add(probeWait)
 	for time.Now().Before(deadline) {
 		out = out[:0]
 		evs, _, _ := h.store.ListRequests(context.Background(), store.RequestFilter{Limit: 200, IncludeInternal: true})

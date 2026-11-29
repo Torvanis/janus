@@ -7,12 +7,32 @@
 .reports-workspace .card {
   padding: var(--janus-space-5, 24px);
 }
+/* One row of tabs at every width. On a narrow phone the row scrolls sideways
+   (the active tab is scrolled into view by Reports.tsx) instead of leaving
+   one tab alone on a second line. The inline padding keeps the focus ring
+   inside the scroll box; the negative margin keeps the tabs aligned. */
 .report-tabs {
   display: flex;
-  flex-wrap: wrap;
+  flex-wrap: nowrap;
   gap: 8px;
-  padding-block: 8px;
+  overflow-x: auto;
+  overscroll-behavior-x: contain;
+  scrollbar-width: none;
+  scroll-padding-inline: 8px;
+  padding: 8px 4px;
+  margin-inline: -4px;
   border-bottom: 1px solid var(--janus-color-border-default);
+}
+.report-tabs::-webkit-scrollbar {
+  display: none;
+}
+.report-tabs .btn {
+  flex: 0 0 auto;
+}
+.report-tabs .btn:focus-visible {
+  outline: 2px solid var(--janus-color-border-focus);
+  outline-offset: 2px;
+  box-shadow: none;
 }
 .report-grid {
   display: grid;
@@ -139,14 +159,190 @@
     align-items: flex-start;
   }
 }
-.reports-workspace .report-run-status {
-  text-transform: capitalize;
-}
 @media (max-width: 600px) {
   .reports-workspace .card {
     padding: 16px;
   }
+  .report-tabs {
+    gap: 4px;
+  }
+  /* Compact enough that all five tabs fit on a 390 px phone; narrower
+     screens scroll the row. */
   .report-tabs .btn {
     flex: 1 0 auto;
+    padding-inline: 8px;
+    font-size: var(--janus-text-xs);
   }
+}
+/* Run status, failures and history */
+.reports-workspace .report-run-problem {
+  margin: 0;
+  padding: 12px 16px;
+  border-left: 3px solid var(--janus-color-info-border, var(--janus-color-border-strong));
+  background: var(--janus-color-bg-sunken);
+  border-radius: 6px;
+  overflow-wrap: anywhere;
+}
+.reports-workspace .report-preflight {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  padding: 12px 16px;
+  border: 1px solid var(--janus-color-border-default);
+  border-left: 3px solid var(--janus-color-info-border, var(--janus-color-border-strong));
+  border-radius: 8px;
+  background: var(--janus-color-bg-sunken);
+  overflow-wrap: anywhere;
+}
+.reports-workspace .report-preflight p,
+.reports-workspace .report-preflight .report-preflight-title {
+  margin: 0;
+}
+.reports-workspace .report-preflight .report-preflight-title {
+  font-size: var(--janus-text-md);
+}
+.reports-workspace .report-runs-heading {
+  flex-wrap: wrap;
+  gap: 12px;
+}
+.reports-workspace .report-run-list {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+}
+.reports-workspace .report-run-row {
+  display: grid;
+  grid-template-columns: minmax(0, 1.6fr) minmax(0, 1.2fr) minmax(max-content, 0.6fr);
+  align-items: center;
+  gap: 8px 24px;
+  padding: 14px 0;
+  border-bottom: 1px solid var(--janus-color-border-default);
+}
+.reports-workspace .report-run-main {
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+.reports-workspace .report-run-main h3,
+.reports-workspace .report-run-main p {
+  margin: 0;
+}
+.reports-workspace .report-run-main h3 {
+  font-size: 1rem;
+}
+.reports-workspace .report-run-state {
+  margin-top: 2px;
+  font-size: 0.875rem;
+  font-weight: 600;
+}
+.reports-workspace .report-run-state-failed {
+  color: var(--janus-color-warning-fg);
+}
+.reports-workspace .report-run-reason {
+  margin-top: 4px;
+  font-size: 0.875rem;
+  display: -webkit-box;
+  -webkit-box-orient: vertical;
+  -webkit-line-clamp: 2;
+  overflow: hidden;
+}
+.reports-workspace .report-run-facts {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 4px 16px;
+  margin: 0;
+  font-size: 0.875rem;
+}
+.reports-workspace .report-run-facts dt {
+  color: var(--janus-color-text-secondary);
+  font-size: 0.75rem;
+}
+.reports-workspace .report-run-facts dd {
+  margin: 0;
+}
+.reports-workspace .report-run-actions {
+  justify-content: flex-end;
+}
+/* Running progress: full-width bar, facts wrap on phones */
+.reports-workspace .report-run-progress {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  width: 100%;
+  min-width: 0;
+}
+.reports-workspace .report-run-progress-bar {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  width: 100%;
+}
+.reports-workspace .report-run-progress-bar .meter {
+  flex: 1 1 auto;
+  min-width: 0;
+}
+.reports-workspace .report-run-progress-percent {
+  flex: none;
+  font-variant-numeric: tabular-nums;
+  font-size: 0.875rem;
+}
+.reports-workspace .report-run-progress-facts {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 4px 16px;
+  margin: 0;
+  font-size: 0.875rem;
+  overflow-wrap: anywhere;
+}
+.reports-workspace .report-run-tag {
+  vertical-align: middle;
+  font-weight: 500;
+}
+.reports-workspace .report-precision {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  margin: 0;
+  padding: 0;
+  border: 0;
+  min-width: 0;
+}
+.reports-workspace .report-precision legend {
+  padding: 0;
+  margin-bottom: 4px;
+  font-weight: 600;
+}
+.reports-workspace .report-precision .field-hint {
+  margin: 0;
+}
+.reports-workspace .report-precision label:has(input:disabled) {
+  color: var(--janus-color-text-disabled);
+}
+@media (max-width: 800px) {
+  .reports-workspace .report-run-row {
+    grid-template-columns: minmax(0, 1fr);
+  }
+  .reports-workspace .report-run-actions {
+    justify-content: flex-start;
+  }
+}
+/* Schedule editor: the saved report's run-time questions, a full-width group. */
+.report-schedule-answers {
+  grid-column: 1 / -1;
+  border: 1px solid var(--janus-color-border-default);
+  border-radius: var(--janus-radius-md);
+  padding: 12px 16px 16px;
+  margin: 0;
+  min-width: 0;
+}
+.report-schedule-answers legend {
+  font-weight: 600;
+  padding: 0 4px;
+}
+.report-schedule-bound {
+  font-weight: 500;
+}
+/* The schedule list's first cell holds the details, answers, pause notice
+   and delivery history: keep it readable on phones (the rest scrolls). */
+.report-schedules .table-wrap td:first-child {
+  min-width: min(18rem, 78vw);
 }

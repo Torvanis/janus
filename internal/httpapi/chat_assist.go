@@ -57,6 +57,9 @@ type chatAssist struct {
 	Files []*store.ChatAttachment
 	// Ask: ask_user (not in Compare or deep research).
 	Ask bool
+	// History: search_chats / read_chat over the person's own earlier
+	// chats (chat_history.go).
+	History bool
 }
 
 // chatRunPlan is everything a reply run needs.
@@ -66,10 +69,12 @@ type chatRunPlan struct {
 	// (chatToolsFor).
 	Tools      []string
 	ImageModel string
-	Assist     chatAssist
-	Research   bool
-	History    []chatWireMessage
-	RequestID  string
+	// Edit is the edit_image tool (nil = not offered).
+	Edit      *chatEditPlan
+	Assist    chatAssist
+	Research  bool
+	History   []chatWireMessage
+	RequestID string
 	// Question is the user's message (deep research names its report).
 	Question string
 }
@@ -96,6 +101,10 @@ const chatToolsLimitNote = "\n\n[That was the last tool call allowed for this re
 // --- definitions -----------------------------------------------------------
 
 func fnTool(name, description string, props map[string]any, required ...string) map[string]any {
+	if required == nil {
+		// Strict JSON Schema checkers (xAI) refuse "required": null.
+		required = []string{}
+	}
 	return map[string]any{"type": "function", "function": map[string]any{
 		"name": name, "description": description,
 		"parameters": map[string]any{"type": "object", "properties": props, "required": required},
@@ -163,8 +172,10 @@ type chatToolbox struct {
 	maxSearch  int
 	searches   int
 	imagesMade int
-	files      map[string]*store.ChatAttachment
-	media      int
+	// editDone: edit_image ran this reply (one round of pictures).
+	editDone bool
+	files    map[string]*store.ChatAttachment
+	media    int
 	// functionsOff: the model refused function tools (400): none sent.
 	functionsOff bool
 	// judge judges tool output before the model sees it (nil: nothing to).
@@ -172,6 +183,13 @@ type chatToolbox struct {
 	// asked: the model asked the user a question (ask_user); the reply
 	// ends after this round.
 	asked bool
+	// hist: the earlier chats and files this reply found (handles).
+	hist chatHistoryState
+	// borrowed: pictures from earlier chats edit_image may use.
+	borrowed map[string]bool
+	// extra: messages sent after this round's tool results (pictures
+	// opened from earlier chats, for a model that sees images).
+	extra []chatWireMessage
 }
 
 func (b *chatToolbox) defs() []any {
@@ -181,6 +199,9 @@ func (b *chatToolbox) defs() []any {
 	var list []any
 	if b.image {
 		list = append(list, chatImageToolDef)
+	}
+	if b.plan.Edit != nil && len(b.plan.Edit.Refs.order) > 0 && !b.editDone {
+		list = append(list, b.s.chatEditToolDef(b.plan.Edit, b.plan.Assist.History))
 	}
 	if b.search && b.searches < b.maxSearch {
 		list = append(list, chatSearchToolDef)
@@ -197,6 +218,9 @@ func (b *chatToolbox) defs() []any {
 	}
 	if a.Memory {
 		list = append(list, chatRememberToolDef, chatForgetToolDef)
+	}
+	if a.History {
+		list = append(list, chatSearchChatsToolDef, chatReadChatToolDef, chatReadChatFileToolDef)
 	}
 	if a.ReadPage {
 		list = append(list, chatReadPageToolDef)
@@ -229,6 +253,8 @@ func (b *chatToolbox) handles(name string) bool {
 	switch name {
 	case store.ChatToolImage:
 		return b.image
+	case chatEditImageTool:
+		return b.plan.Edit != nil && len(b.plan.Edit.Refs.order) > 0
 	case store.ChatToolWebSearch:
 		return b.search
 	case store.ChatToolFile:
@@ -239,6 +265,8 @@ func (b *chatToolbox) handles(name string) bool {
 		return a.MusicModel != ""
 	case "remember", "forget":
 		return a.Memory
+	case chatSearchChatsTool, chatReadChatTool, chatReadChatFileTool:
+		return a.History
 	case "read_page":
 		return a.ReadPage
 	case chatReadFileTool:
@@ -272,6 +300,9 @@ func (b *chatToolbox) round(ctx context.Context, calls []chatToolCall) (chatWire
 		case c.Name == store.ChatToolImage:
 			imaged = true
 			out = b.s.chatImageCall(ctx, b.run, b.live, b.user, b.token, b.plan.ImageModel, c, &b.imagesMade)
+		case c.Name == chatEditImageTool:
+			imaged = true
+			out = b.editImage(ctx, c)
 		case c.Name == store.ChatToolFile:
 			out = b.createFile(ctx, c.Arguments)
 		case c.Name == store.ChatToolVideo:
@@ -282,6 +313,12 @@ func (b *chatToolbox) round(ctx context.Context, calls []chatToolCall) (chatWire
 			out = b.remember(ctx, c.Arguments)
 		case c.Name == "forget":
 			out = b.forget(ctx, c.Arguments)
+		case c.Name == chatSearchChatsTool:
+			out = b.searchChats(ctx, c.Arguments)
+		case c.Name == chatReadChatTool:
+			out = b.readChat(ctx, c.Arguments)
+		case c.Name == chatReadChatFileTool:
+			out = b.readChatFile(ctx, c.Arguments)
 		case c.Name == "read_page":
 			out = b.readPage(ctx, c.Arguments)
 		case c.Name == chatReadFileTool:
@@ -303,14 +340,23 @@ func (b *chatToolbox) round(ctx context.Context, calls []chatToolCall) (chatWire
 	}
 	if imaged {
 		// One round of pictures per reply; then the model finishes.
-		b.image = false
+		b.image, b.editDone = false, true
 	}
+	// Pictures opened from earlier chats follow the tool results (a tool
+	// result carries text only on most providers).
+	results = append(results, b.extra...)
+	b.extra = nil
 	return turn, results
 }
 
 func appendToolNote(m *chatWireMessage, note string) {
-	text, _ := m.Content.(string)
-	m.Content = text + note
+	switch c := m.Content.(type) {
+	case []chatPart:
+		m.Content = append(c, chatPart{Type: "text", Text: note})
+	default:
+		text, _ := c.(string)
+		m.Content = text + note
+	}
 }
 
 func argString(args, key string) string {
@@ -372,34 +418,35 @@ func (b *chatToolbox) createFile(ctx context.Context, args string) string {
 	}
 	name := strings.TrimSpace(path.Base(strings.ReplaceAll(in.Filename, "\\", "/")))
 	b.live.extras.addActivity(chatActivity{Type: store.ChatToolFile, Status: "searching", Query: name})
-	done := func(msg string) string {
-		b.live.extras.addActivity(chatActivity{Type: store.ChatToolFile, Status: "done", Query: name, Size: int64(len(in.Content))})
+	end := func(failed, msg string) string {
+		chatToolEnd(ctx, b.live, chatActivity{Type: store.ChatToolFile, Query: name, Size: int64(len(in.Content))}, failed)
 		return msg
 	}
+	done := func(msg string) string { return end("", msg) }
 	mime := chatFileMIME(name)
 	switch {
 	case !chatFileNameRe.MatchString(name):
-		return done("The file was not saved: use a simple file name with an extension, like game.html or notes.md.")
+		return end("the file name was not usable", "The file was not saved: use a simple file name with an extension, like game.html or notes.md.")
 	case mime == "":
-		return done(fmt.Sprintf("The file was not saved: %s files are not supported. Text files are (code, HTML, Markdown, CSV, JSON, SVG and similar).", path.Ext(name)))
+		return end("that kind of file can't be made", fmt.Sprintf("The file was not saved: %s files are not supported. Text files are (code, HTML, Markdown, CSV, JSON, SVG and similar).", path.Ext(name)))
 	case in.Content == "":
-		return done("The file was not saved: it was empty.")
+		return end("the file was empty", "The file was not saved: it was empty.")
 	case len(in.Content) > chatMaxFileBytes:
-		return done("The file was not saved: it is larger than 2 MB.")
+		return end("the file is larger than 2 MB", "The file was not saved: it is larger than 2 MB.")
 	case !utf8.ValidString(in.Content):
-		return done("The file was not saved: only text files can be made.")
+		return end("only text files can be made", "The file was not saved: only text files can be made.")
 	}
 	if b.files == nil {
 		b.files = map[string]*store.ChatAttachment{}
 	}
 	prev := b.files[strings.ToLower(name)]
 	if prev == nil && len(b.files) >= chatMaxFilesPerReply {
-		return done("The file was not saved: a reply can make at most 10 files.")
+		return end("a reply can make at most 10 files", "The file was not saved: a reply can make at most 10 files.")
 	}
 	a, err := b.s.chatStoreMedia(ctx, b.user.ID, b.run.ConversationID, b.live.msg.ID, name, store.ChatAttachmentFile, mime, []byte(in.Content))
 	if err != nil {
 		b.s.Logger.Warn("chat create_file: store", "error", err.Error())
-		return done("The file could not be saved to file storage. Tell the user.")
+		return end("it could not be saved to file storage", "The file could not be saved to file storage. Tell the user.")
 	}
 	if prev != nil {
 		b.s.chatDropAttachment(ctx, prev)
@@ -460,22 +507,26 @@ func (s *Server) chatDropAttachment(ctx context.Context, a *store.ChatAttachment
 
 func (b *chatToolbox) remember(ctx context.Context, args string) string {
 	fact := argString(args, "fact")
+	fail := func(reason, msg string) string {
+		chatToolEnd(ctx, b.live, chatActivity{Type: "remember", Query: fact}, reason)
+		return msg
+	}
 	if fact == "" {
-		return "Nothing was saved: the call had no fact."
+		return fail("there was nothing to save", "Nothing was saved: the call had no fact.")
 	}
 	if len(fact) > store.ChatMaxMemoryChars {
 		fact = fact[:store.ChatMaxMemoryChars]
 	}
 	enc, err := b.s.chatEncrypt(fact)
 	if err != nil {
-		return "The memory could not be saved."
+		return fail("it could not be saved", "The memory could not be saved.")
 	}
 	m := &store.ChatMemory{UserID: b.user.ID, ContentEnc: enc, SourceConversationID: b.run.ConversationID}
 	switch err := b.s.Store.InsertChatMemory(ctx, m); {
 	case errors.Is(err, store.ErrChatMemoryFull):
-		return "The memory is full (200 memories). Tell the user they can remove old ones in Settings → Memory."
+		return fail("the memory is full", "The memory is full (200 memories). Tell the user they can remove old ones in Settings → Memory.")
 	case err != nil:
-		return "The memory could not be saved."
+		return fail("it could not be saved", "The memory could not be saved.")
 	}
 	b.live.extras.addActivity(chatActivity{Type: "remember", Status: "done", Query: fact})
 	return "Saved to the user's memory. Mention it in a few words only if it helps."
@@ -483,24 +534,28 @@ func (b *chatToolbox) remember(ctx context.Context, args string) string {
 
 func (b *chatToolbox) forget(ctx context.Context, args string) string {
 	want := strings.ToLower(strings.Trim(argString(args, "memory"), "[] "))
+	fail := func(reason, msg string) string {
+		chatToolEnd(ctx, b.live, chatActivity{Type: "forget", Query: want}, reason)
+		return msg
+	}
 	if want == "" {
-		return "Nothing was removed: say which memory."
+		return fail("it did not say which memory", "Nothing was removed: say which memory.")
 	}
 	mems, err := b.s.Store.ChatMemories(ctx, b.user.ID)
 	if err != nil {
-		return "The memory could not be read."
+		return fail("the memory could not be read", "The memory could not be read.")
 	}
 	for _, m := range mems {
 		text := b.s.chatDecrypt(m.ContentEnc)
 		if strings.HasPrefix(m.ID, want) || strings.ToLower(text) == want || (len(want) > 12 && strings.Contains(strings.ToLower(text), want)) {
 			if err := b.s.Store.DeleteChatMemory(ctx, b.user.ID, m.ID); err != nil {
-				return "The memory could not be removed."
+				return fail("it could not be removed", "The memory could not be removed.")
 			}
 			b.live.extras.addActivity(chatActivity{Type: "forget", Status: "done", Query: text})
 			return "Removed from the user's memory: " + text
 		}
 	}
-	return "No saved memory matched that. Nothing was removed."
+	return fail("no saved memory matched", "No saved memory matched that. Nothing was removed.")
 }
 
 // chatMemoryPrompt is the system-message block of a person's memories
@@ -548,7 +603,7 @@ func (s *Server) chatMediaModels(ctx context.Context, user *store.User, kind str
 	if kind == store.ChatToolMusic {
 		mediaKind = familyMediaMusic
 	}
-	if child != nil && !familyMediaAllowed(child, mediaKind) {
+	if child != nil && (!familyMediaAllowed(child, mediaKind) || (mediaKind == familyMediaVideo && !s.childVideoReady(ctx))) {
 		return nil
 	}
 	if kind == store.ChatToolVideo && cfg.PersonalPlans {
@@ -640,6 +695,9 @@ func (s *Server) chatAssistFor(ctx context.Context, user *store.User, c *store.C
 	// always reads its sources.
 	a.ReadPage = (research || !off(store.ChatToolWebFetch)) && !s.chatModelTools(ctx, model)[store.ChatToolWebFetch]
 	a.Ask = !research && !off(store.ChatToolAsk)
+	// Search past chats: the person's own history, on by default. A
+	// temporary chat may search the others (it is never indexed itself).
+	a.History = !off(store.ChatToolHistory)
 	return a
 }
 
@@ -671,14 +729,21 @@ func chatProxyCall(ctx context.Context, user *store.User, token *store.Token, re
 }
 
 func (b *chatToolbox) call(ctx context.Context, method, p string, payload []byte, hdr map[string]string) *chatSink {
+	sink, _ := b.callTracked(ctx, method, p, payload, hdr)
+	return sink
+}
+
+// callTracked is call that also returns the call's chatCall (nil when it
+// could not be started).
+func (b *chatToolbox) callTracked(ctx context.Context, method, p string, payload []byte, hdr map[string]string) (*chatSink, *chatCall) {
 	req, err := chatProxyCall(ctx, b.user, b.token, store.NewID(), method, p, payload, hdr)
 	if err != nil {
-		return &chatSink{errCd: "chat.internal", errMsg: "the request could not be started"}
+		return &chatSink{errCd: "chat.internal", errMsg: "the request could not be started"}, nil
 	}
 	sink := &chatSink{header: http.Header{}, live: &chatLiveRun{}}
 	b.s.chatDriveProxy(b.run, b.live, sink, req, RequestIDFrom(req.Context()))
 	sink.finishRaw()
-	return sink
+	return sink, chatCallFrom(req.Context())
 }
 
 func sinkFailed(k *chatSink) string {
@@ -734,29 +799,35 @@ func (s *Server) videoIsXAI(ctx context.Context, model string) bool {
 func (b *chatToolbox) createVideo(ctx context.Context, args string) string {
 	prompt := argString(args, "prompt")
 	model := b.plan.Assist.VideoModel
+	end := func(failed, msg string) string {
+		chatToolEnd(ctx, b.live, chatActivity{Type: store.ChatToolVideo, Query: prompt}, failed)
+		return msg
+	}
+	done := func(msg string) string { return end("", msg) }
 	if prompt == "" {
-		return "No video was made: the call had no prompt."
+		return end("no description was given", "No video was made: the call had no prompt.")
 	}
 	if b.media >= 2 {
-		return "No video was made: a reply can make at most two videos or tracks."
+		return end("a reply can make at most two videos or tracks", "No video was made: a reply can make at most two videos or tracks.")
 	}
 	b.media++
 	b.live.extras.addActivity(chatActivity{Type: store.ChatToolVideo, Status: "searching", Query: prompt})
-	done := func(msg string) string {
-		b.live.extras.addActivity(chatActivity{Type: store.ChatToolVideo, Status: "done", Query: prompt})
-		return msg
-	}
 	data, err := b.makeVideo(ctx, model, prompt, argInt(args, "seconds"))
 	if err != nil {
 		if ctx.Err() != nil {
-			return done("Stopped by the user.")
+			return end("stopped", "Stopped by the user.")
 		}
-		return done("The video could not be made: " + err.Error() + ". Tell the user.")
+		var qe chatQuotaError
+		if errors.As(err, &qe) {
+			note, _ := chatQuotaNote(CodeQuotaExceeded, qe.msg, "video")
+			return end("a usage limit was reached", note)
+		}
+		return end(chatPlainReason(err.Error(), "the video model failed"), "The video could not be made: "+err.Error()+". Tell the user.")
 	}
 	n := len(b.files) + b.media
 	if _, err := b.s.chatStoreMedia(ctx, b.user.ID, b.run.ConversationID, b.live.msg.ID, fmt.Sprintf("video-%d.mp4", n), store.ChatAttachmentVideo, "video/mp4", data); err != nil {
 		b.s.Logger.Warn("chat create_video: store", "error", err.Error())
-		return done("The video was made but could not be saved. Tell the user.")
+		return end("it could not be saved", "The video was made but could not be saved. Tell the user.")
 	}
 	return done(fmt.Sprintf("Created the video with %s; it is shown to the user with a player above your reply.", model))
 }
@@ -776,6 +847,9 @@ func (b *chatToolbox) makeVideo(ctx context.Context, model, prompt string, secon
 	payload, _ := json.Marshal(body)
 	k := b.call(ctx, http.MethodPost, createPath, payload, nil)
 	if msg := sinkFailed(k); msg != "" {
+		if k.errCd == CodeQuotaExceeded {
+			return nil, chatQuotaError{msg: k.errMsg}
+		}
 		return nil, errors.New(msg)
 	}
 	var job struct {
@@ -787,6 +861,15 @@ func (b *chatToolbox) makeVideo(ctx context.Context, model, prompt string, secon
 	if id == "" {
 		return nil, errors.New("the video model did not start a job")
 	}
+	// Stopped while the job runs: cancel it at the engine (a self-hosted
+	// engine's job through Janus's media jobs; a provider's where it
+	// allows), so nothing keeps working, or billing, for a stopped reply.
+	// Either way the run is over, so the video is never delivered.
+	defer func() {
+		if ctx.Err() != nil {
+			b.cancelVideo(ctx, id, hdr)
+		}
+	}()
 	// Poll soon, then every 8 s: short clips are often ready in seconds.
 	deadline := time.Now().Add(chatMediaWait)
 	for every := time.Second; time.Now().Before(deadline); every = min(every*2, 8*time.Second) {
@@ -807,6 +890,11 @@ func (b *chatToolbox) makeVideo(ctx context.Context, model, prompt string, secon
 		_ = json.Unmarshal(k.raw.Bytes(), &st)
 		switch strings.ToLower(st.Status) {
 		case "failed", "expired", "cancelled", "error":
+			if e, ok := st.Error.(map[string]any); ok && e["code"] == CodeSecurityBlocked {
+				// The video check withheld it (video_safety.go).
+				msg, _ := e["message"].(string)
+				return nil, errors.New("it was withheld by the video safety check: " + firstNonEmpty(msg, "it matched the content policy for videos"))
+			}
 			return nil, fmt.Errorf("the video job %s", strings.ToLower(st.Status))
 		}
 		if st.Video.URL != "" {
@@ -825,6 +913,19 @@ func (b *chatToolbox) makeVideo(ctx context.Context, model, prompt string, secon
 		}
 	}
 	return nil, errors.New("it took longer than 10 minutes")
+}
+
+// cancelVideo asks the gateway to cancel a video job (DELETE /v1/videos/{id}).
+func (b *chatToolbox) cancelVideo(ctx context.Context, id string, hdr map[string]string) {
+	cctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 10*time.Second)
+	defer cancel()
+	k, call := b.callTracked(cctx, http.MethodDelete, "/v1/videos/"+url.PathEscape(id), nil, hdr)
+	// A cancel is not metered: do not make the reply's footer wait for a
+	// usage row that never comes (once, whichever path answered it).
+	call.uncount()
+	if msg := sinkFailed(k); msg != "" {
+		b.s.Logger.Warn("chat create_video: cancel the job of a stopped reply", "job", id, "error", msg)
+	}
 }
 
 // chatFetchMedia downloads a provider-hosted result once (https only,
@@ -862,23 +963,30 @@ func (s *Server) chatFetchMedia(ctx context.Context, rawURL string) ([]byte, err
 func (b *chatToolbox) createMusic(ctx context.Context, args string) string {
 	prompt := argString(args, "prompt")
 	model := b.plan.Assist.MusicModel
+	end := func(failed, msg string) string {
+		chatToolEnd(ctx, b.live, chatActivity{Type: store.ChatToolMusic, Query: prompt}, failed)
+		return msg
+	}
+	done := func(msg string) string { return end("", msg) }
 	if prompt == "" {
-		return "No music was made: the call had no prompt."
+		return end("no description was given", "No music was made: the call had no prompt.")
 	}
 	if b.media >= 2 {
-		return "No music was made: a reply can make at most two videos or tracks."
+		return end("a reply can make at most two videos or tracks", "No music was made: a reply can make at most two videos or tracks.")
 	}
 	b.media++
 	b.live.extras.addActivity(chatActivity{Type: store.ChatToolMusic, Status: "searching", Query: prompt})
-	done := func(msg string) string {
-		b.live.extras.addActivity(chatActivity{Type: store.ChatToolMusic, Status: "done", Query: prompt})
-		return msg
-	}
 	payload, _ := json.Marshal(map[string]any{"model": model, "stream": false,
 		"messages": []any{map[string]any{"role": "user", "content": prompt}}})
 	k := b.call(ctx, http.MethodPost, "/v1/chat/completions", payload, nil)
+	if ctx.Err() != nil {
+		return end("stopped", "Stopped by the user.")
+	}
+	if note, ok := chatQuotaNote(k.errCd, k.errMsg, "music"); ok {
+		return end("a usage limit was reached", note)
+	}
 	if msg := sinkFailed(k); msg != "" {
-		return done("The music could not be made: " + msg + ". Tell the user.")
+		return end(chatPlainReason(msg, "the music model failed"), "The music could not be made: "+msg+". Tell the user.")
 	}
 	var resp struct {
 		Choices []struct {
@@ -892,12 +1000,12 @@ func (b *chatToolbox) createMusic(ctx context.Context, args string) string {
 		} `json:"choices"`
 	}
 	if json.Unmarshal(k.raw.Bytes(), &resp) != nil || len(resp.Choices) == 0 || resp.Choices[0].Message.Audio.Data == "" {
-		return done("The music model finished without a track. Tell the user.")
+		return end("the music model sent no track", "The music model finished without a track. Tell the user.")
 	}
 	msg := resp.Choices[0].Message
 	data, err := base64.StdEncoding.DecodeString(msg.Audio.Data)
 	if err != nil || len(data) == 0 {
-		return done("The music model sent a track Janus could not read. Tell the user.")
+		return end("the track could not be read", "The music model sent a track Janus could not read. Tell the user.")
 	}
 	ext, mime := ".mp3", "audio/mpeg"
 	if strings.EqualFold(msg.Audio.Format, "wav") {
@@ -906,7 +1014,7 @@ func (b *chatToolbox) createMusic(ctx context.Context, args string) string {
 	n := len(b.files) + b.media
 	if _, err := b.s.chatStoreMedia(ctx, b.user.ID, b.run.ConversationID, b.live.msg.ID, fmt.Sprintf("music-%d%s", n, ext), store.ChatAttachmentAudio, mime, data); err != nil {
 		b.s.Logger.Warn("chat create_music: store", "error", err.Error())
-		return done("The track was made but could not be saved. Tell the user.")
+		return end("it could not be saved", "The track was made but could not be saved. Tell the user.")
 	}
 	out := fmt.Sprintf("Created the track with %s; it is shown to the user with a player above your reply.", model)
 	if lyrics := strings.TrimSpace(msg.Content); lyrics != "" && lyrics != "<instrumental>" {
@@ -934,10 +1042,14 @@ func (b *chatToolbox) readPage(ctx context.Context, args string) string {
 	raw := argString(args, "url")
 	b.live.extras.addActivity(chatActivity{Type: store.ChatToolWebFetch, Status: "searching", Query: raw})
 	page, err := chatFetchPage(ctx, raw)
-	b.live.extras.addActivity(chatActivity{Type: store.ChatToolWebFetch, Status: "done", Query: raw})
 	if err != nil {
+		chatToolEnd(ctx, b.live, chatActivity{Type: store.ChatToolWebFetch, Query: raw}, chatPlainReason(err.Error(), "the page could not be read"))
+		if ctx.Err() != nil {
+			return "Stopped by the user."
+		}
 		return "The page could not be read: " + err.Error() + ". Try another source."
 	}
+	b.live.extras.addActivity(chatActivity{Type: store.ChatToolWebFetch, Status: chatActivityDone, Query: raw})
 	b.live.extras.addSource(page.URL, page.Title)
 	return b.judge.judge(ctx, "the page at "+page.URL, page.URL, websearch.FormatPageForModel(page))
 }

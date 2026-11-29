@@ -25,6 +25,11 @@ type reportPDF struct {
 	font        *sfnt.Font
 	orientation string
 	aligns      []string // per-column alignment for the table being drawn
+	// highlight marks relative changes of at least this many percent with
+	// ▲/▼ in bold, like the web reader (0: no marks).
+	highlight float64
+	// marked flags the cells of the row being drawn that carry a mark.
+	marked []bool
 }
 
 type rgb struct{ r, g, b int }
@@ -63,7 +68,7 @@ func exportPDF(w io.Writer, r Result) error {
 	if err != nil {
 		return err
 	}
-	d := &reportPDF{p: p, font: font, orientation: "P"}
+	d := &reportPDF{p: p, font: font, orientation: "P", highlight: pdfHighlight(r)}
 	p.SetMargins(16, 24, 16)
 	p.SetAutoPageBreak(false, 18)
 	p.AliasNbPages("")
@@ -96,10 +101,15 @@ func exportPDF(w io.Writer, r Result) error {
 	})
 	p.SetAttachments([]fpdf.Attachment{{Content: raw, Filename: "report.json", Description: "Complete machine-readable report"}})
 	d.page("P")
-	d.cover(r)
-	d.table("Complete report data", "data", r.Columns, r.Rows, nil)
+	invoiced := d.invoice(r)
+	if invoiced == nil {
+		d.cover(r)
+		d.table("Complete report data", "data", r.Columns, r.Rows, nil)
+	}
 	for _, s := range orderedSections(r) {
-		d.section(r, s)
+		if !invoiced[s.ID] {
+			d.section(r, s)
+		}
 	}
 	d.about(r)
 	return p.Output(w)
@@ -221,6 +231,13 @@ func (d *reportPDF) cover(r Result) {
 		meta = append(meta, "Filters: "+strings.Join(f, "; "))
 	}
 	d.paragraph(strings.Join(meta, " · "), 8)
+	if headline, furthest := pdfSLAVerdict(r); headline != "" {
+		p.SetY(p.GetY() + 1)
+		d.paragraphc(headline, 11, pdfInk, true)
+		if furthest != "" {
+			d.paragraphc(furthest, 9, pdfInk, false)
+		}
+	}
 	totals := headlineTotals(r)
 	keys := headlineKeys(totals, 4)
 	unreliable := r.ComparisonReliable != nil && !*r.ComparisonReliable
@@ -322,6 +339,8 @@ func (d *reportPDF) notices(list []string) {
 func (d *reportPDF) charts(r Result) {
 	sets := append([]Section{{ID: "data", Title: "Main data", Columns: r.Columns, Rows: r.Rows}}, r.Sections...)
 	timeline, ranking := -1, -1
+	// Provider reliability ranks its SLA table, whatever else the report has.
+	preferred := false
 	for i, s := range sets {
 		if _, ok := pdfChartMetric(s.Columns, s.Rows); !ok {
 			continue
@@ -343,7 +362,12 @@ func (d *reportPDF) charts(r Result) {
 					break
 				}
 			}
-			if hasDim && (ranking < 0 || strings.Contains(s.ID, "model")) {
+			if _, _, ok := pdfRankingMetric(r, s); !ok || preferred {
+				continue
+			}
+			if r.Definition.Template == FamilyProviderSLA && s.ID == "provider_sla" {
+				ranking, preferred = i, true
+			} else if hasDim && (ranking < 0 || strings.Contains(s.ID, "model")) {
 				ranking = i
 			}
 		}
@@ -381,9 +405,9 @@ func (d *reportPDF) charts(r Result) {
 		d.paragraph(note, 7.5)
 	}
 	if ranking >= 0 {
-		s := sets[ranking]
-		c, _ := pdfChartMetric(s.Columns, s.Rows)
-		d.ranking(s, c)
+		s := pdfRankingSection(sets[ranking])
+		c, ascending, _ := pdfRankingMetric(r, s)
+		d.ranking(s, c, ascending)
 	}
 	if timeline < 0 && ranking < 0 {
 		if len(r.Rows) == 0 {
@@ -519,7 +543,7 @@ func (d *reportPDF) timeline(r Result, s Section, c Column, col rgb) {
 	}
 	p.SetY(y + ch + 7)
 }
-func (d *reportPDF) ranking(s Section, c Column) {
+func (d *reportPDF) ranking(s Section, c Column, ascending bool) {
 	indices := make([]int, len(s.Rows))
 	for i := range indices {
 		indices[i] = i
@@ -531,6 +555,9 @@ func (d *reportPDF) ranking(s Section, c Column) {
 		}
 		if b == nil {
 			return true
+		}
+		if ascending {
+			return *a < *b
 		}
 		return *a > *b
 	})
@@ -544,7 +571,11 @@ func (d *reportPDF) ranking(s Section, c Column) {
 	d.room(20 + float64(shown)*5.6)
 	d.p.SetY(d.p.GetY() + 2)
 	d.headingSized("Category ranking", 13)
-	d.paragraph(columnTitle(c)+" · "+sectionTitle(s)+fmt.Sprintf(" · top %d of %d; every group is in the tables that follow", shown, len(indices)), 8)
+	which := "top"
+	if ascending {
+		which = "lowest"
+	}
+	d.paragraph(columnTitle(c)+" · "+sectionTitle(s)+fmt.Sprintf(" · %s %d of %d; every group is in the tables that follow", which, shown, len(indices)), 8)
 	high := 0.0
 	for _, i := range indices[:shown] {
 		if v := s.Rows[i].Values[c.Key]; v != nil {
@@ -661,7 +692,9 @@ func (d *reportPDF) comparison(r Result, s Section) {
 	for i, l := range lines {
 		c := pdfMetric(r, l.Key)
 		change := "Unavailable"
-		if l.Change != nil {
+		if pts, ok := comparisonPoints(r, l.Key); ok {
+			change = signedPoints(pts)
+		} else if l.Change != nil {
 			change = signedPercent(*l.Change)
 		}
 		flag := "Unavailable"
@@ -687,7 +720,22 @@ func (d *reportPDF) comparison(r Result, s Section) {
 // are replaced by their display names; the attached report.json keeps both.
 // Extremely wide schemas use labeled record cards rather than column bands.
 func (d *reportPDF) table(title, id string, cols []Column, rows []Row, notes []string) {
-	cols = displayColumns(cols, rows)
+	cols, folded := pdfCompareFold(displayColumns(cols, rows))
+	if len(folded) > 0 {
+		notes = append(append([]string{}, notes...), "Each change is the difference from the comparison period, with the percent change below it.")
+	}
+	rates := pdfHasPoints(cols)
+	if rates {
+		notes = append(append([]string{}, notes...), "Changes in rates are in percentage points.")
+	}
+	if d.highlight > 0 && (rates || pdfHasRatio(cols, folded)) {
+		h := trimmed(d.highlight, 1)
+		if rates {
+			notes = append(append([]string{}, notes...), fmt.Sprintf("Changes of %s%% or more (%s points for rates) are marked ▲ up or ▼ down, in bold.", h, h))
+		} else {
+			notes = append(append([]string{}, notes...), fmt.Sprintf("Changes of %s%% or more are marked ▲ up or ▼ down, in bold.", h))
+		}
+	}
 	orientation := "P"
 	if len(cols) > 6 {
 		orientation = "L"
@@ -716,7 +764,7 @@ func (d *reportPDF) table(title, id string, cols []Column, rows []Row, notes []s
 		return
 	}
 	if len(cols) > 11 {
-		d.recordCards(cols, rows)
+		d.recordCards(cols, rows, folded)
 		return
 	}
 	p := d.p
@@ -726,10 +774,14 @@ func (d *reportPDF) table(title, id string, cols []Column, rows []Row, notes []s
 	}
 	widths := make([]float64, len(cols))
 	d.aligns = make([]string, len(cols))
-	weights := 0.0
+	weights, textWidth := 0.0, 0.0
+	text := make([]float64, len(cols))
 	p.SetFont("Go", "", size)
 	for i, c := range cols {
 		w, align := 1.0, "R"
+		if _, ok := folded[c.Key]; ok {
+			w = 1.15
+		}
 		if isDimension(c, rows) {
 			// Size text columns to their longest value (bounded) so names wrap rarely.
 			longest := 0.0
@@ -737,13 +789,35 @@ func (d *reportPDF) table(title, id string, cols []Column, rows []Row, notes []s
 				longest = math.Max(longest, p.GetStringWidth(d.text(row.Dimensions[c.Key])))
 			}
 			w, align = math.Min(3.2, math.Max(1.2, (longest+5)/24)), "L"
+			// Room for the cell's own padding as well as the text.
+			text[i] = math.Min(3.2*24, math.Max(1.2*24, longest+8))
+			textWidth += text[i]
 		}
 		widths[i] = w
 		d.aligns[i] = align
 		weights += w
 	}
+	numberWeights := 0.0
 	for i := range widths {
-		widths[i] = d.width() * widths[i] / weights
+		if text[i] == 0 {
+			numberWeights += widths[i]
+		}
+	}
+	// Wide tables (compared ones) would squeeze names into a narrow column:
+	// text columns keep their measured width and the number columns share the
+	// rest, as long as each of those still gets 16 mm or more.
+	if textWidth > 0 && numberWeights > 0 && textWidth <= d.width()*.4 && (d.width()-textWidth)/numberWeights >= 16 && d.width()/weights < 24 {
+		for i := range widths {
+			if text[i] > 0 {
+				widths[i] = text[i]
+			} else {
+				widths[i] = (d.width() - textWidth) * widths[i] / numberWeights
+			}
+		}
+	} else {
+		for i := range widths {
+			widths[i] = d.width() * widths[i] / weights
+		}
 	}
 	header := make([]string, len(cols))
 	for i, c := range cols {
@@ -759,6 +833,7 @@ func (d *reportPDF) table(title, id string, cols []Column, rows []Row, notes []s
 	}
 	for i, row := range rows {
 		cells := make([]string, len(cols))
+		marked := make([]bool, len(cols))
 		for j, c := range cols {
 			if v, ok := row.Dimensions[c.Key]; ok {
 				if t, err := time.Parse("2006-01-02", v); err == nil && dateDimension(c.Key) {
@@ -766,9 +841,10 @@ func (d *reportPDF) table(title, id string, cols []Column, rows []Row, notes []s
 				}
 				cells[j] = v
 			} else {
-				cells[j] = pdfNumber(row.Values[c.Key], c.Unit)
+				cells[j], marked[j] = pdfCell(row, c, folded, d.highlight)
 			}
 		}
+		d.marked = marked
 		p.SetFont("Go", "", size)
 		height := d.cellHeight(cells, widths, size)
 		_, ph := p.GetPageSize()
@@ -778,13 +854,31 @@ func (d *reportPDF) table(title, id string, cols []Column, rows []Row, notes []s
 			drawHeader()
 		}
 		d.rowFragments(cells, widths, size, i, drawHeader, title)
+		d.marked = nil
 	}
 	d.aligns = nil
+}
+
+// cellStyle is the font style of a body cell: bold when it carries a mark.
+func (d *reportPDF) cellStyle(i int) string {
+	if i < len(d.marked) && d.marked[i] {
+		return "B"
+	}
+	return ""
 }
 func (d *reportPDF) cellHeight(cells []string, widths []float64, size float64) float64 {
 	h := 0.0
 	for i, c := range cells {
-		n := len(d.p.SplitText(d.text(c), widths[i]-4))
+		var n int
+		if d.cellStyle(i) == "B" {
+			// Marked cells print in bold: measure them so (body rows are
+			// otherwise measured in the regular face the caller set).
+			d.p.SetFont("Go", "B", size)
+			n = len(d.p.SplitText(d.text(c), widths[i]-4))
+			d.p.SetFont("Go", "", size)
+		} else {
+			n = len(d.p.SplitText(d.text(c), widths[i]-4))
+		}
 		h = math.Max(h, float64(n)*(size*.43))
 	}
 	return h + 3.6
@@ -827,7 +921,11 @@ func (d *reportPDF) cells(cells []string, widths []float64, size float64, header
 		} else {
 			d.color(pdfInk)
 		}
-		p.SetFont("Go", style, size)
+		if header {
+			p.SetFont("Go", style, size)
+		} else {
+			p.SetFont("Go", d.cellStyle(i), size)
+		}
 		p.SetXY(x+2, y+1.8)
 		p.MultiCell(widths[i]-4, size*.43, d.text(c), "", align, false)
 		x += widths[i]
@@ -840,6 +938,7 @@ func (d *reportPDF) rowFragments(cells []string, widths []float64, size float64,
 	lines := make([][]string, len(cells))
 	remaining := 0
 	for i, c := range cells {
+		p.SetFont("Go", d.cellStyle(i), size)
 		lines[i] = p.SplitText(d.text(c), widths[i]-4)
 		remaining = max(remaining, len(lines[i]))
 	}
@@ -869,7 +968,7 @@ func (d *reportPDF) rowFragments(cells []string, widths []float64, size float64,
 		}
 	}
 }
-func (d *reportPDF) recordCards(cols []Column, rows []Row) {
+func (d *reportPDF) recordCards(cols []Column, rows []Row, folded map[string]string) {
 	saved := d.aligns
 	d.aligns = nil
 	defer func() { d.aligns = saved }()
@@ -878,9 +977,11 @@ func (d *reportPDF) recordCards(cols []Column, rows []Row) {
 		d.headingSized(fmt.Sprintf("Record %d", i+1), 12)
 		for _, c := range cols {
 			v, ok := row.Dimensions[c.Key]
+			mark := false
 			if !ok {
-				v = pdfNumber(row.Values[c.Key], c.Unit)
+				v, mark = pdfCell(row, c, folded, d.highlight)
 			}
+			d.marked = []bool{false, mark}
 			field := headerWithUnit(c, false)
 			cells := []string{field, v}
 			widths := []float64{d.width() * .3, d.width() * .7}
@@ -894,6 +995,7 @@ func (d *reportPDF) recordCards(cols []Column, rows []Row) {
 			d.rowFragments(cells, widths, 8, i, func() {
 				d.cells([]string{field, ""}, widths, 8, true, i)
 			}, title)
+			d.marked = nil
 		}
 	}
 }
@@ -973,6 +1075,125 @@ func (d *reportPDF) about(r Result) {
 
 // pdfNumber is the reader format for one value (grouped, currency, percent).
 func pdfNumber(v *float64, unit string) string { return formatValue(v, unit) }
+
+// pdfCompareFold drops each relative-change column whose absolute-change
+// column is also shown, so a compared table needs three columns per metric
+// instead of four and still fits a page. It returns the shown columns and,
+// for each folded change column, the key of its relative change.
+func pdfCompareFold(cols []Column) ([]Column, map[string]string) {
+	shown := map[string]bool{}
+	for _, c := range cols {
+		shown[c.Key] = true
+	}
+	folded := map[string]string{}
+	out := make([]Column, 0, len(cols))
+	for _, c := range cols {
+		if m, s := CompareBase(c.Key); s == SuffixChangeRatio && shown[m+SuffixChange] {
+			folded[m+SuffixChange] = c.Key
+			continue
+		}
+		out = append(out, c)
+	}
+	return out, folded
+}
+
+// pdfCell is a number cell; a folded change cell shows the signed change with
+// the signed percent change on a second line. A relative change of at least
+// highlight percent is marked ▲/▼ (marked true: draw it in bold).
+func pdfCell(row Row, c Column, folded map[string]string, highlight float64) (string, bool) {
+	ratio, ok := folded[c.Key]
+	change := row.Values[c.Key]
+	if !ok || change == nil {
+		if _, s := CompareBase(c.Key); s == SuffixChangeRatio && change != nil {
+			if mark := pdfChangeMark(*change, highlight); mark != "" {
+				return mark + " " + signedPercent(*change), true
+			}
+			return signedPercent(*change), false
+		}
+		// A rate's change is in points; the threshold reads as points too.
+		if pointsColumn(c) && change != nil {
+			if mark := pdfChangeMark(ratePoints(*change, c.Unit)/100, highlight); mark != "" {
+				return mark + " " + pdfNumber(change, c.Unit), true
+			}
+		}
+		return pdfNumber(change, c.Unit), false
+	}
+	s := formatValue(change, c.Unit)
+	if *change > 0 {
+		s = "+" + s
+	}
+	marked := false
+	if r := row.Values[ratio]; r != nil {
+		percent := signedPercent(*r)
+		if mark := pdfChangeMark(*r, highlight); mark != "" {
+			percent, marked = mark+" "+percent, true
+		}
+		s += "\n" + percent
+	}
+	return s, marked
+}
+
+// pdfChangeMark is ▲ or ▼ for a relative change (ratio) of at least
+// highlight percent, as the web reader marks it (lib/reportCompare.ts
+// changeMark), or "". A rate's change in points is passed as points/100,
+// so the threshold reads as points (pointsMark on the web): 10% marks a
+// rate that moved 10 points or more.
+func pdfChangeMark(ratio, highlight float64) string {
+	if highlight <= 0 || math.IsNaN(ratio) || math.IsInf(ratio, 0) {
+		return ""
+	}
+	percent := ratio * 100
+	// Allow for float noise: 0.1 * 100 is 10.000000000000002.
+	if math.Abs(percent)+1e-9 < highlight || percent == 0 {
+		return ""
+	}
+	if percent > 0 {
+		return "▲"
+	}
+	return "▼"
+}
+
+// pdfHighlight is the highlight threshold of a compared result: the one the
+// run used (Comparison), else the definition's.
+func pdfHighlight(r Result) float64 {
+	if !r.Definition.Compare {
+		return 0
+	}
+	if r.Comparison != nil && r.Comparison.HighlightPercent > 0 {
+		return r.Comparison.HighlightPercent
+	}
+	return r.Definition.CompareHighlightPercent
+}
+
+// pdfHasRatio reports whether a table shows relative changes (in their own
+// column or folded under the change).
+func pdfHasRatio(cols []Column, folded map[string]string) bool {
+	if len(folded) > 0 {
+		return true
+	}
+	for _, c := range cols {
+		if _, s := CompareBase(c.Key); s == SuffixChangeRatio {
+			return true
+		}
+	}
+	return false
+}
+
+// pointsColumn reports whether c is a rate's change in percentage points.
+func pointsColumn(c Column) bool {
+	_, s := CompareBase(c.Key)
+	return s == SuffixChange && (c.Unit == unitRatioPoints || c.Unit == unitPoints)
+}
+
+// pdfHasPoints reports whether a table shows a rate's change in points.
+func pdfHasPoints(cols []Column) bool {
+	for _, c := range cols {
+		if pointsColumn(c) {
+			return true
+		}
+	}
+	return false
+}
 
 // pdfChartMetric skips all-null metrics and never compares unlike units.
 func pdfChartMetric(cols []Column, rows []Row) (Column, bool) {

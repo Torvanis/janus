@@ -1,0 +1,99 @@
+/* AI subscription tools: admin page and the person's connect page. */
+
+/* Label/value facts; one column on phones. */
+.facts {
+  display: grid;
+  grid-template-columns: max-content minmax(0, 1fr);
+  margin: 0;
+  font-size: var(--janus-text-sm);
+}
+.facts > dt,
+.facts > dd {
+  margin: 0;
+  padding: 7px 0;
+  border-bottom: 1px solid var(--janus-color-border-subtle);
+}
+.facts > dt {
+  padding-right: var(--janus-space-4);
+  color: var(--janus-color-text-muted);
+}
+.facts > dd {
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+.facts > dt:last-of-type,
+.facts > dd:last-of-type {
+  border-bottom: 0;
+}
+@media (max-width: 600px) {
+  .facts {
+    grid-template-columns: minmax(0, 1fr);
+  }
+  .facts > dt {
+    border-bottom: 0;
+    padding-bottom: 0;
+  }
+}
+
+.chip-list {
+  display: flex;
+  flex-wrap: wrap;
+  gap: var(--janus-space-1);
+}
+.chip {
+  font-family: var(--janus-font-mono);
+  font-size: var(--janus-text-xs);
+  padding: 2px 8px;
+  border-radius: var(--janus-radius-pill);
+  background: var(--janus-color-bg-sunken);
+  border: 1px solid var(--janus-color-border-subtle);
+}
+
+.fingerprint {
+  min-width: 0;
+  font-family: var(--janus-font-mono);
+  font-size: var(--janus-text-xs);
+  overflow-wrap: anywhere;
+}
+
+/* Numbered steps on the connect page. */
+.connect-step-title {
+  display: flex;
+  align-items: center;
+  gap: var(--janus-space-2);
+  margin: 0 0 var(--janus-space-2);
+  font-size: var(--janus-text-lg);
+}
+.connect-step-number {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  flex: none;
+  width: 26px;
+  height: 26px;
+  border-radius: 50%;
+  background: var(--janus-color-primary-subtle);
+  color: var(--janus-color-primary-on-subtle);
+  font-size: var(--janus-text-sm);
+  font-weight: 600;
+}
+
+/* Filters above the activity table wrap on phones. */
+.st-filters {
+  display: flex;
+  flex-wrap: wrap;
+  gap: var(--janus-space-2);
+  padding: var(--janus-space-3) var(--janus-space-4);
+}
+.st-filters .select {
+  width: auto;
+  min-width: 0;
+  max-width: 100%;
+  flex: 1 1 160px;
+}
+
+.st-generator-fields {
+  display: grid;
+  gap: var(--janus-space-3);
+  grid-template-columns: repeat(auto-fit, minmax(min(260px, 100%), 1fr));
+}

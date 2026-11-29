@@ -29,6 +29,7 @@ const CODES_EMITTED_BY_GATEWAY = [
   'upstream.unavailable',
   'upstream.rate_limit',
   'upstream.stream_interrupted',
+  'request.stopped',
   'invalid_request_error',
   'authentication_error',
   'permission_error',
@@ -165,7 +166,22 @@ describe('openapi document', () => {
 
   it('keeps quota enums in step with the documented values', () => {
     const quota = openapi.components.schemas.QuotaInput.properties;
-    expect(quota.metric.enum).toEqual(['tokens_in', 'tokens_out', 'cost_usd', 'requests']);
+    expect(quota.metric.enum).toEqual([
+      'tokens_in',
+      'tokens_out',
+      'cost_usd',
+      'requests',
+      'image_count',
+      'image_cost_usd',
+      'video_count',
+      'video_minutes',
+      'video_cost_usd',
+      'sound_count',
+      'sound_minutes',
+      'sound_cost_usd',
+      'transcription_minutes',
+      'transcription_cost_usd',
+    ]);
     expect(quota.window.enum).toEqual(['daily', 'weekly', 'monthly', 'rolling_24h', 'rolling_7d', 'rolling_30d']);
   });
 });

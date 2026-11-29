@@ -29,6 +29,7 @@ import (
 	"github.com/torvanis/janus/internal/listenertls"
 	"github.com/torvanis/janus/internal/pricecatalog"
 	"github.com/torvanis/janus/internal/quota"
+	"github.com/torvanis/janus/internal/reportdelivery"
 	"github.com/torvanis/janus/internal/store"
 	"github.com/torvanis/janus/internal/telemetry"
 	"github.com/torvanis/janus/internal/troubleshoot"
@@ -74,6 +75,11 @@ type Server struct {
 	// captures. Optional: built lazily from Store, Cipher and Config
 	// (storage.go) when nil.
 	Blobs *blobstore.Manager
+	// ReportDelivery sends scheduled report deliveries and admin tests.
+	// Optional: built lazily from Store, Cipher, Alerts and Config
+	// (reports_delivery.go) when nil.
+	ReportDelivery     *reportdelivery.Sender
+	reportDeliveryOnce sync.Once
 	// ListenerTLS is the certificate Janus serves on its own listener (nil
 	// or mode none when a proxy terminates TLS).
 	ListenerTLS *listenertls.Provider
@@ -231,7 +237,15 @@ func (s *Server) buildRouter() http.Handler {
 	r.Get(previewFramePath, s.handlePreviewFrame)
 	r.Post(cspReportPath, s.handleCSPReport)
 	r.Get("/healthz", s.handleHealthz)
+	// Claude Code sends HEAD {base}/api/hello (UA Bun) to its base URL
+	// before any work, as a reachability check. Answer it like Anthropic
+	// does: 200, empty body, no credential needed, not access-logged.
+	r.Head(clientProbePath, handleClientProbe)
+	r.Get(clientProbePath, handleClientProbe)
 	r.Get("/readyz", s.handleReadyz)
+	// The certificate tools trust for the inspecting proxy: public, like
+	// any CA certificate, so a fresh laptop can fetch it before sign-in.
+	r.Get(inspectCAPath, s.handleInspectProxyCA)
 	s.mountSCIMRoutes(r)
 
 	// Identity.
@@ -261,6 +275,13 @@ func (s *Server) buildRouter() http.Handler {
 		api.Use(s.failClosedAudit(func(w http.ResponseWriter, r *http.Request) { WriteError(w, r, ErrAuditWriteFailed()) }))
 		api.Get("/config", s.handlePublicConfig)
 		api.Post("/docs/feedback", s.handleDocsFeedback)
+		// Built-in tool checks: coding tools' prompt and tool hooks. They
+		// authenticate with a Janus key in Authorization (tool_hooks.go).
+		api.Post("/hooks/claude-code", s.handleClaudeCodeHook)
+		api.Post("/hooks/codex", s.handleCodexHook)
+		api.Post("/hooks/gemini-cli", s.handleGeminiCLIHook)
+		api.Post("/hooks/cursor", s.handleCursorHook)
+		api.Post("/hooks/copilot", s.handleCopilotHook)
 
 		api.Group(func(pr chi.Router) {
 			pr.Use(RequireUser)
@@ -268,9 +289,12 @@ func (s *Server) buildRouter() http.Handler {
 			pr.Put("/me/active-team", s.handleSetActiveTeam)
 			s.mountTeamRoutes(pr)
 			s.mountReportRoutes(pr)
+			s.mountReportRevisionRoutes(pr)
 			s.mountReportClassificationRoutes(pr)
 			pr.Patch("/me/preferences", s.handleUpdatePreferences)
 			pr.Post("/me/sessions/revoke", s.handleRevokeSessions)
+			pr.Get("/me/inspect-proxy", s.handleMyInspectProxy)
+			pr.Get("/me/tool-checks", s.handleMyToolChecks)
 			s.mountLocalAccountRoutes(pr)
 
 			pr.Get("/tokens", s.handleListTokens)
@@ -299,6 +323,7 @@ func (s *Server) buildRouter() http.Handler {
 
 			s.mountSubscriptionRoutes(pr)
 			s.mountChatRoutes(pr)
+			s.mountMediaRoutes(pr)
 
 			// delegated team-quota management for team leads. The
 			// handlers authorize per team (lead + lead_can_edit_quotas), so no
@@ -320,6 +345,10 @@ func (s *Server) buildRouter() http.Handler {
 			s.mountSCIMAdminRoutes(ar)
 			s.mountSubscriptionAdminRoutes(ar)
 			s.mountChatAdminRoutes(ar)
+			s.mountInspectProxyAdminRoutes(ar)
+			s.mountToolHookAdminRoutes(ar)
+			s.mountMediaAdminRoutes(ar)
+			s.mountReportOpsAdminRoutes(ar)
 		})
 	})
 
@@ -327,8 +356,14 @@ func (s *Server) buildRouter() http.Handler {
 	// before the generic proxy so they get their own pipeline.
 	s.mountDecisionRoutes(r)
 
+	// Generated files Janus keeps (media_files.go): the owner's key or a
+	// signed link.
+	r.Get("/v1/media/{id}", s.handleMediaFile)
 	// OpenAI-compatible proxy surface. /v1/* is the sole proxy namespace.
 	r.Handle("/v1/*", http.HandlerFunc(s.handleProxy))
+	// Google's native Gemini API (Gemini CLI, google-genai SDKs).
+	r.Handle("/v1beta/*", http.HandlerFunc(s.handleGeminiNative))
+	r.Handle("/v1alpha/*", http.HandlerFunc(s.handleGeminiNative))
 
 	// Single-page app and documentation site.
 	r.NotFound(s.serveWebApp)
@@ -345,9 +380,29 @@ func (s *Server) buildRouter() http.Handler {
 func (s *Server) resolvePrincipal(next http.Handler) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		ctx := r.Context()
+		started := time.Now()
 
+		presented, hasCredential := "", false
+		// Gemini CLI and the google-genai SDKs (GEMINI_API_KEY) send the
+		// key as x-goog-api-key, REST samples as ?key=. Both are removed
+		// from the request whatever else is presented.
+		gemKey := ""
+		if isGeminiNativePath(r.URL.Path) {
+			gemKey = geminiKey(r)
+		}
 		if header := r.Header.Get("Authorization"); strings.HasPrefix(header, "Bearer ") {
-			presented := strings.TrimSpace(strings.TrimPrefix(header, "Bearer "))
+			presented, hasCredential = strings.TrimSpace(strings.TrimPrefix(header, "Bearer ")), true
+		} else if key := strings.TrimSpace(r.Header.Get("X-Api-Key")); key != "" && isAnthropicNativeRoute(r.URL.Path) {
+			// Anthropic SDKs and Claude Code (ANTHROPIC_API_KEY) send the
+			// key as x-api-key. Accept it on the Anthropic-shaped routes
+			// only, resolved exactly like a bearer token, and drop it so
+			// the Janus credential is never relayed to a provider.
+			presented, hasCredential = key, true
+			r.Header.Del("X-Api-Key")
+		} else if gemKey != "" {
+			presented, hasCredential = gemKey, true
+		}
+		if hasCredential {
 			if strings.HasPrefix(presented, store.ServiceTokenPrefix) {
 				svc, err := s.resolveServiceToken(ctx, presented)
 				switch {
@@ -355,8 +410,8 @@ func (s *Server) resolvePrincipal(next http.Handler) http.Handler {
 					// Surface credential failures immediately on the proxy
 					// surface, exactly as user tokens do, so an unattended
 					// integration gets a precise 401 it can log and alert on.
-					if strings.HasPrefix(r.URL.Path, "/v1/") {
-						WriteError(w, r, err)
+					if strings.HasPrefix(r.URL.Path, "/v1/") || isGeminiNativePath(r.URL.Path) {
+						s.rejectCredential(w, r, err, started)
 						return
 					}
 				default:
@@ -370,8 +425,8 @@ func (s *Server) resolvePrincipal(next http.Handler) http.Handler {
 				case err != nil:
 					// Surface credential failures immediately on the proxy surface so
 					// clients see a precise 401 rather than a generic sign-in prompt.
-					if strings.HasPrefix(r.URL.Path, "/v1/") {
-						WriteError(w, r, err)
+					if strings.HasPrefix(r.URL.Path, "/v1/") || isGeminiNativePath(r.URL.Path) {
+						s.rejectCredential(w, r, err, started)
 						return
 					}
 				default:
@@ -404,6 +459,38 @@ func (s *Server) resolvePrincipal(next http.Handler) http.Handler {
 		}
 		next.ServeHTTP(w, r.WithContext(ctx))
 	})
+}
+
+// clientProbePath is the connectivity probe Claude Code sends to its base
+// URL before it starts.
+const clientProbePath = "/api/hello"
+
+func handleClientProbe(w http.ResponseWriter, _ *http.Request) {
+	w.Header().Set("Content-Length", "0")
+	w.WriteHeader(http.StatusOK)
+}
+
+// isAnthropicNativeRoute reports the routes an Anthropic client calls with
+// its key in x-api-key: Messages, token counting and the model list.
+func isAnthropicNativeRoute(path string) bool {
+	switch strings.TrimSuffix(path, "/") {
+	case "/v1/messages", "/v1/messages/count_tokens", "/v1/models":
+		return true
+	}
+	return false
+}
+
+// rejectCredential answers a /v1 call whose presented credential did not
+// resolve. No usage_event is written (there is no principal to charge), so
+// the refusal is counted under janus_policy_rejections_total{code} and the
+// gateway request metrics, the same series a missing credential feeds.
+func (s *Server) rejectCredential(w http.ResponseWriter, r *http.Request, err error, started time.Time) {
+	var apiErr *APIError
+	if s.Metrics != nil && errors.As(err, &apiErr) {
+		s.Metrics.PolicyRejections.WithLabelValues(apiErr.Code).Inc()
+		s.Metrics.ObserveGateway("/v1/*", "", "", r.Method, apiErr.Status(), time.Since(started))
+	}
+	WriteError(w, r, err)
 }
 
 // serviceTokenCacheKey namespaces service credentials inside the shared token

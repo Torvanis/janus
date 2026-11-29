@@ -52,6 +52,9 @@ const framingPolicy = "frame-ancestors 'none'; frame-src 'self'"
 //   - img-src allows any https/http image because Chat shows a remote image
 //     after the person clicks "Load image from <host>".
 //   - connect-src 'self': fetch, EventSource and WebSocket only to Janus.
+//   - manifest-src and worker-src 'self': the installable web app's
+//     manifest and service worker (/manifest.webmanifest, /sw.js) come
+//     from this server only.
 func consolePolicy(scriptHashes []string) string {
 	script := "script-src 'self'"
 	for _, h := range scriptHashes {
@@ -65,6 +68,7 @@ func consolePolicy(scriptHashes []string) string {
 		"media-src 'self' data: blob:",
 		"font-src 'self' data:",
 		"connect-src 'self'",
+		"manifest-src 'self'",
 		"worker-src 'self' blob:",
 		"frame-src 'self'",
 		"object-src 'none'",

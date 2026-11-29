@@ -8,6 +8,7 @@ import { AmbientCanvas } from '../components/AmbientCanvas';
 import { Spinner } from '../components/ui';
 import { t } from '../lib/i18n';
 import { FirstRunSetup, LocalSignIn, type SignInProvider } from './LocalSignIn';
+import { clearAppCaches } from '../lib/pwa';
 import './login.css';
 
 export interface SignInBanner {
@@ -324,6 +325,12 @@ export function SignedOutPage(): ReactNode {
   const [params] = useSearchParams();
   const appearance = useAppearance();
   const reason = params.get('reason');
+
+  // Every way out (the menu, idle, sign out everywhere) lands here: drop the
+  // installed app's caches too (they hold the app's own files only).
+  useEffect(() => {
+    void clearAppCaches();
+  }, []);
 
   const message =
     reason === 'expired' ? t('login.signedOutExpired') : reason === 'idle' ? t('login.signedOutIdle') : t('login.signedOut');

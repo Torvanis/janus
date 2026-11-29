@@ -19,7 +19,7 @@ func (s *Store) EnsureGroup(ctx context.Context, name string, fromIDP bool) (*Gr
 	if !errors.Is(err, ErrNotFound) {
 		return nil, err
 	}
-	g = &Group{ID: NewID(), Name: name, FromIDP: fromIDP, CreatedAt: nowUTC()}
+	g = &Group{ID: NewID(), Name: name, FromIDP: fromIDP, CreatedAt: nowUTC(), SubscriptionTools: SubscriptionToolsAllow}
 	if err := s.exec(ctx, `INSERT INTO user_group (id, name, from_idp, created_at) VALUES (?,?,?,?)`,
 		g.ID, g.Name, boolInt(fromIDP), FormatTime(g.CreatedAt)); err != nil {
 		// A concurrent replica may have inserted the same IdP group first.
@@ -36,8 +36,8 @@ func (s *Store) GroupByName(ctx context.Context, name string) (*Group, error) {
 	var g Group
 	var fromIDP int
 	var created string
-	err := s.queryRow(ctx, `SELECT id, name, from_idp, created_at FROM user_group WHERE name = ?`, name).
-		Scan(&g.ID, &g.Name, &fromIDP, &created)
+	err := s.queryRow(ctx, `SELECT id, name, from_idp, created_at, subscription_tools FROM user_group WHERE name = ?`, name).
+		Scan(&g.ID, &g.Name, &fromIDP, &created, &g.SubscriptionTools)
 	if errors.Is(err, sql.ErrNoRows) {
 		return nil, ErrNotFound
 	}
@@ -51,7 +51,7 @@ func (s *Store) GroupByName(ctx context.Context, name string) (*Group, error) {
 
 // ListGroups returns all groups with member counts.
 func (s *Store) ListGroups(ctx context.Context) ([]*Group, error) {
-	rows, err := s.query(ctx, `SELECT g.id, g.name, g.from_idp, g.created_at,
+	rows, err := s.query(ctx, `SELECT g.id, g.name, g.from_idp, g.created_at, g.subscription_tools,
 		(SELECT COUNT(*) FROM group_member m WHERE m.group_id = g.id)
 		FROM user_group g ORDER BY g.name`)
 	if err != nil {
@@ -63,7 +63,7 @@ func (s *Store) ListGroups(ctx context.Context) ([]*Group, error) {
 		var g Group
 		var fromIDP int
 		var created string
-		if err := rows.Scan(&g.ID, &g.Name, &fromIDP, &created, &g.MemberCount); err != nil {
+		if err := rows.Scan(&g.ID, &g.Name, &fromIDP, &created, &g.SubscriptionTools, &g.MemberCount); err != nil {
 			return nil, fmt.Errorf("scan group: %w", err)
 		}
 		g.FromIDP = fromIDP == 1

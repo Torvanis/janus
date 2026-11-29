@@ -96,16 +96,23 @@ func TestTroubleshootingModeEndToEnd(t *testing.T) {
 	if err := h.server.Drain(ctx); err != nil {
 		t.Fatalf("drain: %v", err)
 	}
+	// Select the rejected request's row by its correlation id. Two "nope"
+	// rows exist (the earlier non-matching rejection too), and "newest
+	// CreatedAt" cannot tell them apart: usage rows are stamped when the
+	// async writer inserts them, so a delayed writer for the earlier request
+	// can land later on a loaded runner (CI flake on PR #322).
+	rejectedID := rejected.Header().Get("X-Janus-Request-ID")
+	if rejectedID == "" {
+		t.Fatal("rejection carries no X-Janus-Request-ID")
+	}
 	var target *store.UsageEvent
 	for _, e := range events {
-		if e.RequestedModelName == "nope" || e.ModelName == "nope" {
-			if target == nil || e.CreatedAt.After(target.CreatedAt) {
-				target = e
-			}
+		if e.RequestID == rejectedID {
+			target = e
 		}
 	}
-	if target == nil {
-		t.Fatalf("no usage event for the rejected request: %+v", events)
+	if target == nil || target.RequestedModelName != "nope" {
+		t.Fatalf("no usage event for the rejected request %s: %+v", rejectedID, events)
 	}
 
 	// Exactly one capture exists, for the rejected "nope" request.

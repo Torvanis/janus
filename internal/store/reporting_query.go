@@ -12,7 +12,14 @@ import (
 	"time"
 )
 
-const reportMaxRows = 250000
+// reportPlannerParallel bounds the planner's concurrent queries per report
+// (PostgreSQL).
+const reportPlannerParallel = 4
+
+// reportMaxRows caps the rows a report may read. It is a variable only so a
+// test can lower it.
+var reportMaxRows = 250000
+
 const reportUnknown = "(unknown)"
 
 type reportFact struct {
@@ -28,14 +35,42 @@ type reportAccumulator struct {
 
 // QueryReport consumes a server-resolved scope, never Definition.Scope as authority.
 // ResolveReportScope must be called for every run and download.
+//
+// The query planner (reporting_planner.go) answers from the hourly cube for
+// whole hours plus the raw log for the rest; the raw engine (every matching
+// request loaded) answers exact-precision reports and periods the cube does
+// not cover yet. Result.Plan records which ran and why.
 func (s *Store) QueryReport(ctx context.Context, d reporting.Definition, scope reporting.Scope) (*reporting.Result, error) {
+	return s.queryReportAt(ctx, d, scope, reportRunOpts{now: time.Now().UTC()})
+}
+
+// reportRunOpts fixes what QueryReport otherwise reads at call time, so the
+// chunked executor (reporting_chunked.go) can answer a run exactly as one
+// QueryReport call at plan time would.
+type reportRunOpts struct {
+	// now is the data cutoff clock (QueryReport: the call time).
+	now time.Time
+	// generatedAt stamps Result.GeneratedAt; zero uses now.
+	generatedAt time.Time
+	// cov freezes the cube coverage; nil reads it.
+	cov *ReportCubeCoverage
+	// book answers planner questions from chunk partials; nil runs SQL.
+	book *planBook
+	// rawCapChecked skips the raw row cap (the plan already checked it).
+	rawCapChecked bool
+}
+
+func (s *Store) queryReportAt(ctx context.Context, d reporting.Definition, scope reporting.Scope, opt reportRunOpts) (*reporting.Result, error) {
 	if err := reporting.Validate(d); err != nil {
 		return nil, err
 	}
 	if !scope.Admin && scope.UserID == "" && len(scope.TeamIDs) == 0 {
 		return nil, fmt.Errorf("report scope denied")
 	}
-	now := time.Now().UTC()
+	// Report reads use the read-only pool on SQLite so a long scan never
+	// holds the writer connection (read_pool.go).
+	s = s.reader()
+	now := opt.now
 	start, end, err := reporting.ResolvePeriod(d, now)
 	if err != nil {
 		return nil, err
@@ -44,25 +79,87 @@ func (s *Store) QueryReport(ctx context.Context, d reporting.Definition, scope r
 	if queryEnd.After(now) {
 		queryEnd = now
 	}
-	facts, err := s.reportFacts(ctx, start, queryEnd, scope, d)
-	if err != nil {
-		return nil, err
-	}
 	loc, err := time.LoadLocation(d.Timezone)
 	if err != nil {
 		return nil, err
 	}
-	r := &reporting.Result{Version: 1, Definition: d, Start: start, End: end, GeneratedAt: now, DataCutoff: now, SourceRows: int64(len(facts)), Warnings: []string{}, Sections: []reporting.Section{}}
+	pl, err := s.newReportPlannerWith(ctx, d, scope, loc, opt.cov)
+	if err != nil {
+		return nil, err
+	}
+	pl.book = opt.book
+	curPlan, prevPlan := pl.periods(start, end, now)
+	engine, fallback := pl.choose(curPlan, prevPlan)
+	plan := &reporting.QueryPlan{Engine: engine, Precision: reporting.PrecisionExact, Fallback: fallback, Periods: []reporting.PlanPeriod{}}
+	if pl.cov.Initialized {
+		wm := pl.cov.To
+		plan.CubeWatermark = &wm
+	}
+	var src reportSource
+	var prevSrc *planSource
+	var facts []*reportFact
+	if engine == reportEngineRaw {
+		if facts, err = s.reportFacts(ctx, start, queryEnd, scope, d); err != nil {
+			return nil, err
+		}
+		src = reportFactSource{facts: facts, loc: loc}
+	} else {
+		plan.Precision = reporting.PrecisionApproximate
+		// The raw row cap bounds the raw parts only; cube hours are
+		// already aggregated.
+		for _, p := range []planPeriod{curPlan, prevPlan} {
+			if opt.rawCapChecked {
+				break
+			}
+			n, err := pl.rawRows(ctx, p, int64(reportMaxRows))
+			if err != nil {
+				return nil, err
+			}
+			if n > int64(reportMaxRows) {
+				return nil, reportRowCapError()
+			}
+		}
+		cur := pl.source(curPlan)
+		src = cur
+		if d.Compare {
+			prevSrc = pl.source(prevPlan)
+		}
+		if s.dialect == DialectPostgres {
+			jobs := cur.prefetch(ctx, true)
+			if prevSrc != nil {
+				jobs = append(jobs, prevSrc.prefetch(ctx, false)...)
+			}
+			reportRunJobs(jobs, reportPlannerParallel)
+		}
+	}
+	sourceRows, err := src.count(ctx)
+	if err != nil {
+		return nil, err
+	}
+	generated := opt.generatedAt
+	if generated.IsZero() {
+		generated = now
+	}
+	r := &reporting.Result{Version: 1, Definition: d, Start: start, End: end, GeneratedAt: generated, DataCutoff: now, SourceRows: sourceRows, Warnings: []string{}, Sections: []reporting.Section{}}
 	if end.After(now) {
 		reportWarn(r, "Requested period is provisional: event timestamps are limited to data_cutoff; later-arriving records may change totals.")
 	}
 	r.Columns = reportColumns(d.Dimensions, d.Metrics)
-	r.Totals = reportMetrics(facts, d.Metrics)
-	r.Rows, err = reportAggregate(facts, d.Dimensions, d.Metrics, loc)
+	if r.Totals, r.TotalsApprox, err = src.totals(ctx, d.Metrics); err != nil {
+		return nil, err
+	}
+	r.Rows, r.RowsTopN, err = reportGroupRows(ctx, src, d, reporting.MainTable, d.Dimensions, d.Metrics)
 	if err != nil {
 		return nil, err
 	}
-	for _, warning := range reportFactWarnings(facts) {
+	if note := r.RowsTopN.Note(); note != "" {
+		reportWarn(r, note)
+	}
+	warnings, err := src.warnings(ctx)
+	if err != nil {
+		return nil, err
+	}
+	for _, warning := range warnings {
 		reportWarn(r, warning)
 	}
 	if d.GroupMode == "current" {
@@ -75,6 +172,7 @@ func (s *Store) QueryReport(ctx context.Context, d reporting.Definition, scope r
 	if start.Before(retained) {
 		reportWarn(r, "Requested period precedes retention_before "+retained.Format(time.RFC3339)+"; retained records cannot establish complete coverage.")
 	}
+	var cmp *reportRowComparer
 	if d.Compare {
 		// Reliability describes interval coverage, not whether recorded spend
 		// represents fully priced usage. Pricing confidence is warned separately.
@@ -88,6 +186,7 @@ func (s *Store) QueryReport(ctx context.Context, d reporting.Definition, scope r
 			reportComparisonWarn(r, "Current period is provisional; comparison coverage is incomplete at data_cutoff.")
 		}
 		ps, pe := reportPrevious(d, start, end)
+		r.Comparison = &reporting.Comparison{CompareTo: reportCompareTo(d), Start: ps, End: pe, HighlightPercent: d.CompareHighlightPercent}
 		if ps.Before(retained) {
 			reliable = false
 			reportComparisonWarn(r, "Previous period precedes retention_before "+retained.Format(time.RFC3339)+"; retained records cannot establish complete comparison coverage.")
@@ -97,21 +196,90 @@ func (s *Store) QueryReport(ctx context.Context, d reporting.Definition, scope r
 			reportComparisonWarn(r, "Previous period is provisional; event timestamps are limited to data_cutoff.")
 			pe = now
 		}
-		previous, err := s.reportFacts(ctx, ps, pe, scope, d)
-		if err != nil {
-			return nil, err
+		// Every compared metric gets a previous value, including executive
+		// headline metrics that are not among the definition's columns.
+		compared := reportComparedMetrics(d)
+		var totals map[string]*float64
+		var warnings []string
+		var base reportSource
+		if engine == reportEngineRaw {
+			var ok bool
+			if !reportCompareGrouped(d) {
+				totals, warnings, ok, err = s.reportPreviousTotals(ctx, ps, pe, scope, d, compared)
+				if err != nil {
+					return nil, err
+				}
+			}
+			if !ok {
+				// Calendar-bucket filters and per-row comparison need the
+				// rows; they are already narrowed in SQL to the filters
+				// (and counted by the pre-flight estimate).
+				previous, err := s.reportFacts(ctx, ps, pe, scope, d)
+				if err != nil {
+					return nil, err
+				}
+				totals, warnings = reportMetrics(previous, compared), reportFactWarnings(previous)
+				base = reportFactSource{facts: previous, loc: loc}
+			}
+		} else {
+			if totals, r.PreviousTotalsApprox, err = prevSrc.totals(ctx, compared); err != nil {
+				return nil, err
+			}
+			if warnings, err = prevSrc.warnings(ctx); err != nil {
+				return nil, err
+			}
+			base = prevSrc
 		}
-		r.PreviousTotals = reportMetrics(previous, d.Metrics)
-		for _, warning := range reportFactWarnings(previous) {
+		r.PreviousTotals = totals
+		for _, warning := range warnings {
 			reportComparisonWarn(r, "Previous period: "+warning)
 		}
+		if base != nil && reportCompareGrouped(d) {
+			cmp = &reportRowComparer{base: base, shift: newReportBaselineShift(d, start, ps, loc), changes: *r.ComparisonReliable}
+			if len(d.Dimensions) > 0 {
+				unmatched, err := cmp.apply(ctx, d.Dimensions, d.Metrics, r.Rows)
+				if err != nil {
+					return nil, err
+				}
+				r.Columns = reporting.CompareColumns(r.Columns)
+				if unmatched {
+					reportWarn(r, reporting.CompareUnmatchedNote)
+				}
+			}
+		}
 	}
-	if err := s.reportAnalysis(ctx, r, facts, scope); err != nil {
+	if err := s.reportAnalysis(ctx, r, src, scope, cmp); err != nil {
 		return nil, err
 	}
 	if err := s.reportLabels(ctx, r); err != nil {
 		return nil, err
 	}
+	// Calculated columns read the finished values, after every engine's
+	// merge, so raw, planner and chunked runs agree.
+	reporting.ApplyCalculated(r)
+	// Data as of: every request created before queryEnd is included (the
+	// raw tail is read up to it; the cube serves only settled hours).
+	asOf := queryEnd
+	r.DataAsOf = &asOf
+	if ps, ok := src.(*planSource); ok {
+		plan.Periods = append(plan.Periods, planPeriodInfo("current", curPlan, ps.stats, ps.tot.last))
+		if prevSrc != nil {
+			plan.Periods = append(plan.Periods, planPeriodInfo("previous", prevPlan, prevSrc.stats, prevSrc.tot.last))
+		}
+	} else {
+		cur := reporting.PlanPeriod{Period: "current", Start: start, End: queryEnd, RawRanges: 1, RawRows: int64(len(facts))}
+		var last time.Time
+		for _, f := range facts {
+			if f.e.CreatedAt.After(last) {
+				last = f.e.CreatedAt
+			}
+		}
+		if !last.IsZero() {
+			cur.LatestEventAt = &last
+		}
+		plan.Periods = append(plan.Periods, cur)
+	}
+	r.Plan = plan
 	if scope.HideCosts {
 		redacted := reporting.RedactCosts(*r)
 		return &redacted, nil
@@ -119,57 +287,77 @@ func (s *Store) QueryReport(ctx context.Context, d reporting.Definition, scope r
 	return r, nil
 }
 
+// reportCompareTo is the definition's comparison baseline name.
+func reportCompareTo(d reporting.Definition) string {
+	if d.CompareTo == "" {
+		return reporting.CompareToPrevious
+	}
+	return d.CompareTo
+}
+
+// reportFactSelect lists the only columns the report engine reads: the
+// dimensions, measures and warning flags in reportDimension, reportMetrics,
+// reportFactWarnings and reportAnalysis. Request metadata no report uses
+// (client IP, forwarded-for, user agent, referer, security violations,
+// throughput, routing detail) is never read.
+const reportFactSelect = `u.id,u.created_at,u.user_id,u.service_token_id,u.team_ids,u.upstream_id,u.model_id,u.model_name,` +
+	`u.requested_model_name,u.endpoint_path,u.modality,u.tokens_in,u.tokens_out,u.tokens_cached,u.token_accounting_method,` +
+	`u.cost_nanousd,u.http_status,u.latency_ms,u.ttfb_ms,u.client_app,u.error_code,u.quota_violated,u.fallback_reason,` +
+	`u.secgw_action,u.subscription_id,` +
+	`COALESCE(f.group_ids,'[]'),COALESCE(f.groups_known,0),COALESCE(f.classification_known,0),COALESCE(f.model_family,''),` +
+	`COALESCE(f.provider,''),COALESCE(f.hosting,''),COALESCE(f.project,''),COALESCE(f.cost_center,''),COALESCE(f.cost_status,'unknown')`
+
+const reportFactFrom = ` FROM usage_event u LEFT JOIN reporting_usage_snapshot f ON f.usage_id=u.id`
+
+func scanReportFact(scan func(...any) error) (*reportFact, error) {
+	e := &UsageEvent{}
+	f := &reportFact{e: e}
+	var created, groups string
+	var violated, g, c int
+	if err := scan(&e.ID, &created, &e.UserID, &e.ServiceTokenID, &e.TeamIDs, &e.UpstreamID, &e.ModelID, &e.ModelName,
+		&e.RequestedModelName, &e.EndpointPath, &e.Modality, &e.TokensIn, &e.TokensOut, &e.TokensCached, &e.AccountingMode,
+		&e.CostNano, &e.HTTPStatus, &e.LatencyMs, &e.TTFBMs, &e.ClientApp, &e.ErrorCode, &violated, &e.FallbackReason,
+		&e.SecgwAction, &e.SubscriptionID,
+		&groups, &g, &c, &f.family, &f.provider, &f.hosting, &f.project, &f.center, &f.costStatus); err != nil {
+		return nil, err
+	}
+	e.CreatedAt = ParseTime(created)
+	e.QuotaViolated = violated == 1
+	f.groupsKnown = g != 0
+	f.classificationKnown = c != 0
+	if err := json.Unmarshal([]byte(groups), &f.groups); err != nil {
+		f.groupsKnown = false
+		f.groups = nil
+	}
+	if !f.groupsKnown {
+		f.groups = nil
+	}
+	return f, nil
+}
+
 func (s *Store) reportFacts(ctx context.Context, start, end time.Time, scope reporting.Scope, d reporting.Definition) ([]*reportFact, error) {
-	// SQL identifiers below are constants. Client filters are applied as values only.
-	cols := strings.Split(usageColumns, ",")
-	for i := range cols {
-		cols[i] = "u." + strings.TrimSpace(cols[i])
+	loc, err := time.LoadLocation(d.Timezone)
+	if err != nil {
+		return nil, err
 	}
-	q := `SELECT ` + strings.Join(cols, ",") + `,COALESCE(f.group_ids,'[]'),COALESCE(f.groups_known,0),COALESCE(f.classification_known,0),COALESCE(f.model_family,''),COALESCE(f.provider,''),COALESCE(f.hosting,''),COALESCE(f.project,''),COALESCE(f.cost_center,''),COALESCE(f.cost_status,'unknown') FROM usage_event u LEFT JOIN reporting_usage_snapshot f ON f.usage_id=u.id WHERE u.created_at>=? AND u.created_at<?`
-	args := []any{FormatTime(start), FormatTime(end)}
-	if scope.UserID != "" {
-		q += ` AND u.user_id=?`
-		args = append(args, scope.UserID)
-	}
-	if clause, teamArgs := usageTeamClause(scope.TeamIDs); clause != "" {
-		q += " AND " + clause
-		args = append(args, teamArgs...)
-	}
-	q += ` ORDER BY u.created_at,u.id`
-	rows, err := s.query(ctx, q, args...)
+	p := s.reportPredicate(start, end, scope, d, loc)
+	rows, done, err := s.reportReadWith(ctx, reportReadLimits, `SELECT `+reportFactSelect+reportFactFrom+` WHERE `+p.where, p.args...)
 	if err != nil {
 		return nil, fmt.Errorf("read report facts (reporting migration required): %w", err)
 	}
+	defer done()
 	out := []*reportFact{}
-	seen := 0
 	for rows.Next() {
-		seen++
-		if seen > reportMaxRows {
+		// Every filter except calendar buckets is in the WHERE clause, so
+		// the cap counts only rows that can be in the report.
+		if len(out) >= reportMaxRows {
 			rows.Close()
 			return nil, fmt.Errorf("report exceeds %d source rows; select a shorter period or narrower user scope", reportMaxRows)
 		}
-		f := &reportFact{}
-		var groups string
-		var g, c int
-		e, err := scanUsage(func(dest ...any) error {
-			return rows.Scan(append(dest, &groups, &g, &c, &f.family, &f.provider, &f.hosting, &f.project, &f.center, &f.costStatus)...)
-		})
+		f, err := scanReportFact(rows.Scan)
 		if err != nil {
 			rows.Close()
 			return nil, err
-		}
-		f.e = e
-		f.groupsKnown = g != 0
-		f.classificationKnown = c != 0
-		if err = json.Unmarshal([]byte(groups), &f.groups); err != nil {
-			f.groupsKnown = false
-			f.groups = nil
-		}
-		if !f.groupsKnown {
-			f.groups = nil
-		}
-		if len(scope.TeamIDs) > 0 && !reportIntersects(reportIDs(e.TeamIDs), scope.TeamIDs) {
-			continue
 		}
 		out = append(out, f)
 	}
@@ -202,15 +390,17 @@ func (s *Store) reportFacts(ctx context.Context, start, end time.Time, scope rep
 			f.groupsKnown = true
 		}
 	}
-	loc, err := time.LoadLocation(d.Timezone)
-	if err != nil {
-		return nil, err
+	if len(p.recheck) == 0 {
+		return out, nil
 	}
-	filtered := make([]*reportFact, 0, len(out))
+	// Calendar-bucket filters are only narrowed in SQL (a widened instant
+	// range); the exact bucket depends on the report time zone's rules, so
+	// it is decided here with the same function that groups rows.
+	filtered := out[:0]
 	for _, f := range out {
 		ok := true
-		for dim, wanted := range d.Filters {
-			if len(wanted) > 0 && !reportIntersects(reportDimension(f, dim, loc), wanted) {
+		for _, dim := range p.recheck {
+			if !reportIntersects(reportDimension(f, dim, loc), d.Filters[dim]) {
 				ok = false
 				break
 			}
@@ -318,6 +508,19 @@ func reportDimension(f *reportFact, dim string, loc *time.Location) []string {
 	return []string{v}
 }
 func reportAggregate(facts []*reportFact, dims, metrics []string, loc *time.Location) ([]reporting.Row, error) {
+	buckets, err := reportBuckets(facts, dims, loc)
+	if err != nil {
+		return nil, err
+	}
+	out := []reporting.Row{}
+	for _, a := range buckets {
+		out = append(out, reporting.Row{Dimensions: a.dims, Values: reportMetrics(a.facts, metrics)})
+	}
+	return out, nil
+}
+
+// reportBuckets groups facts by dims, in key order.
+func reportBuckets(facts []*reportFact, dims []string, loc *time.Location) ([]*reportAccumulator, error) {
 	buckets := map[string]*reportAccumulator{}
 	expanded := 0
 	for _, f := range facts {
@@ -358,10 +561,9 @@ func reportAggregate(facts []*reportFact, dims, metrics []string, loc *time.Loca
 		keys = append(keys, k)
 	}
 	sort.Strings(keys)
-	out := []reporting.Row{}
+	out := make([]*reportAccumulator, 0, len(keys))
 	for _, k := range keys {
-		a := buckets[k]
-		out = append(out, reporting.Row{Dimensions: a.dims, Values: reportMetrics(a.facts, metrics)})
+		out = append(out, buckets[k])
 	}
 	return out, nil
 }
@@ -382,10 +584,12 @@ func reportMetrics(facts []*reportFact, metrics []string) map[string]*float64 {
 		in += e.TokensIn
 		out += e.TokensOut
 		cached += e.TokensCached
-		if e.HTTPStatus >= 400 {
+		if IsErrorStatus(e.HTTPStatus) {
 			errors++
 		}
-		if e.HTTPStatus > 0 {
+		// A stopped request neither succeeded nor failed: it is left out
+		// of the success rate.
+		if e.HTTPStatus > 0 && e.HTTPStatus != HTTPStatusStopped {
 			complete++
 			if e.HTTPStatus < 400 {
 				success++
@@ -505,27 +709,6 @@ func reportCostsKnown(facts []*reportFact) bool {
 	}
 	return true
 }
-func reportFactWarnings(facts []*reportFact) []string {
-	r := &reporting.Result{}
-	for _, f := range facts {
-		if len(f.groups) > 1 || len(reportIDs(f.e.TeamIDs)) > 1 {
-			reportWarn(r, "Group/team rows overlap and are nonadditive; totals count each request once.")
-		}
-		if !f.groupsKnown {
-			reportWarn(r, "Historical group membership is unknown for some requests; current membership was not inferred.")
-		}
-		if !f.classificationKnown {
-			reportWarn(r, "Some historical model classification is unknown.")
-		}
-		if f.costStatus != "priced" && f.costStatus != "known_free" {
-			reportWarn(r, "Recorded cost includes historical amounts, but pricing confidence is incomplete (unknown, disabled or unpriced requests). Recorded zero does not prove free usage.")
-		}
-		if f.e.HTTPStatus == 0 {
-			reportWarn(r, "Status 0 is incomplete, not a successful response or an HTTP error.")
-		}
-	}
-	return r.Warnings
-}
 
 func reportComparisonWarn(r *reporting.Result, w string) {
 	for _, existing := range r.ComparisonWarnings {
@@ -598,7 +781,7 @@ func (s *Store) reportLabels(ctx context.Context, r *reporting.Result) error {
 		ids := []string{}
 		for _, rows := range rowsets {
 			for _, row := range rows {
-				if id := row.Dimensions[dim]; id != "" && id != reportUnknown && id != "(none)" {
+				if id := row.Dimensions[dim]; id != "" && id != reportUnknown && id != "(none)" && !row.Other {
 					ids = append(ids, id)
 				}
 			}
@@ -638,6 +821,9 @@ func (s *Store) reportLabels(ctx context.Context, r *reporting.Result) error {
 			for _, dim := range dims {
 				if id, ok := row.Dimensions[dim]; ok {
 					label := names[dim][id]
+					if row.Other {
+						label = "Other"
+					}
 					if label == "" {
 						if id == reportUnknown || id == "(none)" {
 							label = id

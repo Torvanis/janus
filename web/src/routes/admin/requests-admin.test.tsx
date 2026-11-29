@@ -529,3 +529,36 @@ describe('admin requests — security gateway', () => {
     expect(within(drawer).getByText(/0\.999/)).toBeTruthy();
   });
 });
+
+describe('opened from a report row (See requests)', () => {
+  it('applies the report period, team and model and names what it could not filter by', async () => {
+    renderAt(
+      '/admin/requests?range=custom&start=2026-11-01T00:00:00.000Z&end=2026-11-30T23:59:59.999Z&team=t-eng&model_id=m-1&unfiltered=project&report=Executive%20overview%20%E2%80%BA%20Team%3A%20Engineering',
+    );
+    await waitFor(() => expect(requestCalls().length).toBeGreaterThan(0));
+    const sent = new URLSearchParams(requestCalls().at(-1)!.split('?')[1]);
+    expect(sent.get('range')).toBe('custom');
+    expect(sent.get('start')).toBe('2026-11-01T00:00:00.000Z');
+    expect(sent.get('end')).toBe('2026-11-30T23:59:59.999Z');
+    expect(sent.get('team_id')).toBe('t-eng');
+    expect(sent.get('model_id')).toBe('m-1');
+    const banner = screen.getAllByRole('status').find((el) => el.textContent?.includes('From the report'));
+    expect(banner?.textContent).toContain('From the report “Executive overview › Team: Engineering”.');
+    expect(banner?.textContent).toContain("Not filtered by project: the request log can't filter by this.");
+
+    // Choosing a standard range leaves the report period; clearing drops the rest.
+    await userEvent.click(within(screen.getByRole('group', { name: 'Time range' })).getByRole('button', { name: '30 d' }));
+    await waitFor(() => {
+      const last = new URLSearchParams(requestCalls().at(-1)!.split('?')[1]);
+      expect(last.get('range')).toBe('month');
+      expect(last.has('start')).toBe(false);
+    });
+    await userEvent.click(screen.getAllByRole('button', { name: /clear filters/i })[0]!);
+    await waitFor(() => {
+      const last = new URLSearchParams(requestCalls().at(-1)!.split('?')[1]);
+      expect(last.has('team_id')).toBe(false);
+      expect(last.has('model_id')).toBe(false);
+    });
+    expect(screen.queryByText(/From the report/)).toBeNull();
+  });
+});

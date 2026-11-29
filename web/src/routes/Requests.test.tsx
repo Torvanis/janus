@@ -217,3 +217,27 @@ describe('token columns — split, sortable, filterable', () => {
     });
   });
 });
+
+describe('stopped requests', () => {
+  it('shows a stopped request as Stopped, not as an error status', async () => {
+    mockRequests([event({ http_status: 499, error_code: 'request.stopped', tokens_out: 0 })]);
+    renderRequests();
+    await screen.findByRole('cell', { name: 'claude-cache-test' });
+    const badge = screen.getByText('Stopped', { selector: '.badge' });
+    expect(badge.className).toContain('badge-neutral');
+    expect(badge.getAttribute('title')).toBe('Stopped by the person or app before it finished.');
+    expect(screen.queryByText('499')).toBeNull();
+  });
+
+  it('offers a Stopped status filter', async () => {
+    const user = userEvent.setup();
+    mockRequests([event()]);
+    renderRequests();
+    await screen.findByRole('cell', { name: 'claude-cache-test' });
+    await user.selectOptions(screen.getByLabelText('Status'), 'stopped');
+    await vi.waitFor(() => {
+      const paths = mocked.get.mock.calls.map((call) => String(call[0]));
+      expect(paths.some((p) => p.startsWith('/api/v1/requests') && p.includes('status=stopped'))).toBe(true);
+    });
+  });
+});

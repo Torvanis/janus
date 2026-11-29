@@ -16,7 +16,7 @@ afterEach(() => {
   localStorage.clear();
 });
 
-function renderAt(path: string, role = 'admin') {
+function renderAt(path: string, role = 'admin', extra: Record<string, unknown> = {}) {
   vi.stubGlobal(
     'matchMedia',
     vi.fn(() => ({ matches: false, addEventListener: vi.fn(), removeEventListener: vi.fn() })),
@@ -35,6 +35,7 @@ function renderAt(path: string, role = 'admin') {
               teams: [],
               chat_enabled: true,
               chat_available: true,
+              ...extra,
             },
             config: null,
             refresh: vi.fn(),
@@ -106,7 +107,14 @@ it('puts Chat at the top of administration, grants and service tokens under Gate
   expect(links('admin-gateway')).not.toContain('/admin/chat');
   expect(within(sidebar).getByRole('button', { name: /People & Usage/ })).toBeTruthy();
   expect(within(sidebar).queryByRole('button', { name: /People & access/ })).toBeNull();
-  expect(links('admin-people')).toEqual(['/admin/users', '/admin/quotas', '/admin/insights', '/admin/requests']);
+  expect(links('admin-people')).toEqual([
+    '/admin/users',
+    '/admin/quotas',
+    '/admin/insights',
+    '/admin/requests',
+    '/admin/report-operations',
+    '/admin/report-delivery',
+  ]);
 });
 
 it('puts Requests under People & Usage and the audit log under Safety & Security, with no Activity section', () => {
@@ -116,10 +124,18 @@ it('puts Requests under People & Usage and the audit log under Safety & Security
     within(sidebar.querySelector(`[data-section="${id}"]`) as HTMLElement)
       .queryAllByRole('link', { hidden: true })
       .map((a) => a.getAttribute('href'));
-  expect(links('admin-people')).toEqual(['/admin/users', '/admin/quotas', '/admin/insights', '/admin/requests']);
+  expect(links('admin-people')).toEqual([
+    '/admin/users',
+    '/admin/quotas',
+    '/admin/insights',
+    '/admin/requests',
+    '/admin/report-operations',
+    '/admin/report-delivery',
+  ]);
   expect(links('admin-security')).toEqual([
     '/admin/security',
     '/admin/child-safety',
+    '/admin/subscription-tools',
     '/admin/rules',
     '/admin/alerts',
     '/admin/audit',
@@ -180,4 +196,23 @@ it('makes section titles a heading with a chevron, and sets their pages apart fr
   expect(group.classList.contains('nav-group-folded')).toBe(true);
   // Unlabeled, standalone entries (Overview, Chat, Settings) are not indented.
   expect(sidebar.querySelector('#nav-admin-overview')!.classList.contains('nav-group-folded')).toBe(false);
+});
+
+it('offers Connect a tool only while the inspecting proxy is on', () => {
+  renderAt('/dashboard', 'user');
+  const off = screen.getByRole('navigation', { name: /primary/i });
+  expect(within(off).queryByRole('link', { name: /Connect a tool/ })).toBeNull();
+  cleanup();
+  renderAt('/dashboard', 'user', { inspect_proxy: true });
+  const on = screen.getByRole('navigation', { name: /primary/i });
+  expect(
+    within(on)
+      .getByRole('link', { name: /Connect a tool/ })
+      .getAttribute('href'),
+  ).toBe('/connect');
+  cleanup();
+  // Built-in tool checks in use need the page too (JANUS_API_KEY), proxy or not.
+  renderAt('/dashboard', 'user', { tool_checks: true });
+  const checks = screen.getByRole('navigation', { name: /primary/i });
+  expect(within(checks).getByRole('link', { name: /Connect a tool/ })).toBeTruthy();
 });

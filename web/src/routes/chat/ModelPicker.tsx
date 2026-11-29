@@ -158,7 +158,12 @@ export function ModelPicker({
       const width = Math.min(360, window.innerWidth - 2 * margin);
       const left = Math.min(Math.max(a.left, margin), window.innerWidth - margin - width) - a.left;
       const ceiling = Math.max(0, document.querySelector('header.topbar')?.getBoundingClientRect().bottom ?? 0);
-      const floor = Math.min(window.innerHeight, document.querySelector('.bottom-nav')?.getBoundingClientRect().top ?? Infinity);
+      // The phone keyboard covers the bottom of the window (the visual
+      // viewport ends above it), and hides the bottom nav while it is up.
+      const vv = window.visualViewport;
+      const nav = document.querySelector('.bottom-nav');
+      const navTop = nav && nav.getClientRects().length > 0 ? nav.getBoundingClientRect().top : Infinity;
+      const floor = Math.min(window.innerHeight, vv ? vv.offsetTop + vv.height : Infinity, navTop);
       const above = a.top - 8 - ceiling - margin;
       const below = floor - a.bottom - 8 - margin;
       const down = above < 280 && below > above;
@@ -167,7 +172,11 @@ export function ModelPicker({
     };
     fit();
     window.addEventListener('resize', fit);
-    return () => window.removeEventListener('resize', fit);
+    window.visualViewport?.addEventListener('resize', fit);
+    return () => {
+      window.removeEventListener('resize', fit);
+      window.visualViewport?.removeEventListener('resize', fit);
+    };
   }, [open]);
 
   useEffect(() => {

@@ -2,14 +2,14 @@ import { useState, type FormEvent, type ReactNode } from 'react';
 import { Link, useParams } from 'react-router-dom';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import { api, qs } from '../lib/api';
-import type { Breakdown, QuotaStatus, Team, TimePoint, Totals } from '../lib/types';
-import { formatDateTime, formatNumber, formatUSD } from '../lib/format';
+import type { Breakdown, QuotaMetricOption, QuotaStatus, Team, TimePoint, Totals } from '../lib/types';
+import { formatDateTime, formatNumber, formatQuotaValue, formatUSD } from '../lib/format';
 import { AreaChart, BarList, breakdownValue, formatMetric, type MetricKey } from '../components/charts';
 import { AsyncSection, Badge, EmptyState, Field, useToast } from '../components/ui';
 import { useUrlState } from '../lib/hooks';
 import { t } from '../lib/i18n';
 import { useDefaultMetric, useLocalOnly } from '../app/session';
-import { RangePicker, type RangeKey } from './shared';
+import { QuotaMetricOptionList, RangePicker, type RangeKey } from './shared';
 import './team-dashboard.css';
 
 interface TeamDashboard {
@@ -300,7 +300,7 @@ interface LeadTeamsResponse {
     can_edit_quotas: boolean;
     quotas: QuotaStatus[];
   }>;
-  metrics: Array<{ value: string; label: string }>;
+  metrics: QuotaMetricOption[];
   windows: Array<{ value: string; label: string }>;
 }
 
@@ -437,10 +437,8 @@ export function TeamQuotaManagement({ teamId, readOnly = false }: { teamId?: str
                         value={editing.limit}
                         onChange={(event) => setEditing({ ...editing, limit: event.target.value })}
                       />
-                    ) : quota.unit === 'usd' ? (
-                      formatUSD(quota.limit_value)
                     ) : (
-                      formatNumber(quota.limit_value)
+                      formatQuotaValue(quota.unit, quota.limit_value)
                     )}
                   </td>
                   <td style={{ minWidth: 140 }}>
@@ -491,7 +489,8 @@ export function TeamQuotaManagement({ teamId, readOnly = false }: { teamId?: str
                             onClick={() =>
                               setEditing({
                                 id: quota.id,
-                                limit: String(quota.limit_value),
+                                // Edited in the unit it is set in (dollars, minutes).
+                                limit: String(quota.unit === 'count' ? quota.limit_value : quota.limit_display),
                                 hardKill: quota.breach_behavior === 'hard_kill',
                               })
                             }
@@ -521,13 +520,11 @@ export function TeamQuotaManagement({ teamId, readOnly = false }: { teamId?: str
         <form onSubmit={submit} className="row wrap" style={{ alignItems: 'flex-end', gap: 12, marginTop: 12 }}>
           <Field label={t('tables.metric')}>
             <select className="select" value={metric} onChange={(event) => setMetric(event.target.value)}>
-              {(lead.data?.metrics ?? [])
-                .filter((option) => !localOnly || option.value !== 'cost_usd')
-                .map((option) => (
-                  <option key={option.value} value={option.value}>
-                    {option.label}
-                  </option>
-                ))}
+              <QuotaMetricOptionList
+                metrics={(lead.data?.metrics ?? []).filter(
+                  (option) => !localOnly || (option.value !== 'cost_usd' && option.unit !== 'usd'),
+                )}
+              />
             </select>
           </Field>
           <Field label={t('tables.window')}>

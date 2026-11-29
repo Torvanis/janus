@@ -55,6 +55,9 @@ func (s *Server) mountSecgwRoutes(r chi.Router) {
 	// Child Safety is every edition's: no license gate on either route.
 	r.Get("/admin/child-safety", s.handleGetSecgwFamily)
 	r.Put("/admin/child-safety", s.handlePutSecgwFamily)
+	// Image safety's classifier serves Child Safety too: no license gate.
+	r.Get("/admin/image-safety", s.handleGetImageSafety)
+	r.Put("/admin/image-safety", s.handlePutImageSafety)
 	s.mountSecgwCategoryRoutes(r)
 }
 
@@ -267,8 +270,19 @@ func (s *Server) validateSecgwClassifierRefs(ctx context.Context, p *store.Secgw
 		if err != nil {
 			return err
 		}
+		if c.Kind == store.SecgwCheckVideoSafety {
+			// Any model that takes video input judges videos; it needs
+			// no classifier role (no guard protocol takes video).
+			if !takesVideo(m) {
+				return ErrInvalidRequest("checks[" + strconv.Itoa(i) + "].classifier_model_id: " + m.PublicName() + " does not take video input; video_safety needs a model whose Video input capability is on.").WithParam("checks")
+			}
+			continue
+		}
 		if m.ClassifierRole == "" {
 			return ErrInvalidRequest("checks[" + strconv.Itoa(i) + "].classifier_model_id: " + m.PublicName() + " is not marked as a classifier. Set its classifier role first.").WithParam("checks")
+		}
+		if c.Kind == store.SecgwCheckImageSafety && m.ClassifierRole != store.ClassifierRoleDecision {
+			return ErrInvalidRequest("checks[" + strconv.Itoa(i) + "].classifier_model_id: " + m.PublicName() + " is a " + m.ClassifierRole + " classifier; image_safety needs a vision decision model (System One wire format).").WithParam("checks")
 		}
 		// The check kind dictates the protocol. Binding a Prompt Guard
 		// encoder to content_safety (or Llama Guard to prompt_injection)

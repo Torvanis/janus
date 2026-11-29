@@ -44,6 +44,7 @@ var chatToolCatalog = []chatToolInfo{
 	{ID: store.ChatToolVideo, Label: "Create videos", Description: "Makes short videos when you ask for one, with the organization's video model."},
 	{ID: store.ChatToolMusic, Label: "Create music", Description: "Makes music clips when you ask for one, with the organization's music model."},
 	{ID: store.ChatToolMemory, Label: "Memory", Description: "Remembers what you ask it to keep across chats. See and delete memories in Settings → Memory."},
+	{ID: store.ChatToolHistory, Label: "Search past chats", Description: "Finds and reads your earlier chats when you refer to them, so you don't have to repeat yourself. Only your own chats; temporary chats are never searched."},
 	{ID: store.ChatToolAsk, Label: "Ask questions", Description: "Lets the model stop and ask you a question with choices when it needs a detail, instead of guessing."},
 }
 
@@ -150,6 +151,36 @@ type chatActivity struct {
 	Output string `json:"output,omitempty"`
 	// Size is a file the reply made (create_file), in bytes.
 	Size int64 `json:"size,omitempty"`
+	// Error is why a Janus-run tool call did not do its job (status
+	// "failed"), in a few plain words for the activity detail.
+	Error string `json:"error,omitempty"`
+}
+
+// How a tool call ended: done (it did its job), failed (it did not; Error
+// says why), or stopped (the user stopped the reply while it ran).
+const (
+	chatActivityDone    = "done"
+	chatActivityFailed  = "failed"
+	chatActivityStopped = "stopped"
+)
+
+func chatActivityFinished(status string) bool {
+	return status == chatActivityDone || status == chatActivityFailed || status == chatActivityStopped
+}
+
+// chatToolEnd records how a Janus-run tool call ended: done when reason is
+// "", else failed with reason (a short plain phrase such as "the picture
+// was not loaded yet"), or stopped when the user stopped the reply.
+func chatToolEnd(ctx context.Context, live *chatLiveRun, a chatActivity, reason string) {
+	a.Status, a.Error = chatActivityDone, ""
+	switch {
+	case reason == "":
+	case ctx.Err() != nil:
+		a.Status = chatActivityStopped
+	default:
+		a.Status, a.Error = chatActivityFailed, reason
+	}
+	live.extras.addActivity(a)
 }
 
 type chatSource struct {
@@ -175,7 +206,7 @@ func (e *chatExtras) addActivity(a chatActivity) {
 			}
 		}
 	}
-	if a.Status == "done" {
+	if chatActivityFinished(a.Status) {
 		for i := range e.Activity {
 			if e.Activity[i].Type == a.Type && e.Activity[i].Status == "searching" {
 				if a.Query == "" {
@@ -430,14 +461,14 @@ func (s *Server) chatImageCall(ctx context.Context, run *store.ChatRun, live *ch
 	imageModel string, c chatToolCall, made *int) string {
 	prompt := chatImageCallPrompt(c.Arguments)
 	live.extras.addActivity(chatActivity{Type: store.ChatToolImage, Status: "searching", Query: prompt})
-	var result string
+	var result, failed string
 	switch {
 	case prompt == "":
-		result = "No image was made: the call had no prompt."
+		result, failed = "No image was made: the call had no prompt.", "no description was given"
 	case ctx.Err() != nil:
-		result = "Stopped by the user."
+		result, failed = "Stopped by the user.", "stopped"
 	case *made >= 4:
-		result = "No image was made: a reply can make at most four images."
+		result, failed = "No image was made: a reply can make at most four images.", "a reply can make at most four pictures"
 	default:
 		out := s.chatGenerateImage(ctx, run, live, user, token, imageModel, prompt, store.NewID(), *made+1)
 		switch {
@@ -447,13 +478,19 @@ func (s *Server) chatImageCall(ctx context.Context, run *store.ChatRun, live *ch
 			if out.caption != "" {
 				result += " The image model described it as: " + out.caption
 			}
+		case out.status == store.ChatStatusStopped || ctx.Err() != nil:
+			result, failed = "Stopped by the user.", "stopped"
 		case out.status == store.ChatStatusBlocked:
-			result = "The image was not made: a safety policy blocked it. Tell the user plainly."
+			result, failed = "The image was not made: a safety policy blocked it. Tell the user plainly.", "a safety policy blocked it"
+		case out.errCd == CodeQuotaExceeded:
+			result, _ = chatQuotaNote(out.errCd, out.errMsg, "image")
+			failed = "a usage limit was reached"
 		default:
 			result = "The image could not be made: " + firstNonEmpty(out.errMsg, "the image model failed") + ". Tell the user."
+			failed = chatPlainReason(out.errMsg, "the image model failed")
 		}
 	}
-	live.extras.addActivity(chatActivity{Type: store.ChatToolImage, Status: "done", Query: prompt})
+	chatToolEnd(ctx, live, chatActivity{Type: store.ChatToolImage, Query: prompt}, failed)
 	return result
 }
 
@@ -464,8 +501,13 @@ func (r *chatLiveRun) madeSomething() bool {
 	defer r.extras.mu.Unlock()
 	for _, a := range r.extras.Activity {
 		switch a.Type {
-		case store.ChatToolImage, store.ChatToolFile, store.ChatToolVideo, store.ChatToolMusic, store.ChatToolAsk:
+		case store.ChatToolAsk:
 			return true
+		case store.ChatToolImage, chatEditImageTool, store.ChatToolFile, store.ChatToolVideo, store.ChatToolMusic:
+			// A call that failed made nothing.
+			if a.Status == chatActivityDone {
+				return true
+			}
 		}
 	}
 	return false
@@ -507,10 +549,10 @@ func (s *Server) chatRunSearch(ctx context.Context, live *chatLiveRun, query str
 		key = s.chatDecrypt(enc)
 	}
 	results, err := websearch.Search(ctx, s.upstreamHTTPClient(ctx), websearch.Config{Provider: cfg.Provider, URL: cfg.URL, Key: key, MaxResults: cfg.MaxResults}, query)
-	done := chatActivity{Type: store.ChatToolWebSearch, Status: "done", Query: query}
+	done := chatActivity{Type: store.ChatToolWebSearch, Status: chatActivityDone, Query: query}
 	if err != nil {
 		s.Logger.Warn("chat web search failed", "provider", cfg.Provider, "error", err.Error())
-		live.extras.addActivity(done)
+		chatToolEnd(ctx, live, done, "the search did not work")
 		return "The search failed: " + err.Error() + ". Tell the user the search did not work; do not invent results."
 	}
 	for _, r := range results {
@@ -581,4 +623,25 @@ func (s *Server) handleAdminChatSearchTest(w http.ResponseWriter, r *http.Reques
 		return
 	}
 	WriteJSON(w, http.StatusOK, map[string]any{"ok": true, "results": results, "ms": time.Since(start).Milliseconds()})
+}
+
+// chatPlainReason makes an error message from a model or the gateway a
+// short reason for the activity detail: its first sentence, without a
+// trailing period, at most 120 characters; fallback when there is none.
+func chatPlainReason(msg, fallback string) string {
+	msg = strings.TrimSpace(msg)
+	if i := strings.IndexAny(msg, "\n"); i >= 0 {
+		msg = msg[:i]
+	}
+	if i := strings.Index(msg, ". "); i >= 0 {
+		msg = msg[:i]
+	}
+	msg = strings.TrimSuffix(msg, ".")
+	if msg == "" {
+		return fallback
+	}
+	if r := []rune(msg); len(r) > 120 {
+		msg = string(r[:120]) + "…"
+	}
+	return msg
 }

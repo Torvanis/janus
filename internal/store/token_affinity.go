@@ -12,8 +12,8 @@ import (
 // History reassignment is therefore visible on every replica immediately after
 // commit. CSV delimiters prevent partial-ID matches and count each event once.
 func (s *Store) SumTeamMetricSince(ctx context.Context, teamID, modelID, metric string, since time.Time) (int64, error) {
-	expr := map[string]string{MetricTokensIn: "COALESCE(SUM(tokens_in),0)", MetricTokensOut: "COALESCE(SUM(tokens_out),0)", MetricCostUSD: "COALESCE(SUM(cost_nanousd),0)", MetricRequests: requestCountExpr}[metric]
-	if expr == "" {
+	expr, mediaKind, ok := quotaMetricSQL(metric)
+	if !ok {
 		return 0, fmt.Errorf("unsupported quota metric %q", metric)
 	}
 	if teamID == "" {
@@ -22,6 +22,10 @@ func (s *Store) SumTeamMetricSince(ctx context.Context, teamID, modelID, metric 
 	query := `SELECT ` + expr + ` FROM usage_event WHERE created_at>=? AND (',' || team_ids || ',') LIKE ? ESCAPE '!'`
 	pattern := strings.NewReplacer("!", "!!", "%", "!%", "_", "!_").Replace(teamID)
 	args := []any{FormatTime(since), "%," + pattern + ",%"}
+	if mediaKind != "" {
+		query += ` AND media_kind = ?`
+		args = append(args, mediaKind)
+	}
 	if modelID != "" {
 		query += ` AND (model_id=? OR managed_model_id=? OR served_managed_model_id=?)`
 		args = append(args, modelID, modelID, modelID)
@@ -96,6 +100,9 @@ func (s *Store) ChangeTokenTeam(ctx context.Context, tokenID, ownerID, teamID st
 			}
 			if moved > 0 {
 				if err := tx.rebuildRollupToken(ctx, tokenID); err != nil {
+					return err
+				}
+				if err := tx.retagCubeToken(ctx, tokenID, teamID); err != nil {
 					return err
 				}
 			}

@@ -224,7 +224,7 @@ func (c TroubleshootingCriteria) criteria(ev *UsageEvent) []bool {
 	case TroubleshootOutcomeSuccess:
 		verdicts = append(verdicts, ev.HTTPStatus >= 200 && ev.HTTPStatus < 300 && ev.ErrorCode == "")
 	case TroubleshootOutcomeFailure:
-		verdicts = append(verdicts, ev.HTTPStatus >= 400 || ev.ErrorCode != "")
+		verdicts = append(verdicts, IsErrorStatus(ev.HTTPStatus) || (ev.ErrorCode != "" && ev.HTTPStatus != HTTPStatusStopped))
 	}
 	if c.TokensInGT != nil {
 		verdicts = append(verdicts, ev.TokensIn > *c.TokensInGT)
@@ -723,7 +723,7 @@ func (f TroubleshootingCaptureFilter) clause() (string, []any) {
 	case TroubleshootOutcomeSuccess:
 		where = append(where, "http_status >= 200 AND http_status < 300 AND error_code = ''")
 	case TroubleshootOutcomeFailure:
-		where = append(where, "(http_status >= 400 OR error_code <> '')")
+		where = append(where, "("+ErrorStatusSQL+" OR (error_code <> '' AND http_status <> 499))")
 	}
 	if f.TokensInGT != nil {
 		add("tokens_in > ?", *f.TokensInGT)

@@ -10,7 +10,7 @@
 import { beforeEach, describe, expect, it } from 'vitest';
 import { cleanup, render, screen } from '@testing-library/react';
 import { renderToStaticMarkup } from 'react-dom/server';
-import { AreaChart, niceAxisMax, seriesColor, seriesDash, type AreaSeries } from './charts';
+import { AreaChart, axisTickIndexes, niceAxisMax, seriesColor, seriesDash, shortBucketLabels, type AreaSeries } from './charts';
 import type { TimePoint } from '../lib/types';
 
 beforeEach(cleanup);
@@ -248,5 +248,37 @@ describe('AreaChart stacked mode', () => {
     ];
     const markup = renderToStaticMarkup(<AreaChart series={empty} metric="tokens" />);
     expect(markup).toBe(GOLDEN_EMPTY);
+  });
+});
+
+describe('x-axis labels', () => {
+  it('keeps the first and last label and spaces the rest so they fit', () => {
+    // Unknown width (not measured yet): first and last only.
+    expect(axisTickIndexes(7, 0, 50)).toEqual([0, 6]);
+    // Room for every label.
+    expect(axisTickIndexes(7, 800, 50)).toEqual([0, 1, 2, 3, 4, 5, 6]);
+    // A phone: 280 px fits four 50 px labels.
+    const phone = axisTickIndexes(7, 280, 50);
+    expect(phone[0]).toBe(0);
+    expect(phone[phone.length - 1]).toBe(6);
+    expect(phone.length).toBeGreaterThan(2);
+    expect(phone.length).toBeLessThanOrEqual(4);
+    // Neighbouring labels never touch.
+    const slot = 280 / 7;
+    phone.slice(1).forEach((at, i) => expect((at - phone[i]!) * slot).toBeGreaterThanOrEqual(50));
+    // 31 days at 280 px.
+    const month = axisTickIndexes(31, 280, 50);
+    expect(month[0]).toBe(0);
+    expect(month[month.length - 1]).toBe(30);
+    month.slice(1).forEach((at, i) => expect((at - month[i]!) * (280 / 31)).toBeGreaterThanOrEqual(50));
+    expect(axisTickIndexes(1, 280, 50)).toEqual([0]);
+  });
+
+  it('shortens day and month buckets', () => {
+    expect(shortBucketLabels(['2026-02-01', '2026-02-02'])).toEqual(['Feb 1', 'Feb 2']);
+    expect(shortBucketLabels(['2025-12-31', '2026-01-01'])).toEqual(['Dec 31, 2025', 'Jan 1, 2026']);
+    expect(shortBucketLabels(['2026-01', '2026-02'])).toEqual(['Jan 2026', 'Feb 2026']);
+    expect(shortBucketLabels(['2026-02-01T10:00:00Z'])).toEqual(['Feb 1 10:00']);
+    expect(shortBucketLabels(['2026-W05'])).toEqual(['2026-W05']);
   });
 });

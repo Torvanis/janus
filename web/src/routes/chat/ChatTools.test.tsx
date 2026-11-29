@@ -170,6 +170,64 @@ describe('chat tools', () => {
     expect(screen.getByText('Read a file')).toBeTruthy();
   });
 
+  it('says a picture is being edited, then that it was', () => {
+    const { rerender } = render(
+      <SearchActivity streaming activity={[{ type: 'edit_image', status: 'searching', query: 'the fox on the cliff' }]} />,
+    );
+    expect(screen.getByRole('status').textContent).toContain('Editing an image — this can take up to a minute');
+    rerender(
+      <SearchActivity streaming={false} activity={[{ type: 'edit_image', status: 'done', query: 'the fox on the cliff' }]} />,
+    );
+    expect(screen.getByText('Edited an image')).toBeTruthy();
+  });
+
+  it('says calmly when a tool did not do its job, with the reason in the detail', () => {
+    render(
+      <SearchActivity
+        streaming={false}
+        activity={[
+          { type: 'edit_image', status: 'failed', query: 'the cat on the beach', error: 'the picture was not loaded yet' },
+        ]}
+      />,
+    );
+    expect(screen.getByText('Couldn’t edit the picture')).toBeTruthy();
+    expect(screen.getByText(/didn’t work: the picture was not loaded yet/)).toBeTruthy();
+    expect(screen.queryByText('Edited an image')).toBeNull();
+    expect(screen.queryByRole('alert')).toBeNull();
+  });
+
+  it('counts the calls that did not work next to the ones that did', () => {
+    render(
+      <SearchActivity
+        streaming={false}
+        activity={[
+          { type: 'web_fetch', status: 'failed', query: 'https://example.com/missing', error: 'the page answered 404' },
+          { type: 'web_fetch', status: 'done', query: 'https://example.com/ok' },
+          { type: 'create_image', status: 'stopped', query: 'a fox' },
+        ]}
+      />,
+    );
+    expect(screen.getByText(/Read a page and Stopped making an image/)).toBeTruthy();
+    expect(screen.getByText(/1 didn’t work/)).toBeTruthy();
+  });
+
+  it('says when a reply searched and read your past chats', () => {
+    const { rerender } = render(
+      <SearchActivity streaming activity={[{ type: 'search_chats', status: 'searching', query: 'rome budget' }]} />,
+    );
+    expect(screen.getByRole('status').textContent).toContain('Searching your past chats for “rome budget”');
+    rerender(
+      <SearchActivity
+        streaming={false}
+        activity={[
+          { type: 'search_chats', status: 'done', query: 'rome budget' },
+          { type: 'read_chat', status: 'done', query: 'Rome trip' },
+        ]}
+      />,
+    );
+    expect(screen.getByText('Searched your past chats and Read an earlier chat')).toBeTruthy();
+  });
+
   it('says what it is searching while the reply is still coming', () => {
     render(<SearchActivity streaming activity={[{ type: 'web_search', status: 'searching' }]} />);
     expect(screen.getByRole('status').textContent).toContain('Searching the web');

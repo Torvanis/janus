@@ -169,6 +169,20 @@ func (s *Service) RunFor(ctx context.Context, up *store.Upstream) Result {
 	if s.clientFor != nil {
 		client = s.clientFor(up)
 	}
+	// ComfyUI: the models are the administrator's workflow templates.
+	configuredModels := false
+	if l, ok := a.(adapter.ConfiguredModelLister); ok && l.UsesConfiguredModels() {
+		configuredModels = true
+		workflows, err := s.store.ComfyWorkflowsForUpstream(ctx, up.ID)
+		if err != nil {
+			return s.fail(ctx, up, res, err, started)
+		}
+		configured := make([]adapter.DiscoveredModel, 0, len(workflows))
+		for _, w := range workflows {
+			configured = append(configured, adapter.ComfyUIModel(w.Name, w.Modality))
+		}
+		discoverCtx = adapter.WithConfiguredModels(discoverCtx, configured)
+	}
 	models, err := a.Discover(discoverCtx, adapter.Upstream{
 		ID: up.ID, Name: up.Name, BaseURL: up.BaseURL, APIKey: apiKey, AdapterType: up.AdapterType,
 	}, client)
@@ -179,7 +193,9 @@ func (s *Service) RunFor(ctx context.Context, up *store.Upstream) Result {
 	// list. Taken at face value that would mark every enabled model stale,
 	// so an empty listing from an upstream with enabled models counts as a
 	// failed run and leaves the rows as they are.
-	if len(models) == 0 {
+	// Administrator-made models (ComfyUI templates) are listed from the
+	// database, so an empty list is the truth: the last one was deleted.
+	if len(models) == 0 && !configuredModels {
 		enabled, err := s.store.ListModels(ctx, store.ModelFilter{UpstreamID: up.ID, Status: store.ModelEnabled})
 		if err != nil {
 			return s.fail(ctx, up, res, err, started)

@@ -4,7 +4,7 @@ import { Link } from 'react-router-dom';
 import type { TimePoint } from '../lib/types';
 import { seriesColor, type AreaSeries } from '../components/charts';
 import { t, type MessageKey } from '../lib/i18n';
-import type { UsageEvent } from '../lib/types';
+import type { QuotaMetricOption, UsageEvent } from '../lib/types';
 import {
   formatBytes,
   formatDateTime,
@@ -12,10 +12,10 @@ import {
   formatNumber,
   formatUSD,
   formatUSDPrecise,
-  statusTone,
   modalityLabel,
 } from '../lib/format';
 import { Badge } from '../components/ui';
+import { StatusBadge } from '../components/StatusBadge';
 import { HeaderLabel } from '../components/TableText';
 import { ChargedTeam } from '../components/ChargedTeam';
 import { useLocalOnly } from '../app/session';
@@ -414,7 +414,7 @@ export function RequestDetail({
         <DetailRow label={t('requests.method')}>{event.http_method}</DetailRow>
         <DetailRow label={t('tables.modality')}>{modalityLabel(event.modality)}</DetailRow>
         <DetailRow label={t('tables.status')}>
-          <Badge tone={statusTone(event.http_status)}>{event.http_status}</Badge>
+          <StatusBadge status={event.http_status} />
         </DetailRow>
         {event.error_code ? (
           <DetailRow label={t('requests.errorCode')}>
@@ -539,5 +539,42 @@ function JanusEstimate({ quoted, estimate }: { quoted: number; estimate: number 
     <span>
       {formatUSDPrecise(estimate)} <span className="muted">· {note}</span>
     </span>
+  );
+}
+
+/**
+ * The <option>s of a quota metric picker: ungrouped options first, then one
+ * <optgroup> per group in the order the server lists them (Text and
+ * requests, Pictures, Video, Sound, Transcription).
+ */
+export function QuotaMetricOptionList({ metrics }: { metrics: QuotaMetricOption[] }): ReactNode {
+  const groups: Array<{ name: string; options: QuotaMetricOption[] }> = [];
+  const loose: QuotaMetricOption[] = [];
+  for (const option of metrics) {
+    if (!option.group) {
+      loose.push(option);
+      continue;
+    }
+    let group = groups.find((g) => g.name === option.group);
+    if (!group) {
+      group = { name: option.group, options: [] };
+      groups.push(group);
+    }
+    group.options.push(option);
+  }
+  const render = (option: QuotaMetricOption) => (
+    <option key={option.value} value={option.value}>
+      {option.label}
+    </option>
+  );
+  return (
+    <>
+      {loose.map(render)}
+      {groups.map((group) => (
+        <optgroup key={group.name} label={group.name}>
+          {group.options.map(render)}
+        </optgroup>
+      ))}
+    </>
   );
 }

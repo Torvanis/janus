@@ -62,6 +62,20 @@ func (p *Purger) RunOnce(ctx context.Context) {
 		p.metrics.PurgeDeletedRows.WithLabelValues("request_header_log").Add(float64(n))
 		deleted += n
 	}
+	// Calls seen by the inspecting proxy follow usage retention too.
+	if n, err := p.store.PurgeInspectProxyEvents(ctx, now.AddDate(0, 0, -p.usageDays)); err != nil {
+		p.logger.ErrorContext(ctx, "purge inspect proxy events", "error", err.Error())
+	} else if n > 0 {
+		p.metrics.PurgeDeletedRows.WithLabelValues("inspect_proxy_event").Add(float64(n))
+		deleted += n
+	}
+	// Built-in tool checks (prompt and tool hooks) follow usage retention too.
+	if n, err := p.store.PurgeToolHookEvents(ctx, now.AddDate(0, 0, -p.usageDays)); err != nil {
+		p.logger.ErrorContext(ctx, "purge tool hook events", "error", err.Error())
+	} else if n > 0 {
+		p.metrics.PurgeDeletedRows.WithLabelValues("tool_hook_event").Add(float64(n))
+		deleted += n
+	}
 	if n, err := p.store.PurgeAudit(ctx, now.AddDate(0, 0, -p.auditDays)); err != nil {
 		p.logger.ErrorContext(ctx, "purge audit log", "error", err.Error())
 	} else if n > 0 {

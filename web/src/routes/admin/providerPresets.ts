@@ -174,6 +174,15 @@ export const PROVIDER_PRESETS: ProviderPreset[] = [
     group: 'selfHosted',
   },
   {
+    id: 'comfyui',
+    label: 'ComfyUI (workflow templates)',
+    adapterType: 'comfyui',
+    baseURL: '',
+    placeholder: 'http://comfyui:8188',
+    name: 'ComfyUI',
+    group: 'selfHosted',
+  },
+  {
     id: 'openai_compatible',
     label: 'Other OpenAI-compatible endpoint',
     adapterType: 'openai_compatible',
@@ -232,6 +241,7 @@ const ADAPTER_LABELS: Record<string, string> = {
   llama_cpp: 'llama.cpp',
   ollama: 'Ollama',
   tei: 'Hugging Face TEI',
+  comfyui: 'ComfyUI',
 };
 
 /**

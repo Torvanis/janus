@@ -513,7 +513,7 @@ func (s *Store) DeleteSecgwTermList(ctx context.Context, id string) error {
 
 // --- violations ---------------------------------------------------------------
 
-const secgwViolationColumns = `id, request_id, usage_event_id, user_id, service_token_id, model_name, policy_id, binding_id, kind, rule_id, severity, direction, action, match_offset, match_length, match_hash, match_text_encrypted, classifier_score, classifier_model, created_at`
+const secgwViolationColumns = `id, request_id, usage_event_id, user_id, service_token_id, model_name, policy_id, binding_id, kind, rule_id, severity, direction, action, match_offset, match_length, match_hash, match_text_encrypted, classifier_score, classifier_model, created_at, source`
 
 func scanSecgwViolation(scan func(...any) error) (*SecgwViolation, error) {
 	var v SecgwViolation
@@ -521,7 +521,7 @@ func scanSecgwViolation(scan func(...any) error) (*SecgwViolation, error) {
 	var matchText sql.NullString
 	if err := scan(&v.ID, &v.RequestID, &v.UsageEventID, &v.UserID, &v.ServiceTokenID, &v.ModelName, &v.PolicyID, &v.BindingID,
 		&v.Kind, &v.RuleID, &v.Severity, &v.Direction, &v.Action, &v.MatchOffset, &v.MatchLength, &v.MatchHash, &matchText,
-		&v.ClassifierScore, &v.ClassifierModel, &created); err != nil {
+		&v.ClassifierScore, &v.ClassifierModel, &created, &v.Source); err != nil {
 		return nil, err
 	}
 	v.CreatedAt = ParseTime(created)
@@ -546,10 +546,10 @@ func (s *Store) InsertSecgwViolations(ctx context.Context, vs []*SecgwViolation)
 		if env := v.MatchTextEnvelope(); env != "" {
 			matchText = env
 		}
-		if err := s.exec(ctx, `INSERT INTO secgw_violation (`+secgwViolationColumns+`) VALUES (`+placeholders(20)+`)`,
+		if err := s.exec(ctx, `INSERT INTO secgw_violation (`+secgwViolationColumns+`) VALUES (`+placeholders(21)+`)`,
 			v.ID, v.RequestID, v.UsageEventID, v.UserID, v.ServiceTokenID, v.ModelName, v.PolicyID, v.BindingID,
 			v.Kind, v.RuleID, v.Severity, v.Direction, v.Action, v.MatchOffset, v.MatchLength, v.MatchHash, matchText,
-			v.ClassifierScore, v.ClassifierModel, FormatTime(v.CreatedAt)); err != nil {
+			v.ClassifierScore, v.ClassifierModel, FormatTime(v.CreatedAt), v.Source); err != nil {
 			return err
 		}
 	}

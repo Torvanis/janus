@@ -1,0 +1,128 @@
+/* Template gallery (Reports → Library). */
+.template-gallery-head {
+  gap: 12px;
+}
+.template-search {
+  display: block;
+  max-width: 480px;
+}
+.template-search .input {
+  min-height: 44px;
+  width: 100%;
+}
+.template-chips {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+.template-chip {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  min-height: 44px;
+  padding: 0 14px;
+  border: 1px solid var(--janus-color-border-default);
+  border-radius: 999px;
+  background: transparent;
+  color: inherit;
+  font: inherit;
+  white-space: nowrap;
+  cursor: pointer;
+}
+.template-chip:hover {
+  background: var(--janus-color-bg-surface-hover);
+}
+.template-chip.is-active {
+  border-color: var(--janus-color-border-focus);
+  background: var(--janus-color-bg-surface-active);
+  font-weight: 600;
+}
+.template-chip:focus-visible {
+  outline: 2px solid var(--janus-color-border-focus);
+  outline-offset: 2px;
+}
+.template-chip-count {
+  opacity: 0.7;
+  font-variant-numeric: tabular-nums;
+}
+.template-group {
+  gap: 10px;
+}
+.template-group-title {
+  display: flex;
+  align-items: baseline;
+  gap: 8px;
+  margin: 8px 0 0;
+}
+.template-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(min(100%, 280px), 1fr));
+  gap: 16px;
+}
+.template-card {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  min-width: 0;
+  padding: 16px;
+  border: 1px solid var(--janus-color-border-default);
+  border-radius: 12px;
+}
+.template-card-top {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 8px;
+}
+.template-card-top h4 {
+  margin: 0;
+  min-width: 0;
+  overflow-wrap: break-word;
+}
+.template-card-top .badge {
+  flex: 0 0 auto;
+}
+.template-question {
+  margin: 0;
+}
+.template-what {
+  margin: 0;
+  overflow-wrap: break-word;
+}
+.template-actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+  margin-top: auto;
+  padding-top: 4px;
+}
+.template-tap {
+  min-height: 44px;
+}
+.template-actions .btn-danger {
+  min-height: 44px;
+}
+
+/* Phones: one column, chips in one scrolling row. */
+@media (max-width: 600px) {
+  .template-chips {
+    flex-wrap: nowrap;
+    overflow-x: auto;
+    overscroll-behavior-x: contain;
+    scrollbar-width: none;
+    margin-inline: -4px;
+    padding: 2px 4px;
+  }
+  .template-chips::-webkit-scrollbar {
+    display: none;
+  }
+  .template-chip {
+    flex: 0 0 auto;
+  }
+  .template-grid {
+    grid-template-columns: minmax(0, 1fr);
+  }
+  .template-actions .btn {
+    flex: 1 1 auto;
+  }
+}

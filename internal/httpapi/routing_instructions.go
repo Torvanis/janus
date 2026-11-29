@@ -5,6 +5,7 @@ import (
 	"net/http"
 	"strings"
 
+	"github.com/torvanis/janus/internal/adapter"
 	"github.com/torvanis/janus/internal/routing"
 	"github.com/torvanis/janus/internal/store"
 )
@@ -84,6 +85,10 @@ func injectInstructions(path string, body []byte, text string) ([]byte, bool) {
 		ok = injectSystemField(m, "system", text, true)
 	case "/v1/responses":
 		ok = injectSystemField(m, "instructions", text, false)
+	default:
+		if _, _, native := adapter.ParseGeminiPath(path); native {
+			ok = injectGeminiInstructions(m, text)
+		}
 	}
 	if !ok {
 		return body, false

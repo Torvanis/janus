@@ -282,17 +282,38 @@ func (d *Dispatcher) sendEmail(ctx context.Context, recipients map[string]bool, 
 		"Subject: [Janus] " + ev.Title + "\r\n" +
 		"Content-Type: text/plain; charset=utf-8\r\n\r\n" + ev.Body + "\r\n")
 
-	addr := net.JoinHostPort(d.smtp.Host, fmt.Sprintf("%d", d.smtp.Port))
-	var auth smtp.Auth
-	if d.smtp.User != "" {
-		auth = smtp.PlainAuth("", d.smtp.User, d.smtp.Pass, d.smtp.Host)
-	}
-	if err := sendMailWithDeadline(addr, d.smtp, auth, addresses, msg); err != nil {
+	if err := SendMail(d.smtp, addresses, msg); err != nil {
 		d.logger.ErrorContext(ctx, "deliver email alert", "error", err.Error())
 		d.metrics.AlertDispatch.WithLabelValues("email", "error").Inc()
 		return
 	}
 	d.metrics.AlertDispatch.WithLabelValues("email", "ok").Inc()
+}
+
+// SMTP returns the outbound email settings (report delivery shares them).
+func (d *Dispatcher) SMTP() SMTPConfig { return d.smtp }
+
+// SendMail delivers one prepared RFC 5322 message (headers and body) to the
+// given addresses through the configured server: STARTTLS when the server
+// offers it, implicit TLS on port 465, AUTH PLAIN when a user is set (Go's
+// PlainAuth refuses to send credentials without TLS except to localhost).
+// The whole conversation is bounded by cfg's timeout.
+func SendMail(cfg SMTPConfig, to []string, msg []byte) error {
+	if !cfg.Configured() {
+		return fmt.Errorf("email is not set up on this server (JANUS_SMTP_HOST is unset)")
+	}
+	addr := net.JoinHostPort(cfg.Host, fmt.Sprintf("%d", cfg.Port))
+	var auth smtp.Auth
+	if cfg.User != "" {
+		auth = smtp.PlainAuth("", cfg.User, cfg.Pass, cfg.Host)
+	}
+	return sendMailWithDeadline(addr, cfg, auth, to, msg)
+}
+
+// smtpTLSConfig is the client TLS used for STARTTLS and implicit TLS: the
+// shared trust store and the revocation check, TLS 1.2 or later.
+func smtpTLSConfig(host string) *tls.Config {
+	return revocation.Wrap(&tls.Config{ServerName: host, MinVersion: tls.VersionTLS12, RootCAs: truststore.Pool()})
 }
 
 // sendMailWithDeadline is smtp.SendMail with an explicit dial timeout and a
@@ -301,7 +322,14 @@ func (d *Dispatcher) sendEmail(ctx context.Context, recipients map[string]bool, 
 // calling goroutine forever (alert emails run on post-response quota-record
 // goroutines tracked by Server.pending).
 func sendMailWithDeadline(addr string, cfg SMTPConfig, auth smtp.Auth, to []string, msg []byte) error {
-	conn, err := net.DialTimeout("tcp", addr, cfg.timeout())
+	var conn net.Conn
+	var err error
+	if cfg.Port == 465 {
+		// Implicit TLS (SMTPS): the connection is TLS from the first byte.
+		conn, err = tls.DialWithDialer(&net.Dialer{Timeout: cfg.timeout()}, "tcp", addr, smtpTLSConfig(cfg.Host))
+	} else {
+		conn, err = net.DialTimeout("tcp", addr, cfg.timeout())
+	}
 	if err != nil {
 		return err
 	}
@@ -314,8 +342,8 @@ func sendMailWithDeadline(addr string, cfg SMTPConfig, auth smtp.Auth, to []stri
 		return err
 	}
 	defer func() { _ = c.Close() }()
-	if ok, _ := c.Extension("STARTTLS"); ok {
-		if err := c.StartTLS(revocation.Wrap(&tls.Config{ServerName: cfg.Host, MinVersion: tls.VersionTLS12, RootCAs: truststore.Pool()})); err != nil {
+	if ok, _ := c.Extension("STARTTLS"); ok && cfg.Port != 465 {
+		if err := c.StartTLS(smtpTLSConfig(cfg.Host)); err != nil {
 			return err
 		}
 	}

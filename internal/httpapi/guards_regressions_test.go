@@ -6,6 +6,7 @@ package httpapi
 
 import (
 	"context"
+	"encoding/json"
 	"net/http"
 	"strings"
 	"testing"
@@ -64,9 +65,19 @@ func TestBenchmarkRefusedWhileAnotherReplicaRuns(t *testing.T) {
 	}
 }
 
+// benchmarkDrainBudget is how long Drain may take to stop a running
+// benchmark: cancel it, end its in-flight classifier call, and write the
+// run as failed. Not counted is time the store was unavailable (see
+// stopClock): that final write queues behind the SQLite test store's one
+// writer, and on a loaded CI runner a commit can wait seconds on fsync.
+// Holding the writer for 1.5 s / 3.5 s made Drain take 1.5 s / 3.5 s, while
+// a decider ten seconds slow still let Drain return in milliseconds.
+const benchmarkDrainBudget = 1500 * time.Millisecond
+
 // B10: a running benchmark (up to ten minutes, context.Background) held
 // Drain until its deadline and stayed "running". Drain now stops it and the
-// run is recorded as failed because the gateway stopped.
+// run is recorded as failed because the gateway stopped. The level it cut
+// short is not recorded: its unsent requests read as instant successes.
 func TestDrainStopsARunningBenchmark(t *testing.T) {
 	h := newHarness(t)
 	f := newFakeDecider(t)
@@ -81,19 +92,44 @@ func TestDrainStopsARunningBenchmark(t *testing.T) {
 	}
 	var b store.ClassifierBenchmark
 	decodeInto(t, rec, &b)
-	time.Sleep(200 * time.Millisecond)
-	ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
-	defer cancel()
-	started := time.Now()
-	if err := h.server.Drain(ctx); err != nil {
-		t.Fatalf("Drain waited for the benchmark: %v after %v", err, time.Since(started))
+	// Stop it inside the first level (two warm-up calls, then 40 calls of
+	// 150 ms each): the whole run would hold Drain for about 11 s.
+	inLevel := time.Now().Add(30 * time.Second)
+	for {
+		f.mu.Lock()
+		calls := len(f.batches)
+		f.mu.Unlock()
+		if calls >= 4 {
+			break
+		}
+		if time.Now().After(inLevel) {
+			t.Fatalf("the benchmark made %d classifier calls in 30 s", calls)
+		}
+		time.Sleep(5 * time.Millisecond)
 	}
+	clk := &stopClock{}
+	clk.probeStore(t, h, "no-such-message")
+	// A harness budget, not the contract: the check is clk.within below.
+	ctx, cancel := context.WithTimeout(context.Background(), 60*time.Second)
+	defer cancel()
+	clk.t0 = time.Now()
+	if err := h.server.Drain(ctx); err != nil {
+		t.Fatalf("Drain waited for the benchmark: %v after %v", err, time.Since(clk.t0))
+	}
+	clk.within(t, "Drain returned", time.Now(), benchmarkDrainBudget)
 	got, err := h.store.ClassifierBenchmarkByID(context.Background(), b.ID)
 	if err != nil {
 		t.Fatal(err)
 	}
 	if got.Status != store.BenchmarkFailed || !strings.Contains(got.Error, "gateway stopped") {
 		t.Fatalf("after drain: status=%s error=%q, want failed because the gateway stopped", got.Status, got.Error)
+	}
+	var res benchmarkResult
+	if err := json.Unmarshal(got.Result, &res); err != nil {
+		t.Fatalf("result %s: %v", got.Result, err)
+	}
+	if len(res.Levels) != 0 || res.MaxConcurrent != 0 || res.SingleMs != 0 {
+		t.Fatalf("the level Drain cut short was recorded: %s", got.Result)
 	}
 }
 

@@ -19,7 +19,8 @@ const usageColumns = `id, created_at, user_id, service_token_id, token_id, team_
 	blocking_rule_id, request_id, tokens_in_per_second, tokens_out_per_second, throughput_source, fallback_reason,
 	secgw_action, secgw_violations, subscription_id, reasoning_adjustment, pool_reason, pool_attempts,
 	classifier_ms, classifier_calls, classification, managed_model_id, route_reason, served_managed_model_id,
-	chat_message_id, chat_subcall, billed_unit, billed_quantity, billed_line, estimated_cost_nanousd`
+	chat_message_id, chat_subcall, billed_unit, billed_quantity, billed_line, estimated_cost_nanousd,
+	media_kind, media_count, media_seconds`
 
 // InsertUsageEvent appends a metering record with the team context admitted
 // for the request (empty = Personal). The current roster is never consulted,
@@ -69,7 +70,8 @@ func usageArgsRaw(e *UsageEvent) []any {
 		e.TokensInPerSecond, e.TokensOutPerSecond, e.ThroughputSource, e.FallbackReason,
 		e.SecgwAction, e.SecgwViolations, e.SubscriptionID, e.ReasoningAdjustment, e.PoolReason, e.PoolAttempts,
 		e.ClassifierMs, e.ClassifierCalls, e.Classification, e.ManagedModelID, e.RouteReason, e.ServedManagedModelID,
-		e.ChatMessageID, boolInt(e.ChatSubcall), e.BilledUnit, e.BilledQuantity, e.BilledLine, nullableInt64(e.EstimatedCostNano)}
+		e.ChatMessageID, boolInt(e.ChatSubcall), e.BilledUnit, e.BilledQuantity, e.BilledLine, nullableInt64(e.EstimatedCostNano),
+		e.MediaKind, e.MediaCount, e.MediaSeconds}
 }
 
 // nullableInt64 stores a nil pointer as SQL NULL.
@@ -157,7 +159,8 @@ func scanUsage(scan func(...any) error) (*UsageEvent, error) {
 		&e.TokensInPerSecond, &e.TokensOutPerSecond, &e.ThroughputSource, &e.FallbackReason,
 		&e.SecgwAction, &e.SecgwViolations, &e.SubscriptionID, &e.ReasoningAdjustment, &e.PoolReason, &e.PoolAttempts,
 		&e.ClassifierMs, &e.ClassifierCalls, &e.Classification, &e.ManagedModelID, &e.RouteReason, &e.ServedManagedModelID,
-		&e.ChatMessageID, &subcall, &e.BilledUnit, &e.BilledQuantity, &e.BilledLine, &estimate); err != nil {
+		&e.ChatMessageID, &subcall, &e.BilledUnit, &e.BilledQuantity, &e.BilledLine, &estimate,
+		&e.MediaKind, &e.MediaCount, &e.MediaSeconds); err != nil {
 		return nil, err
 	}
 	if estimate.Valid {
@@ -253,6 +256,9 @@ type RequestFilter struct {
 	// Classified narrows by Usage insights label: a category slug,
 	// "category/subcategory", ClassifiedAny or ClassifiedNone.
 	Classified string
+	// ModelKey narrows to one model the way the reports' model dimension
+	// reads it: model_id, or model_name when the request has no model id.
+	ModelKey string
 }
 
 // InternalClientApp marks usage events the gateway generated for itself
@@ -402,6 +408,10 @@ func (f RequestFilter) clause() (string, []any) {
 		where = append(where, "model_name = ?")
 		args = append(args, f.Model)
 	}
+	if f.ModelKey != "" {
+		where = append(where, "(model_id = ? OR (model_id = '' AND model_name = ?))")
+		args = append(args, f.ModelKey, f.ModelKey)
+	}
 	if f.Modality != "" {
 		where = append(where, "modality = ?")
 		args = append(args, f.Modality)
@@ -428,7 +438,9 @@ func (f RequestFilter) clause() (string, []any) {
 	case "success":
 		where = append(where, "http_status >= 200 AND http_status < 300")
 	case "error":
-		where = append(where, "http_status >= 400")
+		where = append(where, ErrorStatusSQL)
+	case "stopped":
+		where = append(where, "http_status = 499")
 	case "":
 	default:
 		where = append(where, "http_status = ?")
@@ -631,7 +643,7 @@ func (u UsageScope) dimClause() (string, []any) {
 
 const totalsExpr = `COALESCE(SUM(tokens_in),0), COALESCE(SUM(tokens_out),0), COALESCE(SUM(tokens_cached),0),
 	COALESCE(SUM(tokens_cache_write_5m),0), COALESCE(SUM(tokens_cache_write_1h),0),
-	COALESCE(SUM(cost_nanousd),0), COUNT(*), COALESCE(SUM(CASE WHEN http_status >= 400 THEN 1 ELSE 0 END),0)`
+	COALESCE(SUM(cost_nanousd),0), COUNT(*), COALESCE(SUM(CASE WHEN ` + ErrorStatusSQL + ` THEN 1 ELSE 0 END),0)`
 
 // CountDistinctPrincipals reports how many distinct principals generated
 // traffic in a scope. A service-token event carries an empty user_id and a
@@ -1000,17 +1012,16 @@ func (s *Store) UsageSeries(ctx context.Context, scope UsageScope, bucket time.D
 // SumMetricSince computes the value of a quota metric over a window. It is the
 // durable fallback used when the in-memory ledger is unavailable.
 func (s *Store) SumMetricSince(ctx context.Context, subjectType, subjectID, modelID, metric string, since time.Time) (int64, error) {
-	expr := map[string]string{
-		MetricTokensIn:  "COALESCE(SUM(tokens_in),0)",
-		MetricTokensOut: "COALESCE(SUM(tokens_out),0)",
-		MetricCostUSD:   "COALESCE(SUM(cost_nanousd),0)",
-		MetricRequests:  requestCountExpr,
-	}[metric]
-	if expr == "" {
+	expr, mediaKind, ok := quotaMetricSQL(metric)
+	if !ok {
 		return 0, fmt.Errorf("unsupported quota metric %q", metric)
 	}
 	where := []string{"created_at >= ?"}
 	args := []any{FormatTime(since)}
+	if mediaKind != "" {
+		where = append(where, "media_kind = ?")
+		args = append(args, mediaKind)
+	}
 	switch subjectType {
 	case "user":
 		where = append(where, "user_id = ?")

@@ -47,6 +47,18 @@ type chatOrigin struct {
 type chatCall struct {
 	origin  *chatOrigin
 	subcall bool
+	// uncounted is set once the call was taken off origin.calls.
+	uncounted atomic.Bool
+}
+
+// uncount takes a call that writes no usage row (a Janus-run video job's
+// status check or cancel, answered from Janus's own record) off the reply's
+// count, once, so the footer does not wait chatUsageWaitTimeout for a row
+// that never comes. Safe on a nil call (not a Chat call).
+func (c *chatCall) uncount() {
+	if c != nil && c.origin != nil && c.uncounted.CompareAndSwap(false, true) {
+		c.origin.calls.Add(-1)
+	}
 }
 
 const (

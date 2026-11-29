@@ -3,18 +3,27 @@ import { Collection } from '../../components/Collection';
 import { useState, type ReactNode } from 'react';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import { api } from '../../lib/api';
-import type { AdminUserRow, ManagedModel, Model, QuotaStatus, RateLimitRule, ServiceTokenRow, Team } from '../../lib/types';
-import { formatDateTime, formatNumber, formatUSD } from '../../lib/format';
+import type {
+  AdminUserRow,
+  ManagedModel,
+  Model,
+  QuotaMetricOption,
+  QuotaStatus,
+  RateLimitRule,
+  ServiceTokenRow,
+  Team,
+} from '../../lib/types';
+import { formatDateTime, formatNumber, formatQuotaValue } from '../../lib/format';
 import { AsyncSection, Badge, ConfirmDialog, Field, Modal, useToast } from '../../components/ui';
 import { IconButton, RowActions } from '../../components/IconButton';
 import { useUrlState } from '../../lib/hooks';
-import { FilterSelect, SortHeader } from '../shared';
+import { FilterSelect, QuotaMetricOptionList, SortHeader } from '../shared';
 import { t } from '../../lib/i18n';
 import { useLocalOnly } from '../../app/session';
 
 interface QuotasResponse {
   quotas: QuotaStatus[];
-  metrics: Array<{ value: string; label: string }>;
+  metrics: QuotaMetricOption[];
   windows: Array<{ value: string; label: string }>;
 }
 
@@ -160,9 +169,7 @@ export function AdminQuotasPage(): ReactNode {
                               </div>
                             ) : null}
                           </td>
-                          <td className="num small">
-                            {quota.unit === 'usd' ? formatUSD(quota.limit_value) : formatNumber(quota.limit_value)}
-                          </td>
+                          <td className="num small">{formatQuotaValue(quota.unit, quota.limit_value)}</td>
                           <td style={{ minWidth: 140 }}>
                             <div className="row" style={{ gap: 8 }}>
                               <div className="meter" style={{ flex: 1 }}>
@@ -203,7 +210,9 @@ export function AdminQuotasPage(): ReactNode {
 
       <CreateQuotaModal
         open={createOpen}
-        metrics={(quotas.data?.metrics ?? []).filter((option) => !localOnly || option.value !== 'cost_usd')}
+        metrics={(quotas.data?.metrics ?? []).filter(
+          (option) => !localOnly || (option.value !== 'cost_usd' && option.unit !== 'usd'),
+        )}
         windows={quotas.data?.windows ?? []}
         onClose={() => setCreateOpen(false)}
         onCreated={() => {
@@ -554,6 +563,11 @@ function CreateRateLimitModal({
   );
 }
 
+/** Media measures: images, video, sound and transcription. */
+function isMediaMetric(metric: string): boolean {
+  return /^(image|video|sound|transcription)_/.test(metric);
+}
+
 function CreateQuotaModal({
   open,
   metrics,
@@ -562,7 +576,7 @@ function CreateQuotaModal({
   onCreated,
 }: {
   open: boolean;
-  metrics: Array<{ value: string; label: string }>;
+  metrics: QuotaMetricOption[];
   windows: Array<{ value: string; label: string }>;
   onClose: () => void;
   onCreated: () => void;
@@ -641,6 +655,16 @@ function CreateQuotaModal({
     onError: (error: Error) => toast(error.message, 'danger'),
   });
 
+  // The unit the limit is entered in: dollars, minutes, or a count. Media
+  // counts and times get their own sensible defaults when picked.
+  const selected = metrics.find((option) => option.value === metric);
+  const unit = selected?.unit ?? (metric === 'cost_usd' ? 'usd' : 'count');
+  const media = isMediaMetric(metric);
+  const pickMetric = (next: string): void => {
+    setMetric(next);
+    const option = metrics.find((o) => o.value === next);
+    if (isMediaMetric(next)) setLimit(option?.unit === 'usd' ? '20' : option?.unit === 'minutes' ? '30' : '20');
+  };
   const numericLimit = Number.parseFloat(limit);
   const limitError = limit !== '' && (Number.isNaN(numericLimit) || numericLimit <= 0) ? t('adminQuotas.limitError') : undefined;
   const thresholdsError = parsedThresholds === null ? t('adminQuotas.alertThresholdsError') : undefined;
@@ -742,26 +766,38 @@ function CreateQuotaModal({
       </Field>
 
       <Field label={t('tables.metric')} required>
-        <select className="select" value={metric} onChange={(event) => setMetric(event.target.value)}>
-          {metrics.map((option) => (
-            <option key={option.value} value={option.value}>
-              {option.label}
-            </option>
-          ))}
+        <select className="select" value={metric} onChange={(event) => pickMetric(event.target.value)}>
+          <QuotaMetricOptionList metrics={metrics} />
         </select>
       </Field>
 
+      {media ? (
+        <div className="banner banner-info">
+          <div className="small">{t('adminQuotas.mediaMetricHint')}</div>
+        </div>
+      ) : null}
+
       <Field
-        label={metric === 'cost_usd' ? t('adminQuotas.limitUsd') : t('tables.limit')}
+        label={
+          unit === 'usd' ? t('adminQuotas.limitUsd') : unit === 'minutes' ? t('adminQuotas.limitMinutes') : t('tables.limit')
+        }
         required
         error={limitError}
-        hint={metric === 'cost_usd' ? t('adminQuotas.limitUsdHint') : t('adminQuotas.limitHint')}
+        hint={
+          unit === 'usd'
+            ? t('adminQuotas.limitUsdHint')
+            : unit === 'minutes'
+              ? t('adminQuotas.limitMinutesHint')
+              : media
+                ? t('adminQuotas.limitMediaCountHint')
+                : t('adminQuotas.limitHint')
+        }
       >
         <input
           className="input"
           type="number"
           min="0"
-          step={metric === 'cost_usd' ? '0.01' : '1'}
+          step={unit === 'usd' ? '0.01' : unit === 'minutes' ? '0.5' : '1'}
           value={limit}
           onChange={(event) => setLimit(event.target.value)}
           aria-invalid={Boolean(limitError)}

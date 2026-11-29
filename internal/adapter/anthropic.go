@@ -1223,6 +1223,42 @@ func (b anthropicUsageBlock) cacheWrites() (w5m, w1h int64) {
 	return b.CacheCreationInputTokens, 0
 }
 
+// cacheWriteTally resolves the cache-write buckets across every usage block
+// of one response (message_start, message_delta, a buffered body). The
+// breakdown-wins rule has to hold across blocks, not only within one: a
+// stream's message_start carries the cache_creation breakdown while its
+// message_delta repeats only the legacy cache_creation_input_tokens total.
+// Resolving each block alone turned a 1h write into 1h + "legacy 5m" and
+// counted it twice.
+type cacheWriteTally struct {
+	breakdown bool
+	w5m, w1h  int64 // largest breakdown values seen
+	legacy    int64 // largest legacy-only total seen
+}
+
+func (t *cacheWriteTally) add(b anthropicUsageBlock) {
+	if b.CacheCreation != nil {
+		t.breakdown = true
+		t.w5m = max64(t.w5m, b.CacheCreation.Ephemeral5mInputTokens)
+		t.w1h = max64(t.w1h, b.CacheCreation.Ephemeral1hInputTokens)
+	}
+	t.legacy = max64(t.legacy, b.CacheCreationInputTokens)
+}
+
+// resolve returns the buckets: the breakdown when any block had one, with
+// any part of the legacy total the breakdown does not explain kept in the
+// 5m bucket (so a larger total is never lost); otherwise the legacy total
+// as 5m, the TTL legacy cache writes always had.
+func (t cacheWriteTally) resolve() (w5m, w1h int64) {
+	if !t.breakdown {
+		return t.legacy, 0
+	}
+	if extra := t.legacy - (t.w5m + t.w1h); extra > 0 {
+		return t.w5m + extra, t.w1h
+	}
+	return t.w5m, t.w1h
+}
+
 // prompt is the whole prompt of one usage block, the way Anthropic bills it:
 // input_tokens counts only the fresh part, and cache reads and cache writes
 // are counted beside it.
@@ -1249,7 +1285,12 @@ func (a *Anthropic) ExtractUsage(body []byte) (Usage, bool) {
 	if err := json.Unmarshal(body, &env); err != nil {
 		return Usage{}, false
 	}
-	w5m, w1h := env.Usage.cacheWrites()
+	var writes cacheWriteTally
+	writes.add(env.Usage)
+	if env.Message != nil {
+		writes.add(env.Message.Usage)
+	}
+	w5m, w1h := writes.resolve()
 	u := Usage{
 		TokensIn:           env.Usage.InputTokens,
 		TokensOut:          env.Usage.OutputTokens,
@@ -1262,9 +1303,6 @@ func (a *Anthropic) ExtractUsage(body []byte) (Usage, bool) {
 		u.TokensIn = max64(u.TokensIn, env.Message.Usage.InputTokens)
 		u.TokensOut = max64(u.TokensOut, env.Message.Usage.OutputTokens)
 		u.TokensCached = max64(u.TokensCached, env.Message.Usage.CacheReadInputTokens)
-		m5m, m1h := env.Message.Usage.cacheWrites()
-		u.TokensCacheWrite5m = max64(u.TokensCacheWrite5m, m5m)
-		u.TokensCacheWrite1h = max64(u.TokensCacheWrite1h, m1h)
 	}
 	if env.Delta != nil && env.Delta.StopReason != "" {
 		u.FinishReason = env.Delta.StopReason
@@ -1282,7 +1320,10 @@ func (a *Anthropic) ExtractUsage(body []byte) (Usage, bool) {
 // tokens arrive on message_start and output tokens on message_delta.
 func (a *Anthropic) NewStreamCollector() StreamCollector { return &anthropicStreamCollector{} }
 
-type anthropicStreamCollector struct{ usage Usage }
+type anthropicStreamCollector struct {
+	usage  Usage
+	writes cacheWriteTally
+}
 
 func (c *anthropicStreamCollector) Feed(line []byte) {
 	payload, ok := sseData(line)
@@ -1301,15 +1342,17 @@ func (c *anthropicStreamCollector) Feed(line []byte) {
 		TokensOut:    env.Usage.OutputTokens,
 		TokensCached: env.Usage.CacheReadInputTokens,
 	}
-	frame.TokensCacheWrite5m, frame.TokensCacheWrite1h = env.Usage.cacheWrites()
+	// Cache writes are resolved across all frames (see cacheWriteTally);
+	// the frame keeps its own view only to decide whether it reports.
+	var fw cacheWriteTally
+	fw.add(env.Usage)
 	if env.Message != nil {
 		frame.TokensIn = max64(frame.TokensIn, env.Message.Usage.InputTokens)
 		frame.TokensOut = max64(frame.TokensOut, env.Message.Usage.OutputTokens)
 		frame.TokensCached = max64(frame.TokensCached, env.Message.Usage.CacheReadInputTokens)
-		m5m, m1h := env.Message.Usage.cacheWrites()
-		frame.TokensCacheWrite5m = max64(frame.TokensCacheWrite5m, m5m)
-		frame.TokensCacheWrite1h = max64(frame.TokensCacheWrite1h, m1h)
+		fw.add(env.Message.Usage)
 	}
+	frame.TokensCacheWrite5m, frame.TokensCacheWrite1h = fw.resolve()
 	// A frame counts as a report when it carries ANY billable dimension, so
 	// cache-write counts are never dropped even on a frame with no plain
 	// input/output tokens (a fully cached prompt).
@@ -1328,11 +1371,22 @@ func (c *anthropicStreamCollector) Feed(line []byte) {
 	// TokensIn stays the fresh input_tokens while frames merge, so each
 	// part keeps its own largest value; Usage adds the parts.
 	c.usage.MergeStream(frame)
+	if frame.Reported {
+		c.writes.add(env.Usage)
+		if env.Message != nil {
+			c.writes.add(env.Message.Usage)
+		}
+	}
 }
 
 // Usage is the merged usage with TokensIn as the whole prompt, the same
-// convention as the buffered path (see ExtractUsage).
-func (c *anthropicStreamCollector) Usage() Usage { return c.usage.withCacheInPrompt() }
+// convention as the buffered path (see ExtractUsage). Cache writes come
+// from the cross-frame tally, not the per-bucket maximum.
+func (c *anthropicStreamCollector) Usage() Usage {
+	u := c.usage
+	u.TokensCacheWrite5m, u.TokensCacheWrite1h = c.writes.resolve()
+	return u.withCacheInPrompt()
+}
 
 // anthropicServerPending is a server_tool_use block whose input is still
 // streaming.

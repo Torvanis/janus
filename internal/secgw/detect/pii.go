@@ -412,11 +412,23 @@ func (d *PIIDetector) detectEmail(text string, add addFunc) {
 				break
 			}
 		}
-		if bad {
+		if bad || isNoReplyLocal(local) {
 			continue
 		}
 		add(ClassEmail, SeverityLow, loc[0], loc[1]-loc[0])
 	}
+}
+
+// isNoReplyLocal reports a send-only mailbox such as noreply@ or
+// do-not-reply@. Those name no person, and tools embed them in every request
+// (Claude Code's commit trailer carries noreply@anthropic.com), so flagging
+// them only buries real findings.
+func isNoReplyLocal(local string) bool {
+	switch strings.ToLower(strings.NewReplacer("-", "", "_", "", ".", "").Replace(local)) {
+	case "noreply", "donotreply":
+		return true
+	}
+	return false
 }
 
 // ---- Phone -----------------------------------------------------------------

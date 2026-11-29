@@ -93,7 +93,7 @@ func (a *OpenAICompatible) Discover(ctx context.Context, up Upstream, client *ht
 		}
 		rates, warnings := discoveryPrices(a.Type(), up, raw.Data[i], richerRow(richer, m.ID, a.Type()))
 		out = append(out, DiscoveredModel{
-			Name: m.ID, Modalities: guessModalities(m.ID), ContextWindow: ctxWindow, Rates: rates, MetadataWarnings: warnings,
+			Name: m.ID, Modalities: listedModalities(raw.Data[i], m.ID), ContextWindow: ctxWindow, Rates: rates, MetadataWarnings: warnings,
 			Capabilities: mergeCapabilities(rowCapabilities(provider, raw.Data[i]), rowCapabilities(provider, richerRow(richer, m.ID, a.Type()))),
 		})
 	}
@@ -805,6 +805,26 @@ func doDiscovery(client *http.Client, req *http.Request) ([]byte, error) {
 // models a provider lists without capabilities, e.g. a personal plan's).
 func GuessModalities(name string) []string { return guessModalities(name) }
 
+// listedModalities is a model's kind from what its list row states, else a
+// guess from its name. SGLang Diffusion lists task_type (T2I, I2I, T2V,
+// I2V, TI2V…) for every model it serves; a "V" output is a video model, an
+// "I" output an image model.
+func listedModalities(row map[string]json.RawMessage, name string) []string {
+	var task string
+	if raw, ok := row["task_type"]; ok && json.Unmarshal(raw, &task) == nil {
+		t := strings.ToUpper(strings.TrimSpace(task))
+		if _, out, ok := strings.Cut(t, "2"); ok {
+			switch {
+			case strings.HasPrefix(out, "V"):
+				return []string{ModalityVideo}
+			case strings.HasPrefix(out, "I"):
+				return []string{ModalityImage}
+			}
+		}
+	}
+	return guessModalities(name)
+}
+
 func guessModalities(name string) []string {
 	n := strings.ToLower(name)
 	switch {
@@ -814,19 +834,39 @@ func guessModalities(name string) []string {
 	// /audio/transcriptions, never chat). "-diarize" variants are STT too.
 	case strings.Contains(n, "whisper"), strings.Contains(n, "transcribe"):
 		return []string{ModalitySTT}
+	// Self-hosted speech recognisers: NVIDIA Parakeet and Canary, Qwen3-ASR
+	// and other "-asr" models (vLLM, Speaches, NIM).
+	case hasNameToken(n, "parakeet"), hasNameToken(n, "canary"), hasNameToken(n, "asr"):
+		return []string{ModalitySTT}
 	// Realtime models speak WebSocket/WebRTC sessions only; listing them as
 	// chat models offers them where every request fails.
 	case hasNameToken(n, "realtime"), strings.Contains(n, "-realtime"):
 		return []string{ModalityAudio}
 	case strings.Contains(n, "tts"):
 		return []string{ModalityTTS}
+	// Self-hosted text-to-speech served on /audio/speech (Kokoro-FastAPI,
+	// Speaches, Chatterbox, Orpheus-FastAPI, openedai-speech XTTS/Piper,
+	// F5-TTS, Fish Speech, Higgs Audio via vLLM-Omni).
+	case strings.Contains(n, "kokoro"), strings.Contains(n, "chatterbox"), strings.Contains(n, "orpheus"),
+		strings.Contains(n, "xtts"), hasNameToken(n, "piper"), hasNameToken(n, "f5"),
+		strings.Contains(n, "fish-speech"), strings.Contains(n, "fishaudio"), strings.Contains(n, "openaudio"),
+		strings.Contains(n, "higgs-audio"):
+		return []string{ModalityTTS}
 	// Video generation before image: "grok-imagine-video" must not fall
 	// through to the image branch (and "imagine" alone is an image model).
 	// sora (OpenAI), veo (Google) and any "-video" id are video generators.
-	case strings.Contains(n, "video"), strings.Contains(n, "sora"), hasNameToken(n, "veo"):
+	// Self-hosted video generators (vLLM-Omni, SGLang Diffusion): Wan,
+	// LTX-Video/LTX-2, HunyuanVideo, CogVideoX, Mochi. "hunyuan" alone is
+	// also Tencent's chat model family, so only the video name counts.
+	case strings.Contains(n, "video"), strings.Contains(n, "sora"), hasNameToken(n, "veo"),
+		hasNameToken(n, "wan"), hasNameToken(n, "ltx"), hasNameToken(n, "ltxv"),
+		strings.Contains(n, "cogvideo"), hasNameToken(n, "mochi"):
 		return []string{ModalityVideo}
+	// Image generators, including self-hosted ones: Qwen-Image, Z-Image,
+	// FLUX, Stable Diffusion (sd-*, sd3*, sdxl*), HiDream, Kolors.
 	case strings.Contains(n, "dall-e"), strings.Contains(n, "image"), strings.Contains(n, "imagine"),
-		strings.Contains(n, "flux"), strings.Contains(n, "diffusion"):
+		strings.Contains(n, "flux"), strings.Contains(n, "diffusion"),
+		hasNameToken(n, "sd"), hasNameToken(n, "sdxl"), strings.Contains(n, "hidream"), hasNameToken(n, "kolors"):
 		return []string{ModalityImage}
 	case strings.Contains(n, "moderation"):
 		return []string{ModalityModeration}

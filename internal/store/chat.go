@@ -448,6 +448,33 @@ func (s *Store) RequestChatRunCancel(ctx context.Context, userID, id string) err
 	return s.exec(ctx, `UPDATE chat_run SET cancel_requested = 1 WHERE id = ? AND user_id = ?`, id, userID)
 }
 
+// ChatRunsToStop returns which of ids someone asked to stop (any replica's
+// stop request). The owning replica polls it for its live runs only, so
+// it is a primary-key lookup of a handful of rows.
+func (s *Store) ChatRunsToStop(ctx context.Context, ids []string) ([]string, error) {
+	if len(ids) == 0 {
+		return nil, nil
+	}
+	args := make([]any, 0, len(ids))
+	for _, id := range ids {
+		args = append(args, id)
+	}
+	rows, err := s.query(ctx, `SELECT id FROM chat_run WHERE cancel_requested = 1 AND id IN (`+placeholders(len(ids))+`)`, args...)
+	if err != nil {
+		return nil, err
+	}
+	defer func() { _ = rows.Close() }()
+	var out []string
+	for rows.Next() {
+		var id string
+		if err := rows.Scan(&id); err != nil {
+			return nil, err
+		}
+		out = append(out, id)
+	}
+	return out, rows.Err()
+}
+
 // ReapChatRuns marks runs whose owner stopped heart-beating as interrupted,
 // along with their messages, and returns how many it reaped. Safe on every
 // replica: the UPDATE is conditional on the stale heartbeat.

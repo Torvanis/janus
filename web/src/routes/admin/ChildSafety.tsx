@@ -31,6 +31,7 @@ import { IconButton } from '../../components/IconButton';
 import { formatDateTime } from '../../lib/format';
 import { t } from '../../lib/i18n';
 import { familyVerdict } from '../../lib/familyHealth';
+import { ImageSafetyCard } from './ImageSafety';
 
 export const CHILD_SAFETY_KEY = ['admin', 'child-safety'] as const;
 
@@ -38,8 +39,16 @@ const NO_MEDIA: ChildMedia = { image: false, video: false, music: false, transcr
 
 /** The four media switches per age range, in plain words. */
 const MEDIA_SWITCHES: { key: keyof ChildMedia; label: string; hint: string }[] = [
-  { key: 'image', label: 'Make pictures', hint: 'Chat can draw pictures from what they ask. Their request is checked first.' },
-  { key: 'video', label: 'Make videos', hint: 'Chat can make short videos from what they ask. Their request is checked first.' },
+  {
+    key: 'image',
+    label: 'Make pictures',
+    hint: 'Chat can draw pictures from what they ask. Their request is checked first, and every picture is checked by image safety before it is shown.',
+  },
+  {
+    key: 'video',
+    label: 'Make videos',
+    hint: 'Chat and /v1/videos can make videos from what they ask. Their request is always checked first, and refused if it cannot be checked. When a video classifier is chosen under Image and video safety (below), the finished video is checked too before it is shown.',
+  },
   { key: 'music', label: 'Make music', hint: 'Chat can make music from what they ask. Their request is checked first.' },
   {
     key: 'transcription',
@@ -337,6 +346,8 @@ function ChildSafetyEditor({ doc }: { doc: FamilyDoc }): ReactNode {
           <span>Ask one question per category</span>
         </label>
       </section>
+
+      <ImageSafetyCard />
 
       <section className="card" aria-labelledby="cs-recent">
         <div className="card-header">

@@ -11,12 +11,32 @@ import (
 	"time"
 )
 
+// serviceWorkerFile is the installable web app's service worker (built from
+// web/src/sw/sw.ts). It caches the app shell only, never API answers.
+const serviceWorkerFile = "sw.js"
+
+// webAssetType is the Content-Type of a bundled file. The web app manifest
+// has its own type, which the platform MIME table may not know.
+func webAssetType(name string) string {
+	switch path.Ext(name) {
+	case ".webmanifest":
+		return "application/manifest+json"
+	case ".js", ".mjs":
+		return "text/javascript; charset=utf-8"
+	}
+	return mime.TypeByExtension(filepath.Ext(name))
+}
+
 // serveWebApp serves the built single-page application. Unknown paths fall back
 // to index.html so client-side routes deep-link and survive a refresh; unknown
 // API paths still return a JSON 404 envelope rather than HTML.
 func (s *Server) serveWebApp(w http.ResponseWriter, r *http.Request) {
 	if strings.HasPrefix(r.URL.Path, "/api/") || strings.HasPrefix(r.URL.Path, "/v1/") {
 		WriteError(w, r, ErrNotFoundf("That endpoint"))
+		return
+	}
+	if isGeminiNativePath(r.URL.Path) {
+		writeGoogleError(w, r, http.StatusNotFound, "Not found. Janus serves the Gemini API under /v1beta/models.")
 		return
 	}
 	if s.WebAssets == nil {
@@ -36,8 +56,14 @@ func (s *Server) serveWebApp(w http.ResponseWriter, r *http.Request) {
 			} else {
 				w.Header().Set("Cache-Control", "no-cache")
 			}
-			if ctype := mime.TypeByExtension(filepath.Ext(clean)); ctype != "" {
+			if ctype := webAssetType(clean); ctype != "" {
 				w.Header().Set("Content-Type", ctype)
+			}
+			if clean == serviceWorkerFile {
+				// The worker lives at the root so it may control every page;
+				// the header says so explicitly. no-cache (above) makes the
+				// browser check for a new build on every visit.
+				w.Header().Set("Service-Worker-Allowed", "/")
 			}
 			http.ServeContent(w, r, clean, time.Time{}, bytes.NewReader(data))
 			return

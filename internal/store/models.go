@@ -9,6 +9,8 @@ import (
 	"sort"
 	"strings"
 	"time"
+
+	"github.com/torvanis/janus/internal/capability"
 )
 
 const modelColumns = `m.id, m.upstream_id, m.name, m.display_name, m.status, m.modalities, m.rate_in_nanousd, m.rate_out_nanousd, m.rate_cached_nanousd, m.rate_cache_write_5m_nanousd, m.rate_cache_write_1h_nanousd, m.context_window, m.rate_effective_from, m.discovered_at, m.classifier_role, m.metadata_json, m.capabilities_json`
@@ -521,8 +523,8 @@ func (s *Store) SetModelDisplayName(ctx context.Context, id, displayName string)
 // pools, routers, grants and guards, and a listing gap must not quietly
 // switch them off.
 func (s *Store) UpsertDiscoveredModel(ctx context.Context, upstreamID, name string, modalities []string) (created bool, err error) {
-	var id, status, role, before string
-	err = s.queryRow(ctx, `SELECT id, status, classifier_role, status_before_stale FROM model WHERE upstream_id = ? AND name = ?`, upstreamID, name).Scan(&id, &status, &role, &before)
+	var id, status, role, before, caps string
+	err = s.queryRow(ctx, `SELECT id, status, classifier_role, status_before_stale, capabilities_json FROM model WHERE upstream_id = ? AND name = ?`, upstreamID, name).Scan(&id, &status, &role, &before, &caps)
 	switch {
 	case errors.Is(err, sql.ErrNoRows):
 		now := FormatTime(nowUTC())
@@ -541,6 +543,14 @@ func (s *Store) UpsertDiscoveredModel(ctx context.Context, upstreamID, name stri
 			switch before {
 			case ModelEnabled, ModelDisabled, ModelPending:
 				next = before
+			}
+		}
+		// The kind of model is a guess from its name (or what the list
+		// row says). An administrator who stated the model's media output
+		// on its capability record has decided; a poll never undoes that.
+		if st, err := capability.Parse(caps); err == nil {
+			if kind := st.AdminMediaModality(); kind != "" {
+				modalities = []string{kind}
 			}
 		}
 		return false, s.exec(ctx, `UPDATE model SET discovered_at = ?, modalities = ?, status = ?, status_before_stale = '' WHERE id = ?`,
@@ -720,13 +730,14 @@ func (s *Store) RateCardAt(ctx context.Context, modelID string, at time.Time) (*
 // working, so it is excluded from both numerator and denominator. An error is
 // an upstream-attributable failure: any 5xx (which includes the 503 Janus
 // records when the provider is unreachable) or an "upstream.*" error code
-// (the provider rate-limiting the gateway). Models with no qualifying traffic
-// are simply absent from the map.
+// (the provider rate-limiting the gateway). A request the caller stopped
+// (499) says nothing about the model either and is left out the same way.
+// Models with no qualifying traffic are simply absent from the map.
 func (s *Store) ModelHealthStats(ctx context.Context, since time.Time) (map[string]ModelHealthStats, error) {
 	rows, err := s.query(ctx, `SELECT model_id, COUNT(*),
 		COALESCE(SUM(CASE WHEN http_status >= 500 OR error_code LIKE 'upstream.%' THEN 1 ELSE 0 END), 0)
 		FROM usage_event
-		WHERE created_at >= ? AND model_id <> '' AND error_code NOT LIKE 'policy.%'
+		WHERE created_at >= ? AND model_id <> '' AND error_code NOT LIKE 'policy.%' AND http_status <> 499
 		GROUP BY model_id`, FormatTime(since))
 	if err != nil {
 		return nil, fmt.Errorf("model health stats: %w", err)

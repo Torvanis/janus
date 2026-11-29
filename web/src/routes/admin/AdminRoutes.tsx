@@ -15,12 +15,15 @@ import { AdminQuotasPage } from './Quotas';
 import { RulesPage } from './Rules';
 import { SecurityPage } from './Security';
 import { ChildSafetyPage } from './ChildSafety';
+import { SubscriptionToolsPage } from './SubscriptionTools';
 import { Navigate, Route, Routes } from 'react-router-dom';
 import { RoutingPage } from './Routing';
 import { AlertsPage } from './Alerts';
 import { AuditPage } from './Audit';
 import { AdminRequestsPage } from './Requests';
 import { InsightsPage } from './Insights';
+import { ReportOperationsPage } from './ReportOperations';
+import { ReportDeliveryPage } from './ReportDelivery';
 import { NotFoundPage } from '../Errors';
 
 export default function AdminRoutes(): ReactNode {
@@ -54,6 +57,8 @@ export default function AdminRoutes(): ReactNode {
       <Route path="routing/:tab" element={<RoutingPage />} />
       <Route path="routing/:tab/:id" element={<RoutingPage />} />
       <Route path="child-safety" element={<ChildSafetyPage />} />
+      <Route path="subscription-tools" element={<SubscriptionToolsPage />} />
+      <Route path="subscription-tools/:tab" element={<SubscriptionToolsPage />} />
       {/* Family safety moved out of Security into Child Safety. */}
       <Route path="security/family" element={<Navigate to="/admin/child-safety" replace />} />
       <Route path="security" element={<SecurityPage />} />
@@ -63,6 +68,8 @@ export default function AdminRoutes(): ReactNode {
       <Route path="insights" element={<InsightsPage />} />
       <Route path="insights/:tab" element={<InsightsPage />} />
       <Route path="audit" element={<AuditPage />} />
+      <Route path="report-operations" element={<ReportOperationsPage />} />
+      <Route path="report-delivery" element={<ReportDeliveryPage />} />
       <Route path="system" element={<LegacyWorkspaceRedirect />} />
       <Route path="settings" element={<LegacyWorkspaceRedirect />} />
       <Route path="settings/:tab" element={<AdminSettingsPage />} />

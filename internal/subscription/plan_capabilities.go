@@ -71,6 +71,18 @@ var planDefaults = map[string][]planRule{
 			},
 			note: "xAI's model pages (docs.x.ai) list text and image input, no sound or video, and function calling for Grok 4 and Grok Build models.",
 		},
+		// Grok Imagine image models edit pictures (POST /v1/images/edits;
+		// Janus turns OpenAI-style forms into xAI's JSON body), up to five
+		// source images per edit (docs.x.ai image editing and multi-image
+		// editing, checked 2026-11-23). xAI's /language-models list does not
+		// cover image models, so nothing reported replaces this.
+		{
+			prefixes: []string{"grok-imagine-image"},
+			facts: map[string]any{
+				adapter.CapImageEdit: true, adapter.CapImageEditMax: adapter.XAIImageEditMaxImages,
+			},
+			note: "xAI's image editing docs (docs.x.ai) document edits with up to five source images for Grok Imagine image models.",
+		},
 	},
 	// GitHub Copilot: the plan's own model list reports vision, tool calls
 	// and structured output per model (capabilities.supports), so nothing

@@ -36,6 +36,7 @@ import { MadeFiles, MemoryChip } from './ChatExtras';
 import { QuestionCard, type ChatQuestion } from './ChatQuestion';
 import { ChatTray, ModeChips, TrayButton } from './ChatTray';
 import './chat.css';
+import { composerMaxHeight, pinToBottomOnResize } from './chatViewport';
 
 export interface ChatConversation {
   id: string;
@@ -106,7 +107,11 @@ export interface ChatMessage {
 
 export interface ChatActivity {
   type: string;
-  status: 'searching' | 'done';
+  /** done: the tool did its job; failed: it did not (error says why);
+   *  stopped: the reply was stopped while it ran. */
+  status: 'searching' | 'done' | 'failed' | 'stopped';
+  /** Why a tool call failed, in a few plain words. */
+  error?: string;
   query?: string;
   sources?: string[];
   /** Run code: the program and its output (run by the provider). */
@@ -377,6 +382,16 @@ export default function ChatPage(): ReactNode {
   // Compare: replies of the other models still streaming (run id → message id).
   const [sideRuns, setSideRuns] = useState<Record<string, string>>({});
   const sideAborts = useRef<Map<string, AbortController>>(new Map());
+  // The reply the main run writes (for the optimistic "Stopped").
+  const runMsgRef = useRef<string | null>(null);
+  // Sending: Send was pressed and the run id has not come back yet. Stop
+  // works from that moment: it is queued and sent once the id is known.
+  const [sending, setSending] = useState(false);
+  const stopQueued = useRef(false);
+  const [stopPending, setStopPending] = useState(false);
+  useEffect(() => {
+    if (!sending) setStopPending(false);
+  }, [sending]);
   const [research, setResearch] = useState(false);
   const [compare, setCompare] = useState<string[]>([]);
   // /api/v1/models is scoped to the "Working under" selection, which is
@@ -488,6 +503,7 @@ export default function ChatPage(): ReactNode {
       const ac = new AbortController();
       abortRef.current = ac;
       setRunId(rid);
+      runMsgRef.current = msg.id;
       void followRun(
         rid,
         { content: byteLen(msg.content), reasoning: byteLen(msg.reasoning ?? '') },
@@ -628,6 +644,31 @@ export default function ChatPage(): ReactNode {
     ro.observe(col);
     return () => ro.disconnect();
   }, [toBottom]);
+  // The thread itself gets shorter when the phone keyboard opens (or a
+  // banner or a longer draft takes room): stay on the newest message if the
+  // reader was there.
+  useEffect(() => {
+    const el = threadRef.current;
+    if (!el) return;
+    return pinToBottomOnResize(el, () => followRef.current, CHAT_BOTTOM_SLACK);
+  }, []);
+  // The chat page never scrolls; only the thread does. iOS pans the page to
+  // show the focused composer as the keyboard opens, which pushes the top bar
+  // off screen once the layout has shrunk above the keyboard: undo the pan.
+  useEffect(() => {
+    const vv = window.visualViewport;
+    if (!vv) return;
+    const unpan = () => {
+      if (document.documentElement.getAttribute('data-keyboard') !== 'open') return;
+      if (window.scrollY > 0 || vv.offsetTop > 0) window.scrollTo(0, 0);
+    };
+    vv.addEventListener('resize', unpan);
+    vv.addEventListener('scroll', unpan);
+    return () => {
+      vv.removeEventListener('resize', unpan);
+      vv.removeEventListener('scroll', unpan);
+    };
+  }, []);
 
   const branch = conv ? activeBranch(messages, conv.current_leaf_id) : [];
   const divider = contextDivider(branch);
@@ -644,6 +685,8 @@ export default function ChatPage(): ReactNode {
     // Sending is a request to watch the answer.
     setFollow(true);
     toBottom();
+    stopQueued.current = false;
+    setSending(true);
     try {
       let c = conv;
       if (!c) {
@@ -694,15 +737,42 @@ export default function ChatPage(): ReactNode {
       if (!id || id !== c.id) navigate(`/chat/${c.id}`, { replace: !id });
       attach(res.run_id, res.assistant_message);
       void qc.invalidateQueries({ queryKey: ['chat', 'conversations'] });
+      if (stopQueued.current) {
+        // Stop was pressed before the reply had an id: stop it now.
+        stopQueued.current = false;
+        void stopRuns(
+          [res.run_id, ...sides.map((x) => x.run_id)],
+          [res.assistant_message.id, ...sides.map((x) => x.assistant_message.id)],
+        );
+      }
     } catch (err) {
       setError(err instanceof ApiError ? err.message : 'The message could not be sent.');
+    } finally {
+      stopQueued.current = false;
+      setSending(false);
     }
   }
 
-  async function stop(): Promise<void> {
-    const all = [...(runId ? [runId] : []), ...Object.keys(sideRuns)];
-    await Promise.all(all.map((r) => api.post(`/api/v1/chat/runs/${r}/stop`, {}).catch(() => undefined)));
+  /** Stop replies at once: they show "Stopped" right away and the composer
+   *  is free again; the server's final copy replaces them when it comes. */
+  async function stopRuns(runs: string[], msgIds: string[]): Promise<void> {
+    setMessages((prev) => prev.map((m) => (msgIds.includes(m.id) && m.status === 'streaming' ? { ...m, status: 'stopped' } : m)));
+    setRunId(null);
+    await Promise.all(runs.map((r) => api.post(`/api/v1/chat/runs/${r}/stop`, {}).catch(() => undefined)));
   }
+
+  async function stop(): Promise<void> {
+    if (!runId && sending) {
+      stopQueued.current = true;
+      setStopPending(true);
+      return;
+    }
+    const runs = [...(runId ? [runId] : []), ...Object.keys(sideRuns)];
+    const msgIds = [...(runId && runMsgRef.current ? [runMsgRef.current] : []), ...Object.values(sideRuns)];
+    await stopRuns(runs, msgIds);
+  }
+  const stopRef = useRef(stop);
+  stopRef.current = stop;
 
   async function selectBranch(target: ChatMessage): Promise<void> {
     if (!conv) return;
@@ -788,8 +858,8 @@ export default function ChatPage(): ReactNode {
       if ((e.ctrlKey || e.metaKey) && e.shiftKey && e.key.toLowerCase() === 'o') {
         e.preventDefault();
         navigate('/chat');
-      } else if (e.key === 'Escape' && runId && !settingsOpen && !shareOpen && !promptsOpen && !filling) {
-        void api.post(`/api/v1/chat/runs/${runId}/stop`, {});
+      } else if (e.key === 'Escape' && (runId || sending) && !settingsOpen && !shareOpen && !promptsOpen && !filling) {
+        void stopRef.current();
       } else if (e.key === '/' && !typing) {
         e.preventDefault();
         document.querySelector<HTMLTextAreaElement>('textarea[aria-label=Message]')?.focus();
@@ -797,7 +867,7 @@ export default function ChatPage(): ReactNode {
     };
     window.addEventListener('keydown', onKey);
     return () => window.removeEventListener('keydown', onKey);
-  }, [navigate, runId, settingsOpen, shareOpen, promptsOpen, filling]);
+  }, [navigate, runId, sending, settingsOpen, shareOpen, promptsOpen, filling]);
 
   // A new chat starts with fresh pending settings.
   useEffect(() => {
@@ -862,7 +932,7 @@ export default function ChatPage(): ReactNode {
     ? draft.trim() !== '' && files.items.length === 0 && !!model
     : (draft.trim() !== '' || files.readyIds.length > 0) && !files.uploading && !files.hasErrors && !!model;
   const submit = () => {
-    if (!canSend || runId) return;
+    if (!canSend || runId || sending) return;
     void send({ content: draft, parentId: conv?.current_leaf_id ?? '', attachmentIds: files.readyIds, fromComposer: true });
   };
 
@@ -1010,8 +1080,15 @@ export default function ChatPage(): ReactNode {
           personal={!!currentOption?.personal}
           contextWindow={ctxWindow}
         />
-        {runId ? (
-          <button type="button" className="chat-send chat-stop" onClick={() => void stop()} aria-label="Stop">
+        {runId || sending ? (
+          <button
+            type="button"
+            className="chat-send chat-stop"
+            onClick={() => void stop()}
+            aria-label={stopPending ? 'Stopping' : 'Stop'}
+            title={stopPending ? 'Stopping…' : 'Stop (Esc)'}
+            disabled={stopPending}
+          >
             <span className="chat-stop-square" aria-hidden="true" />
           </button>
         ) : (
@@ -1366,13 +1443,14 @@ export default function ChatPage(): ReactNode {
                           ) : null}
                         </>
                       )
-                    ) : m.attachments?.some((a) => a.kind === 'image') && !m.activity?.some((x) => x.type === 'create_image') ? (
+                    ) : m.attachments?.some((a) => a.kind === 'image') &&
+                      !m.activity?.some((x) => x.type === 'create_image' || x.type === 'edit_image') ? (
                       <>
                         <GeneratedImages attachments={m.attachments} />
                         {m.content ? <p className="chat-image-caption">{m.content}</p> : null}
                       </>
                     ) : m.attachments?.some((a) => a.kind === 'image') ? (
-                      // A chat model made images with the create_image tool:
+                      // A chat model made images (create_image / edit_image):
                       // the pictures, then its reply.
                       <>
                         <GeneratedImages attachments={m.attachments} />
@@ -1818,7 +1896,8 @@ export function groupConversations(
   return order.map((label) => ({ label, items: byLabel.get(label)! }));
 }
 
-/** A textarea that grows with its content up to ~40% of the viewport. */
+/** A textarea that grows with its content up to ~40% of what is on screen
+ *  (the visual viewport: with the phone keyboard up, that is the room above it). */
 function AutoGrowTextarea({
   value,
   onChange,
@@ -1845,7 +1924,7 @@ function AutoGrowTextarea({
     const el = ref.current;
     if (!el) return;
     el.style.height = 'auto';
-    el.style.height = `${Math.min(el.scrollHeight, Math.max(160, window.innerHeight * 0.4))}px`;
+    el.style.height = `${Math.min(el.scrollHeight, composerMaxHeight(window))}px`;
   }, [value]);
   return (
     <textarea

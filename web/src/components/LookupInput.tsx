@@ -52,7 +52,9 @@ export function LookupInput({
 }: LookupInputProps): ReactNode {
   const [draft, setDraft] = useState('');
   const [open, setOpen] = useState(false);
-  const [options, setOptions] = useState<LookupOption[]>([]);
+  // Raw search results; already-chosen ids are hidden at render time so the
+  // search below does not depend on the caller's `value` array identity.
+  const [results, setResults] = useState<LookupOption[]>([]);
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState('');
   const [highlight, setHighlight] = useState(0);
@@ -88,24 +90,26 @@ export function LookupInput({
     };
   }, [value, labels, resolve]);
 
-  // Search as you type.
+  // Search as you type. `value` is deliberately not a dependency: callers
+  // often pass a fresh `[]` each render, and re-running would clear the open
+  // menu (and re-query the server) on every unrelated parent re-render.
   useEffect(() => {
     if (!open) return;
     const mine = ++seq.current;
     setLoading(true);
     setError('');
-    setOptions([]);
+    setResults([]);
     const handle = window.setTimeout(() => {
       search(draft).then(
         (found) => {
           if (mine !== seq.current) return;
-          setOptions(found.filter((o) => !value.includes(o.id)));
+          setResults(found);
           setHighlight(0);
           setLoading(false);
         },
         () => {
           if (mine !== seq.current) return;
-          setOptions([]);
+          setResults([]);
           setError('Search failed. Try again.');
           setLoading(false);
         },
@@ -115,7 +119,7 @@ export function LookupInput({
       window.clearTimeout(handle);
       seq.current++;
     };
-  }, [draft, open, search, value, debounceMs]);
+  }, [draft, open, search, debounceMs]);
 
   // Close when focus leaves the control entirely.
   useEffect(() => {
@@ -138,6 +142,7 @@ export function LookupInput({
   };
   const remove = (id: string) => onChange(value.filter((v) => v !== id));
 
+  const options = useMemo(() => results.filter((o) => !value.includes(o.id)), [results, value]);
   const chips = useMemo(() => value.map((id) => labels[id] ?? { id, label: id }), [value, labels]);
   useEffect(() => {
     if (!onLabels) return;

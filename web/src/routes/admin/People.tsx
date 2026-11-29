@@ -3,10 +3,11 @@ import { Link, useLocation, useNavigate, useParams } from 'react-router-dom';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import { api, qs } from '../../lib/api';
 import type { AdminUserDetail, AdminUserRow, Group, Team } from '../../lib/types';
-import { formatDate, formatDateTime, formatNumber, formatRelative, formatUSD, statusTone, titleCase } from '../../lib/format';
+import { formatDate, formatDateTime, formatNumber, formatRelative, formatUSD, titleCase } from '../../lib/format';
 import { AreaChart, type MetricKey } from '../../components/charts';
 import { ChargedTeam } from '../../components/ChargedTeam';
 import { AsyncSection, Badge, ConfirmDialog, Drawer, EmptyState, Field, Modal, Pagination, useToast } from '../../components/ui';
+import { StatusBadge } from '../../components/StatusBadge';
 import { IconButton, RowActions } from '../../components/IconButton';
 import { HeaderLabel, Truncate } from '../../components/TableText';
 import { useDebounced, useUrlState, useUrlStateBatch } from '../../lib/hooks';
@@ -695,7 +696,7 @@ function UserDetailDrawer({ userId, onClose }: { userId: string | null; onClose:
                             <ChargedTeam event={request} />
                           </td>
                           <td>
-                            <Badge tone={statusTone(request.http_status)}>{request.http_status}</Badge>
+                            <StatusBadge status={request.http_status} />
                           </td>
                           <td className="num small">{formatNumber(request.tokens_in)}</td>
                           <td className="num small">{formatNumber(request.tokens_out)}</td>
@@ -855,6 +856,20 @@ function GroupsTab(): ReactNode {
     onError: (error: Error) => toast(error.message, 'danger'),
   });
 
+  const setTools = useMutation({
+    mutationFn: ({ group, value }: { group: Group; value: 'allow' | 'block' }) =>
+      api.patch(`/api/v1/admin/groups/${group.id}`, { subscription_tools: value }),
+    onSuccess: (_data, { group, value }) => {
+      toast(
+        t(value === 'block' ? 'adminPeople.subscriptionToolsBlockedToast' : 'adminPeople.subscriptionToolsAllowedToast', {
+          name: group.name,
+        }),
+      );
+      void queryClient.invalidateQueries({ queryKey: ['admin', 'groups'] });
+    },
+    onError: (error: Error) => toast(error.message, 'danger'),
+  });
+
   return (
     <>
       <div className="row-between">
@@ -879,12 +894,17 @@ function GroupsTab(): ReactNode {
         >
           {(data) => (
             <div className="table-wrap">
+              <p className="small muted" style={{ margin: 'var(--janus-space-3) var(--janus-space-4)' }}>
+                {t('adminPeople.subscriptionToolsHelp')}{' '}
+                <Link to="/admin/subscription-tools">See their activity and device setup</Link>
+              </p>
               <table className="data">
                 <thead>
                   <tr>
                     <th scope="col">{t('adminPeople.colGroup')}</th>
                     <th scope="col">{t('adminPeople.colSource')}</th>
                     <th scope="col">{t('adminPeople.colMembers')}</th>
+                    <th scope="col">{t('adminPeople.colSubscriptionTools')}</th>
                     <th scope="col">
                       <span className="sr-only">{t('tables.actions')}</span>
                     </th>
@@ -902,6 +922,26 @@ function GroupsTab(): ReactNode {
                         )}
                       </td>
                       <td className="num small">{group.member_count}</td>
+                      <td>
+                        <span className="row" style={{ gap: 'var(--janus-space-2)' }}>
+                          <select
+                            className="select"
+                            style={{ width: 'auto' }}
+                            aria-label={t('adminPeople.subscriptionToolsLabel', { name: group.name })}
+                            value={group.subscription_tools ?? 'allow'}
+                            disabled={setTools.isPending}
+                            onChange={(event) =>
+                              setTools.mutate({ group, value: event.target.value === 'block' ? 'block' : 'allow' })
+                            }
+                          >
+                            <option value="allow">{t('adminPeople.subscriptionToolsAllow')}</option>
+                            <option value="block">{t('adminPeople.subscriptionToolsBlock')}</option>
+                          </select>
+                          {group.subscription_tools === 'block' ? (
+                            <Badge tone="danger">{t('adminPeople.subscriptionToolsBlockedBadge')}</Badge>
+                          ) : null}
+                        </span>
+                      </td>
                       <td style={{ textAlign: 'right' }}>
                         {!group.from_idp ? (
                           <button type="button" className="btn btn-ghost btn-sm" onClick={() => setDeleting(group)}>

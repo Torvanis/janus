@@ -222,7 +222,11 @@ func (b *chatToolbox) convertMedia(ctx context.Context, history []chatWireMessag
 			}
 			b.live.extras.addActivity(chatActivity{Type: act, Status: "searching", Query: name})
 			text, err := b.mediaText(ctx, a, p.mode)
-			b.live.extras.addActivity(chatActivity{Type: act, Status: "done", Query: name})
+			failed := ""
+			if err != nil {
+				failed = chatPlainReason(err.Error(), "it could not be turned into text")
+			}
+			chatToolEnd(ctx, b.live, chatActivity{Type: act, Query: name}, failed)
 			if err != nil {
 				b.s.Logger.Warn("chat media: to text", "error", err.Error(), "attachment_id", a.ID)
 				what := "sound"

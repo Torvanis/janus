@@ -100,8 +100,9 @@ export function MadeFiles({ attachments }: { attachments?: ChatAttachment[] }): 
 
 /** "Memory updated" under a reply that saved or forgot something. */
 export function MemoryChip({ activity, onOpen }: { activity?: ChatActivity[]; onOpen: () => void }): ReactNode {
-  const saved = (activity ?? []).filter((a) => a.type === 'remember');
-  const forgot = (activity ?? []).filter((a) => a.type === 'forget');
+  // Only what actually changed (a save that failed is in the activity line).
+  const saved = (activity ?? []).filter((a) => a.type === 'remember' && a.status === 'done');
+  const forgot = (activity ?? []).filter((a) => a.type === 'forget' && a.status === 'done');
   if (saved.length + forgot.length === 0) return null;
   const parts = [
     ...saved.map((a) => ({ k: 'Saved', t: a.query ?? '' })),

@@ -11,6 +11,8 @@ package endpoints
 import (
 	"net/url"
 	"strings"
+
+	"github.com/torvanis/janus/internal/adapter"
 )
 
 // Class is the kind of endpoint a path names.
@@ -154,6 +156,18 @@ func CleanPath(u *url.URL) bool {
 
 // Classify says what a request under /v1/ is. path is the decoded URL path.
 func Classify(method, path string) Endpoint {
+	if strings.HasPrefix(path, "/v1beta/") || strings.HasPrefix(path, "/v1alpha/") {
+		// Google's native Gemini API: generateContent, its stream and
+		// countTokens are stateless; nothing else (files, cached
+		// contents, tuned models) is offered.
+		if _, _, ok := adapter.ParseGeminiPath(path); ok {
+			if method != "POST" {
+				return refused("this endpoint takes POST requests")
+			}
+			return Endpoint{Class: Inference}
+		}
+		return refused("")
+	}
 	rest, ok := strings.CutPrefix(path, "/v1/")
 	if !ok {
 		return refused("")

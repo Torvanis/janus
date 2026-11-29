@@ -599,6 +599,9 @@ type chatHistoryBuild struct {
 	// files is every file on this branch (uploads and files replies made),
 	// oldest first: what read_file can open.
 	files []*store.ChatAttachment
+	// refs names the branch's pictures (img_1, …) when edit_image is
+	// offered; nil leaves the history exactly as without it.
+	refs *chatImageRefs
 }
 
 func (b *chatHistoryBuild) warn(msg string) {
@@ -645,6 +648,11 @@ func (b *chatHistoryBuild) message(ctx context.Context, role, text string, atts 
 			}
 			parts = append(parts, chatPart{Type: "text", Text: "<file name=\"" + name + "\">\n" + body + "\n</file>", est: a.EstTokens})
 		case store.ChatAttachmentImage:
+			if b.refs != nil {
+				if note := b.refs.note(b.s, a); note != "" {
+					parts = append(parts, chatPart{Type: "text", Text: note})
+				}
+			}
 			if !b.vision {
 				parts = append(parts, chatPart{Type: "text", Text: "[image " + name + " omitted: this model does not accept images]"})
 				b.warn("This model does not accept images, so attached images were described to it by name only.")

@@ -153,10 +153,14 @@ export function useAppearance() {
   return { theme, setTheme, motion, setMotion, density, setDensity, reducedMotion };
 }
 
-/** True while the viewport is narrower than the given breakpoint. */
+/**
+ * True while the viewport is narrower than the given breakpoint. Environments
+ * without matchMedia (jsdom in unit tests) report no match.
+ */
 export function useMediaQuery(query: string): boolean {
-  const [matches, setMatches] = useState(() => window.matchMedia(query).matches);
+  const [matches, setMatches] = useState(() => typeof window.matchMedia === 'function' && window.matchMedia(query).matches);
   useEffect(() => {
+    if (typeof window.matchMedia !== 'function') return undefined;
     const media = window.matchMedia(query);
     const listener = (event: MediaQueryListEvent) => setMatches(event.matches);
     media.addEventListener('change', listener);

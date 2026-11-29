@@ -60,6 +60,19 @@ type Method = 'GET' | 'POST' | 'PATCH' | 'PUT' | 'DELETE';
 interface RequestOptions {
   /** Give up after this long with a "did not answer" error instead of waiting forever. */
   timeoutMs?: number;
+  /** Abort the request (a superseded preview); the abort error is rethrown as is. */
+  signal?: AbortSignal;
+}
+
+function requestSignal(opts: RequestOptions): AbortSignal | undefined {
+  const timeout = opts.timeoutMs ? AbortSignal.timeout(opts.timeoutMs) : undefined;
+  if (!opts.signal || !timeout) return opts.signal ?? timeout;
+  const both = new AbortController();
+  for (const s of [opts.signal, timeout]) {
+    if (s.aborted) both.abort(s.reason);
+    else s.addEventListener('abort', () => both.abort(s.reason), { once: true });
+  }
+  return both.signal;
 }
 
 async function request<T>(method: Method, path: string, body?: unknown, opts: RequestOptions = {}): Promise<T> {
@@ -86,9 +99,10 @@ async function request<T>(method: Method, path: string, body?: unknown, opts: Re
       headers,
       credentials: 'same-origin',
       body: body === undefined ? undefined : JSON.stringify(body),
-      signal: opts.timeoutMs ? AbortSignal.timeout(opts.timeoutMs) : undefined,
+      signal: requestSignal(opts),
     });
   } catch (error) {
+    if (opts.signal?.aborted) throw error;
     // By name: the abort reason is a DOMException, whose class differs
     // between the browser, jsdom and Node.
     if ((error as { name?: string } | null)?.name === 'TimeoutError') {

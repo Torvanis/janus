@@ -4,8 +4,9 @@ import { Link } from 'react-router-dom';
 import { useQuery } from '@tanstack/react-query';
 import { api, qs } from '../lib/api';
 import { publicModelName, type Model, type UsageEvent } from '../lib/types';
-import { formatDuration, formatNumber, formatUSD, modalityLabel, statusTone } from '../lib/format';
-import { AsyncSection, Badge, Drawer, EmptyState, Pagination } from '../components/ui';
+import { formatDuration, formatNumber, formatUSD, modalityLabel } from '../lib/format';
+import { AsyncSection, Drawer, EmptyState, Pagination } from '../components/ui';
+import { StatusBadge } from '../components/StatusBadge';
 import { ChargedTeam } from '../components/ChargedTeam';
 import { TimeCell } from '../components/TableText';
 import { useUrlState, useUrlStateBatch } from '../lib/hooks';
@@ -139,6 +140,7 @@ export function RequestsPage(): ReactNode {
             { value: '', label: t('requests.allOutcomes') },
             { value: 'success', label: t('requests.succeeded') },
             { value: 'error', label: t('requests.failed') },
+            { value: 'stopped', label: t('requests.stopped') },
           ]}
         />
         <FilterSelect
@@ -217,10 +219,7 @@ export function RequestsPage(): ReactNode {
                           </td>
                           <td className="small">{modalityLabel(event.modality)}</td>
                           <td>
-                            <Badge tone={statusTone(event.http_status)}>
-                              {event.http_status}
-                              {event.streaming ? ` · ${t('requests.stream')}` : ''}
-                            </Badge>
+                            <StatusBadge status={event.http_status} streaming={event.streaming} />
                           </td>
                           <td className="num small">{formatDuration(event.latency_ms)}</td>
                           <td className="num small">{formatNumber(event.tokens_in)}</td>

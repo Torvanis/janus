@@ -15,6 +15,7 @@ import { t, type MessageKey } from '../../lib/i18n';
 import { useLocalOnly } from '../../app/session';
 import { SearchInput, SortHeader, useTableSort } from '../shared';
 import { availablePresets, presetForUpstream, providerLabel, type ProviderPreset } from './providerPresets';
+import { ComfyWorkflows } from './ComfyWorkflows';
 
 interface UpstreamsResponse {
   upstreams: Upstream[];
@@ -31,6 +32,7 @@ const ENGINE_SETUP: Record<string, { note: MessageKey; anchor: string }> = {
   llama_cpp: { note: 'adminUpstreams.engineSetup.llamaCpp', anchor: 'llama-cpp-llama-server' },
   ollama: { note: 'adminUpstreams.engineSetup.ollama', anchor: 'ollama' },
   tei: { note: 'adminUpstreams.engineSetup.tei', anchor: 'hugging-face-tei' },
+  comfyui: { note: 'adminUpstreams.engineSetup.comfyui', anchor: 'comfyui' },
 };
 
 const ADAPTER_HELP_KEYS: Record<string, MessageKey> = {
@@ -43,6 +45,7 @@ const ADAPTER_HELP_KEYS: Record<string, MessageKey> = {
   vlm: 'adminUpstreams.adapterHelp.vlm',
   llama_cpp: 'adminUpstreams.adapterHelp.llamaCpp',
   tei: 'adminUpstreams.adapterHelp.tei',
+  comfyui: 'adminUpstreams.adapterHelp.comfyui',
 };
 
 /** Sort accessors for the upstreams table; see useTableSort. */
@@ -582,6 +585,9 @@ function UpstreamDrawer({
   });
   const untrustedAvailable = trust.data?.untrusted_tls_available ?? false;
   const [initialised, setInitialised] = useState<string | null>(null);
+  // ComfyUI upstreams have a second tab: their workflow templates.
+  const [tab, setTab] = useState<'settings' | 'workflows'>('settings');
+  const isComfy = existing?.adapter_type === 'comfyui';
 
   // Reset the form whenever a different upstream is opened.
   const key = existing?.id ?? (isNew ? 'new' : '');
@@ -596,6 +602,7 @@ function UpstreamDrawer({
     setEnabled(existing?.enabled ?? true);
     setUntrusted(existing?.allow_untrusted_tls ?? false);
     setTouched(false);
+    setTab('settings');
   }
 
   const preset: ProviderPreset | undefined = isNew
@@ -656,12 +663,41 @@ function UpstreamDrawer({
 
   if (!value) return null;
 
+  const title = isNew ? t('adminUpstreams.add') : t('adminUpstreams.drawerEditTitle', { name: existing?.name ?? '' });
+  const comfyTabs =
+    isComfy && existing ? (
+      <nav className="row" aria-label={title}>
+        {(['settings', 'workflows'] as const).map((tabKey) => (
+          <button
+            key={tabKey}
+            type="button"
+            className={tab === tabKey ? 'btn btn-sm btn-primary' : 'btn btn-sm'}
+            aria-current={tab === tabKey ? 'page' : undefined}
+            onClick={() => setTab(tabKey)}
+          >
+            {tabKey === 'settings' ? t('adminUpstreams.tabSettings') : t('adminUpstreams.tabWorkflows')}
+          </button>
+        ))}
+      </nav>
+    ) : null;
+  if (isComfy && existing && tab === 'workflows') {
+    // The settings form stays in this component's state while the
+    // Workflows tab shows.
+    return (
+      <Drawer open onClose={onClose} wide title={title}>
+        {comfyTabs}
+        <ComfyWorkflows upstream={existing} />
+      </Drawer>
+    );
+  }
+
   return (
     <Drawer
       open
       onClose={onClose}
       title={isNew ? t('adminUpstreams.add') : t('adminUpstreams.drawerEditTitle', { name: existing?.name ?? '' })}
     >
+      {comfyTabs}
       <Field label={t('adminUpstreams.colName')} required error={nameError} hint={t('adminUpstreams.nameHint')}>
         <input
           className="input"

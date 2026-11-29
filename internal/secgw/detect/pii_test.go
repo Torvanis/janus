@@ -258,6 +258,10 @@ func TestPII_Email_Negatives(t *testing.T) {
 		"@example.com",
 		"alice at example dot com",
 		"alice@-bad.com",
+		// Send-only mailboxes name no person (Claude Code's commit trailer).
+		"Co-Authored-By: Claude <noreply@anthropic.com>",
+		"from no-reply@example.com",
+		"from Do_Not.Reply@example.com",
 	} {
 		assertNoClass(t, text, ClassEmail)
 	}

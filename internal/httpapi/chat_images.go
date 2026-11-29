@@ -35,8 +35,8 @@ import (
 // provider's URL expiring, show again when the chat is reopened, and are
 // purged with the chat.
 //
-// v1 makes new images from a description; editing an attached image
-// (/v1/images/edits) is not built.
+// Editing and combining pictures already in the chat (/v1/images/edits)
+// is chat_image_edit.go; it stores its results the same way.
 
 const (
 	// chatImageFetchTimeout bounds downloading one provider-hosted image.
@@ -145,6 +145,14 @@ func (s *Server) chatGenerateImage(ctx context.Context, run *store.ChatRun, live
 	if err != nil {
 		return chatImageResult{status: store.ChatStatusError, errCd: "chat.internal", errMsg: "The image could not be started."}
 	}
+	return s.chatImageRequest(ctx, run, live, user, model, req, requestID, first)
+}
+
+// chatImageRequest sends one images request (generation or edit) through
+// the gateway and stores the pictures that come back on the run's
+// assistant message, numbered from first.
+func (s *Server) chatImageRequest(ctx context.Context, run *store.ChatRun, live *chatLiveRun, user *store.User,
+	model string, req *http.Request, requestID string, first int) chatImageResult {
 	// A sink of its own: the image reply is JSON, never chat text.
 	sink := &chatSink{header: http.Header{}, live: &chatLiveRun{}}
 	s.chatDriveProxy(run, live, sink, req, requestID)

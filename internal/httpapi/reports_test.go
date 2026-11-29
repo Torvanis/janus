@@ -205,7 +205,9 @@ func TestReportingHTTPOptionsAndCatalog(t *testing.T) {
 	if e != nil {
 		t.Fatal(e)
 	}
-	for _, v := range []*store.UsageEvent{{UserID: h.user.ID, ModelID: h.model.ID, CreatedAt: time.Now().AddDate(-2, 0, 0)}, {UserID: other.ID, ModelID: "secret-model", CreatedAt: time.Now().Add(-time.Hour)}} {
+	// Options cover a bounded recent window (90 days by default): a value
+	// seen only two years ago is not offered.
+	for _, v := range []*store.UsageEvent{{UserID: h.user.ID, ModelID: h.model.ID, CreatedAt: time.Now().Add(-2 * time.Hour)}, {UserID: h.user.ID, ModelID: "ancient-model", CreatedAt: time.Now().AddDate(-2, 0, 0)}, {UserID: other.ID, ModelID: "secret-model", CreatedAt: time.Now().Add(-time.Hour)}} {
 		if e := h.store.InsertUsageEvent(ctx, v); e != nil {
 			t.Fatal(e)
 		}
@@ -216,6 +218,34 @@ func TestReportingHTTPOptionsAndCatalog(t *testing.T) {
 	}
 	if !bytes.Contains(rr.Body.Bytes(), []byte(h.model.ID)) || bytes.Contains(rr.Body.Bytes(), []byte("secret-model")) || bytes.Contains(rr.Body.Bytes(), []byte("Secret user")) {
 		t.Fatal("option scope/history", rr.Body)
+	}
+	if bytes.Contains(rr.Body.Bytes(), []byte("ancient-model")) {
+		t.Fatal("options must be bounded to the recent window", rr.Body)
+	}
+	var o store.ReportOptions
+	if e := json.Unmarshal(rr.Body.Bytes(), &o); e != nil || o.WindowDays != store.ReportOptionsDefaultDays || o.Limit != store.ReportOptionsDefaultLimit || len(o.Unavailable) != 0 {
+		t.Fatalf("options envelope: %v %+v", e, o)
+	}
+	// Type-ahead narrows server-side; days widens the window within limits.
+	rr = reportingRequest(t, h, h.user, "GET", "/reports/options?dim=model&q=ancient&days=366&limit=5", nil)
+	if rr.Code != 200 {
+		t.Fatalf("options search %d %s", rr.Code, rr.Body)
+	}
+	o = store.ReportOptions{}
+	_ = json.Unmarshal(rr.Body.Bytes(), &o)
+	if len(o.Dimensions) != 1 || len(o.Dimensions["model"]) != 0 {
+		t.Fatalf("dim/q filter: %s", rr.Body)
+	}
+	rr = reportingRequest(t, h, h.user, "GET", "/reports/options?dim=model,user&q="+h.model.ID[2:8], nil)
+	o = store.ReportOptions{}
+	_ = json.Unmarshal(rr.Body.Bytes(), &o)
+	if rr.Code != 200 || len(o.Dimensions["model"]) != 1 || o.Dimensions["model"][0].ID != h.model.ID || len(o.Dimensions["user"]) != 0 {
+		t.Fatalf("type-ahead: %d %s", rr.Code, rr.Body)
+	}
+	for _, bad := range []string{"days=0", "days=367", "limit=1001", "dim=nope", "limit=x"} {
+		if rr = reportingRequest(t, h, h.user, "GET", "/reports/options?"+bad, nil); rr.Code != 400 {
+			t.Fatalf("options %s: %d", bad, rr.Code)
+		}
 	}
 	rr = reportingRequest(t, h, h.user, "GET", "/reports/options?scope=organization", nil)
 	if rr.Code != 403 {

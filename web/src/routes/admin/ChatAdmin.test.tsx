@@ -119,6 +119,19 @@ describe('Administration → Chat', () => {
     expect((mocked.put.mock.calls[0]?.[1] as ChatAdminDoc).tools_off).toEqual(['x_search']);
   });
 
+  it('Search past chats is on by default and can be turned off for everyone', async () => {
+    mockGets(baseDoc);
+    mocked.put.mockImplementation(async (_p: string, body: unknown) => body as never);
+    const user = userEvent.setup();
+    renderAt('/admin/chat/tools');
+    const history = (await screen.findByLabelText('Search past chats')) as HTMLInputElement;
+    expect(history.checked).toBe(true);
+    await user.click(history);
+    await user.click(screen.getByRole('button', { name: 'Save' }));
+    await waitFor(() => expect(mocked.put).toHaveBeenCalled());
+    expect((mocked.put.mock.calls[0]?.[1] as ChatAdminDoc).tools_off).toEqual(['chat_history']);
+  });
+
   it('chat names: own model by default; one model for every chat explains what it sees, and saves', async () => {
     mockGets({ ...baseDoc, naming: 'same_model' });
     mocked.put.mockImplementation(async (_p: string, body: unknown) => body as never);

@@ -8,7 +8,6 @@ import (
 
 	"github.com/torvanis/janus/internal/quota"
 	"github.com/torvanis/janus/internal/store"
-	"github.com/torvanis/janus/internal/usage"
 )
 
 // Lead-scoped quota management: an admin can delegate a team's quota
@@ -253,10 +252,7 @@ func (s *Server) handleLeadCreateQuota(w http.ResponseWriter, r *http.Request) {
 	if behavior != store.BreachHardKill {
 		behavior = store.BreachLetFinish
 	}
-	limit := int64(*body.Limit)
-	if body.Metric == store.MetricCostUSD {
-		limit = usage.NanoFromUSD(*body.Limit)
-	}
+	limit := quotaLimitFromInput(body.Metric, *body.Limit)
 	thresholds, apiErr := resolveAlertThresholds(body.AlertThresholds, nil)
 	if apiErr != nil {
 		WriteError(w, r, apiErr)
@@ -337,10 +333,7 @@ func (s *Server) handleLeadUpdateQuota(w http.ResponseWriter, r *http.Request) {
 	if behavior != store.BreachHardKill {
 		behavior = store.BreachLetFinish
 	}
-	limit := int64(*body.Limit)
-	if existing.Metric == store.MetricCostUSD {
-		limit = usage.NanoFromUSD(*body.Limit)
-	}
+	limit := quotaLimitFromInput(existing.Metric, *body.Limit)
 	thresholds, apiErr := resolveAlertThresholds(body.AlertThresholds, existing.AlertThresholds)
 	if apiErr != nil {
 		WriteError(w, r, apiErr)

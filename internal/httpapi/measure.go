@@ -1,8 +1,13 @@
 package httpapi
 
 import (
+	"bytes"
+	"encoding/binary"
 	"encoding/json"
+	"io"
 	"math"
+	"mime"
+	"mime/multipart"
 	"net/http"
 	"strconv"
 	"strings"
@@ -39,9 +44,26 @@ var providersBillingVideoOnResult = map[string]bool{"xai": true}
 // ("" when unknown). It returns nil for a request billed by tokens, and
 // statusCheck for a request that only asks how a provider job is going or
 // downloads its result: those run nothing and are never billed themselves.
-func measureRequest(method, path string, body []byte, provider string) (m *usage.UnitUse, statusCheck, onResult bool) {
+//
+// contentType is the request's Content-Type: a multipart form (image edits,
+// a vLLM-Omni or SGLang video job, a transcription upload) is read by its
+// text fields, the same names as the JSON body would carry.
+func measureRequest(method, path, contentType string, body []byte, provider string) (m *usage.UnitUse, statusCheck, onResult bool) {
 	p := strings.TrimRight(path, "/")
+	var audioSeconds float64
+	if form, ok := readForm(contentType, body); ok {
+		body, audioSeconds = form.json(), form.audioSeconds
+	}
 	switch {
+	case (strings.HasSuffix(p, "/audio/transcriptions") || strings.HasSuffix(p, "/audio/translations")) && method == http.MethodPost:
+		// Billed per minute of audio. The provider's reply says how long
+		// the audio was (refineFromResponse); until then, a WAV upload's
+		// own header does.
+		if audioSeconds > 0 {
+			return &usage.UnitUse{Base: usage.LineAudioMinute, Quantity: audioSeconds / 60, Source: usage.MeasureRequest}, false, false
+		}
+		return nil, false, false
+
 	case strings.HasSuffix(p, "/audio/speech") && method == http.MethodPost:
 		var req struct {
 			Input string `json:"input"`
@@ -74,16 +96,23 @@ func measureRequest(method, path string, body []byte, provider string) (m *usage
 		var req struct {
 			Duration      json.RawMessage `json:"duration"`
 			Seconds       json.RawMessage `json:"seconds"`
+			NumFrames     json.RawMessage `json:"num_frames"` // vLLM-Omni, SGLang Diffusion
+			FPS           json.RawMessage `json:"fps"`
 			Resolution    string          `json:"resolution"`
 			Size          string          `json:"size"`
 			GenerateAudio *bool           `json:"generate_audio"`
 		}
 		_ = json.Unmarshal(body, &req)
 		secs, src := 0.0, usage.MeasureRequest
+		frames, _ := jsonNumber(req.NumFrames)
+		fps, _ := jsonNumber(req.FPS)
 		if v, ok := jsonNumber(req.Duration); ok && v > 0 {
 			secs = v
 		} else if v, ok := jsonNumber(req.Seconds); ok && v > 0 {
 			secs = v
+		} else if frames > 0 && fps > 0 {
+			// Self-hosted engines take a frame count and a frame rate.
+			secs = math.Round(frames/fps*1000) / 1000
 		} else if d, known := videoDefaultSeconds[provider]; known {
 			secs, src = d, usage.MeasureDefault
 			if provider == "xai" && strings.HasSuffix(p, "/extensions") {
@@ -114,17 +143,167 @@ func isVideoPath(p string) bool {
 }
 
 // refineFromResponse corrects a measurement with what the provider's
-// (OpenAI-shaped) response says: the number of images it returned.
-func refineFromResponse(m *usage.UnitUse, payload []byte) {
-	if m == nil || m.Base != usage.LineImage {
-		return
+// (OpenAI-shaped) response says, and returns the measurement in force:
+//   - images: the number of images it returned;
+//   - a video job: the length the provider accepted (`seconds` on the
+//     OpenAI video object), when the caller did not say. Self-hosted
+//     engines (vLLM-Omni, SGLang) have no documented default, so this is
+//     what measures a job started without a length;
+//   - speech to text: the length of the audio (`usage.seconds` with
+//     `usage.type: duration`, or the verbose_json `duration`).
+func refineFromResponse(m *usage.UnitUse, method, path string, payload []byte) *usage.UnitUse {
+	p := strings.TrimRight(path, "/")
+	switch {
+	case m != nil && m.Base == usage.LineImage:
+		var resp struct {
+			Data []json.RawMessage `json:"data"`
+		}
+		if json.Unmarshal(payload, &resp) == nil && len(resp.Data) > 0 {
+			m.Quantity, m.Source = float64(len(resp.Data)), usage.MeasureResponse
+		}
+	case method == http.MethodPost && isVideoPath(p) && (m == nil || m.Source == usage.MeasureDefault):
+		var resp struct {
+			Object  string          `json:"object"`
+			Seconds json.RawMessage `json:"seconds"`
+			Size    string          `json:"size"`
+		}
+		if json.Unmarshal(payload, &resp) != nil {
+			break
+		}
+		secs, ok := jsonNumber(resp.Seconds)
+		if !ok || secs <= 0 {
+			break
+		}
+		if m == nil {
+			return &usage.UnitUse{Base: usage.LineVideoSecond, Quantity: secs, Attrs: attrs("resolution", resolutionOfSize(resp.Size)), Source: usage.MeasureResponse}
+		}
+		m.Quantity, m.Source = secs, usage.MeasureResponse
+	case method == http.MethodPost && (strings.HasSuffix(p, "/audio/transcriptions") || strings.HasSuffix(p, "/audio/translations")):
+		var resp struct {
+			Duration json.RawMessage `json:"duration"`
+			Usage    struct {
+				Type    string          `json:"type"`
+				Seconds json.RawMessage `json:"seconds"`
+			} `json:"usage"`
+		}
+		if json.Unmarshal(payload, &resp) != nil {
+			break
+		}
+		secs, ok := 0.0, false
+		if resp.Usage.Type == "duration" {
+			secs, ok = jsonNumber(resp.Usage.Seconds)
+		}
+		if !ok || secs <= 0 {
+			secs, ok = jsonNumber(resp.Duration)
+		}
+		if !ok || secs <= 0 {
+			break
+		}
+		return &usage.UnitUse{Base: usage.LineAudioMinute, Quantity: secs / 60, Source: usage.MeasureResponse}
 	}
-	var resp struct {
-		Data []json.RawMessage `json:"data"`
+	return m
+}
+
+// maxFormField bounds one text field read from a multipart form.
+const maxFormField = 64 << 10
+
+// form is the text fields of a multipart request, and what Janus can tell
+// about its uploads without decoding them.
+type form struct {
+	fields map[string]string
+	// audioSeconds is the length of an uploaded WAV file (its header
+	// says), 0 for any other format.
+	audioSeconds float64
+}
+
+// readForm reads a multipart/form-data body. ok is false for any other body.
+// Uploaded files are skipped (never read as text); a text field over
+// maxFormField is cut there.
+func readForm(contentType string, body []byte) (*form, bool) {
+	mt, params, err := mime.ParseMediaType(contentType)
+	if err != nil || !strings.HasPrefix(mt, "multipart/") || params["boundary"] == "" {
+		return nil, false
 	}
-	if json.Unmarshal(payload, &resp) == nil && len(resp.Data) > 0 {
-		m.Quantity, m.Source = float64(len(resp.Data)), usage.MeasureResponse
+	f := &form{fields: map[string]string{}}
+	mr := multipart.NewReader(bytes.NewReader(body), params["boundary"])
+	for {
+		part, err := mr.NextPart()
+		if err != nil {
+			break
+		}
+		name := part.FormName()
+		if part.FileName() != "" {
+			if f.audioSeconds == 0 && (name == "file" || name == "audio") {
+				head, _ := io.ReadAll(io.LimitReader(part, 4096))
+				f.audioSeconds = wavSeconds(head, part)
+			}
+			_ = part.Close()
+			continue
+		}
+		raw, _ := io.ReadAll(io.LimitReader(part, maxFormField))
+		_ = part.Close()
+		if name == "" || !utf8.Valid(raw) {
+			continue
+		}
+		if _, seen := f.fields[name]; !seen {
+			f.fields[name] = string(raw)
+		}
 	}
+	return f, true
+}
+
+// json is the form's text fields as a JSON object of strings (true and
+// false as booleans), the shape the JSON readers expect; numbers sent as
+// strings are read by jsonNumber.
+func (f *form) json() []byte {
+	out := map[string]any{}
+	for k, v := range f.fields {
+		switch strings.TrimSpace(v) {
+		case "true":
+			out[k] = true
+		case "false":
+			out[k] = false
+		default:
+			out[k] = v
+		}
+	}
+	b, _ := json.Marshal(out)
+	return b
+}
+
+// wavSeconds is the length of a RIFF/WAVE file from its fmt chunk's byte
+// rate and its data chunk's size; head holds the first bytes, rest the
+// remainder (drained to count the data when the header leaves the size
+// open). 0 when it is not a WAV file the header describes.
+func wavSeconds(head []byte, rest io.Reader) float64 {
+	if len(head) < 12 || string(head[0:4]) != "RIFF" || string(head[8:12]) != "WAVE" {
+		return 0
+	}
+	var byteRate uint32
+	for off := 12; off+8 <= len(head); {
+		id := string(head[off : off+4])
+		size := binary.LittleEndian.Uint32(head[off+4 : off+8])
+		body := off + 8
+		switch id {
+		case "fmt ":
+			if body+12 <= len(head) {
+				byteRate = binary.LittleEndian.Uint32(head[body+8 : body+12])
+			}
+		case "data":
+			if byteRate == 0 {
+				return 0
+			}
+			n := int64(size)
+			if size == 0 || size == 0xFFFFFFFF {
+				// Streamed WAV: the size was never filled in.
+				more, _ := io.Copy(io.Discard, rest)
+				n = int64(len(head)-body) + more
+			}
+			return float64(n) / float64(byteRate)
+		}
+		off = body + int(size) + int(size&1)
+	}
+	return 0
 }
 
 // jsonNumber reads a number sent as a JSON number or a numeric string.

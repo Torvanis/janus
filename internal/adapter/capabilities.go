@@ -61,6 +61,13 @@ const (
 
 	// CapMaxOutput: the most output tokens one request can ask for.
 	CapMaxOutput = "limits.max_output_tokens"
+
+	// CapImageEdit: an image model changes pictures it is given
+	// (POST /v1/images/edits with one or more images and a prompt).
+	CapImageEdit = "image.edit"
+	// CapImageEditMax: the most pictures one edit may take (combining a
+	// subject from one with a place from another needs two or more).
+	CapImageEditMax = "image.edit_max_images"
 )
 
 // Values of CapThinkingOff.
@@ -157,6 +164,8 @@ func CapabilityKeys() []CapabilityKey {
 		{Key: CapToolsEndpoint, Kind: CapKindString, Enum: []string{ToolsEndpointChat, ToolsEndpointResponses}},
 		b(CapStructured),
 		{Key: CapMaxOutput, Kind: CapKindInt},
+		b(CapImageEdit),
+		{Key: CapImageEditMax, Kind: CapKindInt},
 	}
 }
 
@@ -313,6 +322,32 @@ func rowCapabilities(provider string, row map[string]json.RawMessage) Capabiliti
 	if provider == "anthropic" {
 		if n := integer(row["max_tokens"]); n > 0 {
 			c[CapMaxOutput] = n
+		}
+	}
+
+	// Image editing is documented per model family, not listed: OpenAI's
+	// GPT Image models take up to 16 pictures per edit, DALL·E 2 one, and
+	// DALL·E 3 cannot edit.
+	if provider == "openai" {
+		switch id := text(row["id"]); {
+		case strings.HasPrefix(id, "gpt-image-"), strings.HasPrefix(id, "chatgpt-image"):
+			c[CapImageEdit] = true
+			c[CapImageEditMax] = int64(16)
+		case strings.HasPrefix(id, "dall-e-2"):
+			c[CapImageEdit] = true
+			c[CapImageEditMax] = int64(1)
+		case strings.HasPrefix(id, "dall-e-3"):
+			c[CapImageEdit] = false
+		}
+	}
+	// xAI's Grok Imagine image models edit (POST /v1/images/edits, JSON
+	// body; Janus translates OpenAI-style forms) and take up to five source
+	// images in one edit (docs.x.ai multi-image editing, checked
+	// 2026-11-23). Other xAI image models stay unknown.
+	if provider == "xai" {
+		if id := text(row["id"]); IsXAIImageEditModel(id) {
+			c[CapImageEdit] = true
+			c[CapImageEditMax] = int64(XAIImageEditMaxImages)
 		}
 	}
 

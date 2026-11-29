@@ -9,13 +9,18 @@
   grid-template-columns: 272px minmax(0, 1fr);
   /* --chat-top is the layout's measured offset (the top bar grows on
      narrow screens), set by ChatPage. */
-  height: calc(100dvh - var(--chat-top, var(--janus-topbar-height)));
+  height: calc(var(--janus-vvh) - var(--chat-top, var(--janus-topbar-height)));
   box-sizing: border-box;
   min-height: 360px;
   background: var(--janus-color-bg-canvas);
   /* No isolation/z-index here: a stacking context would trap the settings
      drawer and dialogs (z 600/700) under the sticky top bar (z 100). The
      opaque background alone hides the shell's star field (z -1). */
+}
+/* With a keyboard up the room above it can be under 360px (a phone in
+   landscape): fit it rather than push the composer under the keyboard. */
+[data-keyboard='open'] .chat-layout {
+  min-height: 0;
 }
 
 /* ---- History rail ---------------------------------------------------- */
@@ -536,7 +541,8 @@
 .chat-input {
   width: 100%;
   min-height: 26px;
-  max-height: 40vh;
+  /* 40% of what is on screen: less while a phone keyboard is up. */
+  max-height: min(40dvh, calc(var(--janus-vvh) * 0.4));
   padding: 4px 4px 0 0;
   border: 0;
   outline: none;
@@ -1895,8 +1901,15 @@
   .chat-layout {
     grid-template-columns: minmax(0, 1fr);
     height: calc(
-      100dvh - var(--chat-top, var(--janus-topbar-height)) - var(--janus-bottom-nav-height) - env(safe-area-inset-bottom)
+      var(--janus-vvh) - var(--chat-top, var(--janus-topbar-height)) - var(--janus-bottom-nav-height) -
+        env(safe-area-inset-bottom)
     );
+  }
+  /* Keyboard up: the bottom nav is hidden and the keyboard covers the home
+     indicator, so the chat fills the room between the top bar and the
+     keyboard and the composer sits right on top of it. */
+  [data-keyboard='open'] .chat-layout {
+    height: calc(var(--janus-vvh) - var(--chat-top, var(--janus-topbar-height)));
   }
   /* History becomes a drawer over the conversation. */
   .chat-sidebar {
@@ -2159,6 +2172,15 @@
 }
 .chat-activity-count {
   color: var(--janus-color-text-muted);
+}
+/* A tool that did not do its job: said plainly, muted, never an alarm. */
+.chat-activity[data-outcome='failed'] > summary {
+  color: var(--janus-color-text-muted);
+}
+.chat-activity-error {
+  color: var(--janus-color-text-muted);
+  font-style: italic;
+  overflow-wrap: anywhere;
 }
 .chat-activity-list {
   margin: 6px 0 0 18px;

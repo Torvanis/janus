@@ -1,5 +1,15 @@
-import { Children, cloneElement, isValidElement, useState, useEffect, type ComponentProps, type ReactNode } from 'react';
-import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
+import {
+  Children,
+  cloneElement,
+  isValidElement,
+  useState,
+  useEffect,
+  useRef,
+  useSyncExternalStore,
+  type ComponentProps,
+  type ReactNode,
+} from 'react';
+import { useInfiniteQuery, useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import { Link, useSearchParams } from 'react-router-dom';
 import { ReportResultView } from './ReportResultView';
 import { useMe, useLocalOnly } from '../app/session';
@@ -7,6 +17,21 @@ import { api, ApiError } from '../lib/api';
 import { AsyncSection, Field as BaseField } from '../components/ui';
 import {
   activeRun,
+  durationSeconds,
+  fixLabel,
+  formatDuration,
+  formatEstimate,
+  exactPrecisionAllowed,
+  formatRowsRead,
+  formatTimeLeft,
+  progressPercent,
+  runPhase,
+  runPollInterval,
+  runProgressText,
+  runStatusLabel,
+  type ReportEstimate,
+  type ReportFix,
+  type ReportRunPage,
   type ReportBudget,
   type ReportSchedule,
   type ReportRun,
@@ -15,10 +40,46 @@ import {
   type ReportDefinition,
   type SavedReport,
   type ReportOptions,
+  type ReportParameterValues,
 } from '../lib/reports';
+import { compareProblem } from '../lib/reportCompare';
+import { CompareControls } from '../components/reports/CompareControls';
+import {
+  ParameterControls,
+  ParameterFields,
+  ParameterPrompt,
+  describeParameterValues,
+  initialParameterValues,
+  parameterValuesProblem,
+  parametersProblem,
+} from '../components/reports/ParameterPrompt';
 import './reports.css';
 import { ConfirmAction } from '../components/ConfirmAction';
+import { SavedReportActions } from '../components/reports/SavedReportActions';
 import { Collection } from '../components/Collection';
+import { ChipSelect, GroupingChips } from '../components/reports/ChipSelect';
+import { PeriodPicker, retimePatch } from '../components/reports/PeriodPicker';
+import { ReportPreview, useReportPreview } from '../components/reports/ReportPreview';
+import { FilterPicker } from '../components/reports/FilterPicker';
+import { DeliveryFields, ScheduleDeliveryPanel } from '../components/reports/ScheduleDelivery';
+import { SharedRunNote, SharedWithMe, ShareRunButton } from '../components/reports/ShareRun';
+import { DrillCrumbs } from '../components/reports/DrillActions';
+import { nextDimensionChoices, requestLogLink, type DrillTarget } from '../lib/reportDrill';
+import {
+  deliveryKey,
+  describeDelivery,
+  emptyDelivery,
+  getDeliveryOptions,
+  normalizeDelivery,
+  normalizeOptions,
+  type ReportShare,
+} from '../lib/reportDelivery';
+import { TopNControl } from '../components/reports/TopNControl';
+import { CalculatedColumns, PivotDefault, useCalcCheck } from '../components/reports/CalculatedColumns';
+import { FinanceControls, financeProblem } from '../components/reports/FinanceControls';
+import { OpsSettings, opsProblem, reportFamilies } from '../components/reports/OpsSettings';
+import { PublishTemplateDialog, TemplateGallery, type TemplateStart } from '../components/reports/TemplateGallery';
+import { duplicateDefinition, type OrgTemplate } from '../lib/reportGallery';
 // Keep native control names independent of wrapped options and hint text.
 function Field({ children, label, ...props }: ComponentProps<typeof BaseField>) {
   return (
@@ -35,27 +96,7 @@ function Field({ children, label, ...props }: ComponentProps<typeof BaseField>) 
   );
 }
 const ROOT = '/api/v1/reports';
-// Template guidance is copy, not report data; definitions still come from the catalog.
-const templateQuestions: Record<string, string> = {
-  executive: 'What changed in activity, adoption, and service health?',
-  usage: 'How is usage changing, and which models are driving it?',
-  adoption: 'Who is using the service, and where is engagement growing?',
-  portfolio: 'Which models are being used, and how does their performance compare?',
-  quotas: 'Where is usage approaching the limits you have set?',
-  reliability: 'Where are errors and slow responses affecting the experience?',
-  efficiency: 'Where could token usage and caching be more efficient?',
-  integrations: 'Which applications and integrations are driving activity?',
-  governance: 'Where do access and policy signals need attention?',
-  data_quality: 'Which records have gaps that could affect your conclusions?',
-};
-const runStatus: Record<ReportRun['status'], string> = {
-  queued: 'Queued',
-  running: 'Generating',
-  complete: 'Ready',
-  failed: 'Failed',
-  cancelled: 'Canceled',
-  expired: 'Expired',
-};
+const runStatus = runStatusLabel;
 function readableDate(value?: string) {
   return value && Number.isFinite(Date.parse(value))
     ? new Date(value).toLocaleString(undefined, { dateStyle: 'medium', timeStyle: 'short' })
@@ -97,43 +138,6 @@ function Timezone({ value, onChange }: { value: string; onChange: (v: string) =>
     </Field>
   );
 }
-function Multi({
-  label,
-  values,
-  options,
-  onChange,
-  size,
-}: {
-  label: string;
-  values: string[];
-  options: { id: string; label: string }[];
-  onChange: (v: string[]) => void;
-  size?: number;
-}) {
-  const unknown = values.filter((v) => !options.some((o) => o.id === v));
-  return (
-    <Field label={label}>
-      <select
-        className="input"
-        multiple
-        size={size}
-        value={values}
-        onChange={(e) => onChange(Array.from(e.target.selectedOptions, (o) => o.value))}
-      >
-        {options.map((o) => (
-          <option key={o.id} value={o.id}>
-            {o.label}
-          </option>
-        ))}
-        {unknown.map((v) => (
-          <option key={v} value={v}>
-            Unavailable or deleted ({v || 'none'}) — preserved
-          </option>
-        ))}
-      </select>
-    </Field>
-  );
-}
 function validateDefinition(d: ReportDefinition) {
   if (!d.name.trim()) throw new Error('Enter a report name.');
   if (!d.metrics.length) throw new Error('Select at least one metric.');
@@ -151,9 +155,28 @@ function validateDefinition(d: ReportDefinition) {
       !Number.isFinite(Date.parse(d.end)) ||
       Date.parse(d.start) >= Date.parse(d.end))
   )
-    throw new Error('Start must be before end.');
+    throw new Error('Choose a start date on or before the end date.');
   if (!Number.isFinite(d.scenario_discount_percent) || d.scenario_discount_percent < 0 || d.scenario_discount_percent > 100)
     throw new Error('Hypothetical discount must be between 0 and 100.');
+  if (d.precision === 'exact' && !exactPrecisionAllowed(d))
+    throw new Error('Exact precision works only for periods up to 7 days. Choose Fast or a shorter period.');
+  const comparison = compareProblem(d);
+  if (comparison) throw new Error(comparison);
+  const parameters = parametersProblem(d);
+  if (parameters) throw new Error(parameters);
+  const finance = financeProblem(d);
+  if (finance) throw new Error(finance);
+  for (const [i, f] of (d.calculated ?? []).entries()) {
+    if (!f.label.trim()) throw new Error(`Calculated column ${i + 1}: enter a name.`);
+    if (!f.expression.trim()) throw new Error(`Calculated column ${i + 1}: write a formula.`);
+  }
+  const ops = opsProblem(d);
+  if (ops) throw new Error(ops);
+  const pivot = d.pivot?.main;
+  if (pivot && (d.dimensions.length !== 2 || !d.dimensions.includes(pivot.rows) || !d.dimensions.includes(pivot.columns)))
+    throw new Error('A pivot table needs exactly two groupings. Add a grouping or turn off the pivot table.');
+  if (pivot && !d.metrics.includes(pivot.metric) && !(d.calculated ?? []).some((f) => f.key === pivot.metric))
+    throw new Error('Choose a value for the pivot table from the report’s metrics.');
 }
 function useReportTeams() {
   const me = useMe();
@@ -446,10 +469,12 @@ function Schedules({
   reports,
   timezone,
   initialReport = '',
+  onOpenRun,
 }: {
   reports: SavedReport[];
   timezone: string;
   initialReport?: string;
+  onOpenRun?: (id: string) => void;
 }) {
   const client = useQueryClient();
   const [editing, setEditing] = useState('');
@@ -463,13 +488,43 @@ function Schedules({
     enabled: true,
   });
   const [notice, setNotice] = useState('');
+  const { teams } = useReportTeams();
+  // Answers to the chosen report's run-time questions (null: the report's
+  // own starting answers). Every scheduled run uses them.
+  const [answers, setAnswers] = useState<ReportParameterValues | null>(null);
+  const chosen = reports.find((r) => r.id === form.report_id);
+  const asks = !!chosen?.definition.parameters?.length;
+  const formAnswers = chosen && asks ? (answers ?? initialParameterValues(chosen.definition)) : null;
+  const answersProblem = chosen && formAnswers ? parameterValuesProblem(chosen.definition, formAnswers) : '';
+  // Delivery plan of the form, and the saved plan it started from: the plan
+  // is sent only when it changed (the server keeps it otherwise).
+  const [delivery, setDelivery] = useState(emptyDelivery());
+  const [deliveryBase, setDeliveryBase] = useState(deliveryKey(emptyDelivery()));
+  const deliveryOptions = useQuery({ queryKey: ['reports', 'delivery-options'], queryFn: getDeliveryOptions });
   const query = useQuery({
     queryKey: ['reports', 'schedules'],
     queryFn: () => api.get<{ schedules: ReportSchedule[] }>(`${ROOT}/schedules`),
   });
+  const webhookNames = Object.fromEntries((deliveryOptions.data?.webhooks ?? []).map((h) => [h.id, h.name]));
   const write = useMutation({
-    mutationFn: async ({ id, value }: { id?: string; value: ScheduleInput }) => {
-      if (!reports.some((r) => r.id === value.report_id)) throw new Error('Choose a saved report that you own.');
+    mutationFn: async ({
+      id,
+      value,
+      plan,
+      parameters,
+    }: {
+      id?: string;
+      value: ScheduleInput;
+      plan?: ReturnType<typeof emptyDelivery>;
+      /** Omitted: the server keeps the schedule's current answers. */
+      parameters?: ReportParameterValues;
+    }) => {
+      const report = reports.find((r) => r.id === value.report_id);
+      if (!report) throw new Error('Choose a saved report that you own.');
+      if (parameters) {
+        const problem = parameterValuesProblem(report.definition, parameters);
+        if (problem) throw new Error(problem);
+      }
       try {
         new Intl.DateTimeFormat('en', { timeZone: value.timezone });
       } catch {
@@ -485,13 +540,25 @@ function Schedules({
         value.monthday > 28
       )
         throw new Error('Choose a weekday or a month day from 1 to 28.');
+      if (plan && (plan.in_app || plan.email) && !plan.recipients.length)
+        throw new Error('Add at least one person, team or group to tell, or turn off in-app and email.');
+      const body = {
+        ...scheduleInput(value),
+        ...(plan ? { delivery: plan } : {}),
+        ...(parameters ? { parameters } : {}),
+      };
       return id
-        ? api.put<{ schedule: ReportSchedule }>(`${ROOT}/schedules/${encodeURIComponent(id)}`, scheduleInput(value))
-        : api.post<{ schedule: ReportSchedule }>(`${ROOT}/schedules`, scheduleInput(value));
+        ? api.put<{ schedule: ReportSchedule }>(`${ROOT}/schedules/${encodeURIComponent(id)}`, body)
+        : api.post<{ schedule: ReportSchedule }>(`${ROOT}/schedules`, body);
     },
-    onSuccess: () => {
+    onSuccess: (_data, vars) => {
       setNotice('Schedule saved.');
       setEditing('');
+      if (vars.parameters) setAnswers(null);
+      if (vars.plan) {
+        setDelivery(emptyDelivery());
+        setDeliveryBase(deliveryKey(emptyDelivery()));
+      }
       void client.invalidateQueries({ queryKey: ['reports', 'schedules'] });
     },
   });
@@ -502,22 +569,34 @@ function Schedules({
     },
   });
   return (
-    <section className="card stack">
+    <section className="card stack report-schedules">
       <h2>Schedules</h2>
       <p className="secondary">
-        Authenticated in-app delivery to the schedule owner only. No email delivery is connected. Only saved reports you own can
-        be scheduled.
+        You are always told in the app when a scheduled report is ready. You can also tell other people, send email and post to
+        team channels. Only saved reports you own can be scheduled.
       </p>
       <form
         className="stack"
         onSubmit={(e) => {
           e.preventDefault();
-          write.mutate({ id: editing || undefined, value: form });
+          write.mutate({
+            id: editing || undefined,
+            value: form,
+            plan: deliveryKey(delivery) !== deliveryBase ? delivery : undefined,
+            parameters: formAnswers ?? undefined,
+          });
         }}
       >
         <fieldset disabled={write.isPending} className="report-form-grid">
           <Field label="Saved report">
-            <select className="input" value={form.report_id} onChange={(e) => setForm({ ...form, report_id: e.target.value })}>
+            <select
+              className="input"
+              value={form.report_id}
+              onChange={(e) => {
+                setForm({ ...form, report_id: e.target.value });
+                setAnswers(null);
+              }}
+            >
               <option value="">Choose a report</option>
               {reports.map((r) => (
                 <option key={r.id} value={r.id}>
@@ -577,11 +656,28 @@ function Schedules({
             <input type="checkbox" checked={form.enabled} onChange={(e) => setForm({ ...form, enabled: e.target.checked })} />
             Enabled
           </label>
+          {chosen && formAnswers && (
+            <fieldset className="stack report-schedule-answers">
+              <legend>Answers for every run</legend>
+              <p className="field-hint">
+                {chosen.definition.name} asks these questions each time it runs. Scheduled runs use these answers, checked against
+                your access before each run.
+              </p>
+              <ParameterFields definition={chosen.definition} teams={teams} values={formAnswers} onChange={setAnswers} />
+              {answersProblem && <p className="secondary">{answersProblem}</p>}
+            </fieldset>
+          )}
+          <DeliveryFields
+            value={delivery}
+            onChange={setDelivery}
+            options={deliveryOptions.data ?? normalizeOptions()}
+            disabled={write.isPending}
+          />
         </fieldset>
         {(write.error || remove.error) && <p role="alert">{errorMessage(write.error || remove.error)}</p>}
         {notice && <p role="status">{notice}</p>}
         <div className="row">
-          <button className="btn btn-primary" disabled={write.isPending || !reports.length}>
+          <button className="btn btn-primary" disabled={write.isPending || !reports.length || !!answersProblem}>
             {editing ? 'Update schedule' : 'Create schedule'}
           </button>
           {editing && (
@@ -591,6 +687,9 @@ function Schedules({
               onClick={() => {
                 setEditing('');
                 setForm({ ...form, report_id: '' });
+                setAnswers(null);
+                setDelivery(emptyDelivery());
+                setDeliveryBase(deliveryKey(emptyDelivery()));
               }}
             >
               Cancel schedule edit
@@ -616,26 +715,54 @@ function Schedules({
                     <div>
                       <h3>{reports.find((r) => r.id === s.report_id)?.definition.name ?? 'Unavailable report'}</h3>
                       <p>
-                        {s.frequency} at {s.at} ({s.timezone}) · {s.enabled ? 'Enabled' : 'Paused'}
+                        {s.frequency} at {s.at} ({s.timezone}) · {scheduleState(s)}
                       </p>
-                      <p>Next run: {s.next_run_at || 'Not scheduled'}</p>
-                      {(s.error || s.last_error) && <p role="alert">{s.error || s.last_error}</p>}
+                      {(() => {
+                        const def = reports.find((r) => r.id === s.report_id)?.definition;
+                        const bound = def ? describeParameterValues(def, s.parameters, teams) : '';
+                        return bound ? <p className="report-schedule-bound">{bound}</p> : null;
+                      })()}
+                      <p className="secondary">{describeDelivery(normalizeDelivery(s.delivery), webhookNames)}</p>
+                      <p>Next run: {s.next_run_at ? readableDate(s.next_run_at) : 'Not scheduled'}</p>
+                      <p className="secondary">{scheduleLastRun(s)}</p>
+                      {s.last_status === 'failed' && s.last_error && <p className="report-run-problem">{s.last_error}</p>}
+                      <ScheduleDeliveryPanel
+                        scheduleID={s.id}
+                        name={reports.find((r) => r.id === s.report_id)?.definition.name ?? 'this schedule'}
+                        paused={!!s.paused_at}
+                        pausedReason={s.paused_reason}
+                        onOpenRun={onOpenRun}
+                      />
                     </div>
                   ),
                 },
                 {
                   id: 'status',
                   label: 'Status',
-                  value: (s) => (s.enabled ? 'Enabled' : 'Paused'),
-                  render: (s) => (s.enabled ? 'Enabled' : 'Paused'),
+                  value: (s) => scheduleState(s),
+                  render: (s) => scheduleState(s),
                 },
-                { id: 'next', label: 'Next run', value: (s) => s.next_run_at, render: (s) => s.next_run_at || '—' },
+                {
+                  id: 'next',
+                  label: 'Next run',
+                  value: (s) => s.next_run_at,
+                  render: (s) => (s.next_run_at ? readableDate(s.next_run_at) : '—'),
+                },
                 {
                   id: 'actions',
                   label: 'Actions',
                   render: (s) => (
                     <div className="row wrap">
                       <div className="row">
+                        {s.last_run_id && onOpenRun && (
+                          <button
+                            className="btn btn-ghost"
+                            aria-label={`Open last run of ${reports.find((r) => r.id === s.report_id)?.definition.name ?? 'this schedule'}`}
+                            onClick={() => onOpenRun(s.last_run_id!)}
+                          >
+                            Open last run
+                          </button>
+                        )}
                         <button
                           className="btn"
                           disabled={write.isPending}
@@ -649,6 +776,9 @@ function Schedules({
                           onClick={() => {
                             setEditing(s.id);
                             setForm(scheduleInput(s));
+                            setAnswers(s.parameters ?? null);
+                            setDelivery(normalizeDelivery(s.delivery));
+                            setDeliveryBase(deliveryKey(normalizeDelivery(s.delivery)));
                             setNotice('');
                           }}
                         >
@@ -673,18 +803,425 @@ function Schedules({
     </section>
   );
 }
-function RunElapsed({ run }: { run: ReportRun }) {
+function scheduleState(s: ReportSchedule) {
+  if (s.paused_at)
+    return s.paused_reason?.startsWith("Paused because a question's answer")
+      ? 'Paused: answers no longer allowed'
+      : 'Paused after failures';
+  return s.enabled ? 'Enabled' : 'Paused';
+}
+function scheduleLastRun(s: ReportSchedule) {
+  if (!s.last_run_at && !s.last_status) return 'Last run: not run yet';
+  const when = s.last_run_at ? readableDate(s.last_run_at) : 'Date unavailable';
+  return `Last run: ${when}${s.last_status ? ` · ${runStatus[s.last_status]}` : ''}`;
+}
+/** A one-second clock, only while `on`. */
+function useNow(on: boolean) {
   const [now, setNow] = useState(Date.now());
   useEffect(() => {
+    if (!on) return;
+    setNow(Date.now());
     const timer = window.setInterval(() => setNow(Date.now()), 1000);
     return () => window.clearInterval(timer);
-  }, []);
-  const start = Date.parse(run.started_at || run.created_at);
+  }, [on]);
+  return now;
+}
+/** Queue position, running clock or saving phase; never a clock without a real start time. */
+function RunStatusLine({ run, clock = true }: { run: ReportRun; clock?: boolean }) {
+  const ticking = clock && run.status === 'running' && runPhase(run) !== 'saving';
+  const now = useNow(ticking);
+  const elapsed = ticking ? durationSeconds(run.started_at, now) : null;
+  // The ticking clock stays out of the live region so screen readers are not
+  // interrupted every second; the status word itself is still announced.
   return (
-    <p>
-      {Number.isFinite(start) ? `Elapsed ${Math.max(0, Math.floor((now - start) / 1000))}s` : 'Waiting for start time'} · Stage:{' '}
-      {run.status}
-    </p>
+    <>
+      {runProgressText(run, null)}
+      {elapsed !== null && <span aria-hidden="true"> · {formatDuration(elapsed)}</span>}
+    </>
+  );
+}
+/**
+ * Progress of a running run: a bar only when the server knows the total work,
+ * time left only as the server estimates it, and the rows read so far.
+ */
+function RunProgress({ run }: { run: ReportRun }) {
+  if (run.status !== 'running') return null;
+  const percent = progressPercent(run);
+  const rows = formatRowsRead(run.rows_scanned);
+  const saving = runPhase(run) === 'saving';
+  return (
+    <div className="report-run-progress">
+      {percent !== null && (
+        <div className="report-run-progress-bar">
+          <div
+            className="meter"
+            role="progressbar"
+            aria-label="Report progress"
+            aria-valuenow={percent}
+            aria-valuemin={0}
+            aria-valuemax={100}
+            aria-valuetext={`${percent}% done`}
+          >
+            <div className="meter-fill" style={{ width: `${percent}%` }} />
+          </div>
+          <span className="report-run-progress-percent" aria-hidden="true">
+            {percent}%
+          </span>
+        </div>
+      )}
+      {(!saving || rows) && (
+        <p className="secondary report-run-progress-facts">
+          {!saving && <span>{formatTimeLeft(run.eta_seconds)}</span>}
+          {rows && <span>{rows}</span>}
+        </p>
+      )}
+    </div>
+  );
+}
+function ScheduledTag({ run }: { run: ReportRun }) {
+  return run.lane === 'schedule' ? <span className="badge badge-neutral report-run-tag">Scheduled</span> : null;
+}
+/** How long a run took (finished) or has taken so far (running). */
+function RunDuration({ run }: { run: ReportRun }) {
+  const running = run.status === 'running';
+  const now = useNow(running);
+  const seconds = durationSeconds(run.started_at, running ? now : run.completed_at);
+  return <>{seconds === null ? '—' : formatDuration(seconds)}</>;
+}
+const terminalRun = (run: ReportRun) => run.status === 'failed' || run.status === 'cancelled' || run.status === 'expired';
+/**
+ * The next step after a run did not finish: the server's suggested fix as the
+ * primary action, Retry only when the same settings can succeed.
+ */
+function RunFixActions({
+  run,
+  busy,
+  onRetry,
+  onRunWithoutCompare,
+  onEdit,
+}: {
+  run: ReportRun;
+  busy: boolean;
+  onRetry: () => void;
+  onRunWithoutCompare: () => void;
+  onEdit: (fix: ReportFix) => void;
+}) {
+  if (!terminalRun(run)) return null;
+  const fix = run.suggested_fix ?? '';
+  const retryable = run.retryable === true;
+  const buttons: ReactNode[] = [];
+  if (fix === 'turn_off_compare' && run.definition.compare) {
+    buttons.push(
+      <button key="compare" className="btn btn-primary" disabled={busy} onClick={onRunWithoutCompare}>
+        {fixLabel.turn_off_compare}
+      </button>,
+    );
+  } else if (fix && fix !== 'retry' && fix !== 'turn_off_compare') {
+    buttons.push(
+      <button key="edit" className="btn btn-primary" disabled={busy} onClick={() => onEdit(fix)}>
+        {fixLabel[fix]}
+      </button>,
+    );
+  }
+  if (retryable) {
+    buttons.push(
+      <button key="retry" className={`btn ${buttons.length ? '' : 'btn-primary'}`} disabled={busy} onClick={onRetry}>
+        Retry
+      </button>,
+    );
+  }
+  const opensBuilder = buttons.length > 0 && fix !== 'retry' && fix !== 'turn_off_compare';
+  if (!opensBuilder) {
+    buttons.push(
+      <button key="settings" className="btn btn-ghost" disabled={busy} onClick={() => onEdit('')}>
+        Change report settings
+      </button>,
+    );
+  }
+  return <div className="row wrap report-fix-actions">{buttons}</div>;
+}
+interface ReportRefusal {
+  code?: string;
+  suggested_fix?: ReportFix;
+  estimate?: ReportEstimate;
+  limit?: number;
+}
+/** Pre-flight refusals (too large, too many active) the Generate button reports inline. */
+function refusal(error: unknown): (ReportRefusal & { message: string; status: number }) | null {
+  if (!(error instanceof ApiError)) return null;
+  if (!((error.status === 422 && error.code === 'too_large') || error.status === 429)) return null;
+  return { ...(error.payload as ReportRefusal), message: error.message, status: error.status };
+}
+/** What to change in the builder for each fix that is not a one-click rerun. */
+const builderAdvice: Partial<Record<ReportFix, string>> = {
+  shorten_period: 'Open it in the builder to choose a shorter period.',
+  narrow_filters: 'Open it in the builder to add filters that narrow it.',
+  fewer_groupings: 'Open it in the builder to use fewer groupings.',
+  review_access: 'Open it in the builder to check who it covers.',
+  edit_report: 'Open it in the builder to change its settings.',
+};
+/**
+ * A calm, inline refusal (the report was not queued) with the next step.
+ * The builder fixes its own draft in place; the library (`onOpenBuilder`)
+ * reruns the saved report without comparison or opens it in the builder.
+ */
+function PreflightNotice({
+  error,
+  compare,
+  busy,
+  title,
+  onRunWithoutCompare,
+  onFix,
+  onOpenBuilder,
+  onShowRuns,
+  onDismiss,
+}: {
+  error: NonNullable<ReturnType<typeof refusal>>;
+  compare: boolean;
+  busy: boolean;
+  title?: string;
+  onRunWithoutCompare: () => void;
+  onFix?: (fix: ReportFix) => void;
+  onOpenBuilder?: (fix: ReportFix) => void;
+  onShowRuns: () => void;
+  onDismiss?: () => void;
+}) {
+  const estimate = formatEstimate(error.estimate);
+  const fix = error.suggested_fix ?? '';
+  const library = !!onOpenBuilder;
+  const offCompare = error.status !== 429 && fix === 'turn_off_compare' && compare;
+  const advice = library && error.status !== 429 && !offCompare ? builderAdvice[fix] : undefined;
+  return (
+    <div className="report-preflight" aria-live="polite" data-fix={fix || undefined}>
+      {title && <h3 className="report-preflight-title">{title}</h3>}
+      <p>{error.message}</p>
+      {estimate && <p className="secondary">This report would read {estimate}.</p>}
+      {advice && <p className="secondary">{advice}</p>}
+      <div className="row wrap report-fix-actions">
+        {error.status === 429 ? (
+          <button className="btn" onClick={onShowRuns}>
+            See your runs
+          </button>
+        ) : offCompare ? (
+          <button className="btn btn-primary" disabled={busy} onClick={onRunWithoutCompare}>
+            {library ? 'Turn off comparison and run' : fixLabel.turn_off_compare}
+          </button>
+        ) : !library && onFix && fix && fix !== 'retry' && fix !== 'turn_off_compare' ? (
+          <button className="btn" onClick={() => onFix(fix)}>
+            {fixLabel[fix]}
+          </button>
+        ) : null}
+        {library && error.status !== 429 && (
+          <button className={`btn ${offCompare ? '' : 'btn-primary'}`} disabled={busy} onClick={() => onOpenBuilder(fix)}>
+            Open in builder
+          </button>
+        )}
+        {onDismiss && (
+          <button className="btn btn-ghost" onClick={onDismiss}>
+            Dismiss
+          </button>
+        )}
+      </div>
+    </div>
+  );
+}
+const RUN_PAGE = 25;
+function runsQuery(params: Record<string, string>, all: boolean) {
+  return `${ROOT}/runs?${new URLSearchParams({ ...params, ...(all ? { all: 'true' } : {}) })}`;
+}
+/**
+ * Paged run history plus a light poll of active runs only. When a run leaves
+ * the active list its finished row is re-read; polling stops once nothing is
+ * active (and slows down while the browser tab is hidden).
+ */
+function subscribeVisibility(onChange: () => void) {
+  document.addEventListener('visibilitychange', onChange);
+  return () => document.removeEventListener('visibilitychange', onChange);
+}
+/** True while the browser tab is hidden; re-renders when that changes. */
+function usePageHidden() {
+  return useSyncExternalStore(
+    subscribeVisibility,
+    () => document.visibilityState === 'hidden',
+    () => false,
+  );
+}
+/**
+ * Poll options for a query that follows queued or running report runs: fast
+ * at first, slower for long runs, slow (not stopped) while the tab is hidden,
+ * an immediate re-read when the tab is shown again, and nothing at all once
+ * every run it follows has finished. `key` restarts the fast phase.
+ */
+function useRunPolling(key: string) {
+  const hidden = usePageHidden();
+  const watch = useRef({ key: '', since: 0 });
+  const watchedFor = () => {
+    if (watch.current.key !== key) watch.current = { key, since: Date.now() };
+    return Date.now() - watch.current.since;
+  };
+  return {
+    interval: (active: boolean) => runPollInterval(active, watchedFor(), hidden),
+    // React Query skips interval ticks in a hidden tab unless told otherwise;
+    // the interval above already slows down there.
+    refetchIntervalInBackground: true,
+  };
+}
+function useReportRuns(enabled: boolean, all: boolean) {
+  const client = useQueryClient();
+  const poll = useRunPolling(`list:${all}`);
+  const history = useInfiniteQuery({
+    queryKey: ['reports', 'runs', 'history', all],
+    queryFn: ({ pageParam }) =>
+      api.get<ReportRunPage>(runsQuery({ limit: String(RUN_PAGE), ...(pageParam ? { cursor: pageParam } : {}) }, all)),
+    initialPageParam: '',
+    getNextPageParam: (last) => (last?.has_more && last.next_cursor ? last.next_cursor : undefined),
+    enabled,
+  });
+  const active = useQuery({
+    queryKey: ['reports', 'runs', 'active', all],
+    queryFn: () => api.get<ReportRunPage>(runsQuery({ status: 'active', limit: '50' }, all)),
+    enabled,
+    refetchInterval: (q) => poll.interval(!!q.state.data?.runs?.some(activeRun)),
+    refetchIntervalInBackground: poll.refetchIntervalInBackground,
+    refetchOnWindowFocus: (q) => (q.state.data?.runs?.some(activeRun) ? 'always' : true),
+  });
+  const activeRuns = (active.data?.runs ?? []).filter(activeRun);
+  const activeKey = activeRuns
+    .map((r) => r.id)
+    .sort()
+    .join(',');
+  const previous = useRef<string | null>(null);
+  useEffect(() => {
+    if (!active.data) return;
+    const before = previous.current === null ? null : new Set(previous.current ? previous.current.split(',') : []);
+    previous.current = activeKey;
+    if (!before) return;
+    const now = new Set(activeKey ? activeKey.split(',') : []);
+    const left = [...before].filter((id) => !now.has(id));
+    const arrived = [...now].some((id) => !before.has(id));
+    for (const id of left) void client.invalidateQueries({ queryKey: ['reports', 'run', id] });
+    if (left.length || arrived) void client.invalidateQueries({ queryKey: ['reports', 'runs', 'history', all] });
+  }, [activeKey, active.data, all, client]);
+  const latest = new Map(activeRuns.map((r) => [r.id, r]));
+  const seen = new Set<string>();
+  const rows: ReportRun[] = [];
+  for (const page of history.data?.pages ?? []) {
+    for (const r of page?.runs ?? []) {
+      if (seen.has(r.id)) continue;
+      seen.add(r.id);
+      rows.push(latest.get(r.id) ?? r);
+    }
+  }
+  const missing = activeRuns.filter((r) => !seen.has(r.id));
+  return { history, active, rows: [...missing, ...rows] };
+}
+function RunHistory({
+  admin,
+  everyone,
+  setEveryone,
+  runs,
+  busy,
+  onOpen,
+  onRetry,
+}: {
+  admin: boolean;
+  everyone: boolean;
+  setEveryone: (v: boolean) => void;
+  runs: ReturnType<typeof useReportRuns>;
+  busy: boolean;
+  onOpen: (id: string) => void;
+  onRetry: (run: ReportRun) => void;
+}) {
+  const { history, rows } = runs;
+  return (
+    <section className="card stack">
+      <div className="row-between report-runs-heading">
+        <h2>Run history</h2>
+        {admin && (
+          <div className="row report-owner-toggle" role="group" aria-label="Whose runs">
+            <button
+              className={`btn ${everyone ? 'btn-ghost' : 'btn-primary'}`}
+              aria-pressed={!everyone}
+              onClick={() => setEveryone(false)}
+            >
+              Mine
+            </button>
+            <button
+              className={`btn ${everyone ? 'btn-primary' : 'btn-ghost'}`}
+              aria-pressed={everyone}
+              onClick={() => setEveryone(true)}
+            >
+              Everyone
+            </button>
+          </div>
+        )}
+      </div>
+      <p className="secondary">Reports run on the server, so you can leave and come back. Retrying starts a new run.</p>
+      <AsyncSection query={{ ...history, refetch: () => void history.refetch() }}>
+        {() => (
+          <>
+            {!rows.length && <p>No report runs yet. Run a template to get started.</p>}
+            {!!rows.length && (
+              <ul className="report-run-list" aria-label="Report runs">
+                {rows.map((r) => (
+                  <li key={r.id} className="report-run-row">
+                    <div className="report-run-main">
+                      <h3>
+                        {r.definition.name} <ScheduledTag run={r} />
+                      </h3>
+                      <p className={`report-run-state report-run-state-${r.status}`}>
+                        <RunStatusLine run={r} clock={false} />
+                      </p>
+                      {terminalRun(r) && r.error && (
+                        <p className="secondary report-run-reason" title={r.error}>
+                          {r.error}
+                        </p>
+                      )}
+                    </div>
+                    <dl className="report-run-facts">
+                      <div>
+                        <dt>Started</dt>
+                        <dd>{r.started_at ? readableDate(r.started_at) : 'Not started'}</dd>
+                      </div>
+                      <div>
+                        <dt>Duration</dt>
+                        <dd>
+                          <RunDuration run={r} />
+                        </dd>
+                      </div>
+                    </dl>
+                    <div className="row wrap report-run-actions">
+                      <button
+                        className="btn"
+                        aria-label={`Open report: ${r.definition.name} · ${readableDate(r.created_at)}`}
+                        onClick={() => onOpen(r.id)}
+                      >
+                        Open report
+                      </button>
+                      {terminalRun(r) && r.retryable === true && (
+                        <button
+                          className="btn btn-ghost"
+                          aria-label={`Retry ${r.definition.name} · ${readableDate(r.created_at)}`}
+                          disabled={busy}
+                          onClick={() => onRetry(r)}
+                        >
+                          Retry
+                        </button>
+                      )}
+                    </div>
+                  </li>
+                ))}
+              </ul>
+            )}
+            {history.hasNextPage && (
+              <button className="btn" disabled={history.isFetchingNextPage} onClick={() => void history.fetchNextPage()}>
+                {history.isFetchingNextPage ? 'Loading…' : 'Load more'}
+              </button>
+            )}
+          </>
+        )}
+      </AsyncSection>
+    </section>
   );
 }
 export default function Reports() {
@@ -726,6 +1263,13 @@ export default function Reports() {
   const [message, setMessage] = useState('');
   const catalog = useQuery({ queryKey: ['reports', 'catalog', localOnly], queryFn: () => api.get<Catalog>(`${ROOT}/catalog`) });
   const saved = useQuery({ queryKey: ['reports', 'library'], queryFn: () => api.get<{ reports: SavedReport[] }>(ROOT) });
+  const orgTemplates = useQuery({
+    queryKey: ['reports', 'org-templates', localOnly],
+    queryFn: () => api.get<{ templates?: OrgTemplate[] }>(`${ROOT}/org-templates`),
+    enabled: tab === 'Library' && !runID,
+  });
+  const [publishing, setPublishing] = useState<SavedReport>();
+  const [startNotice, setStartNotice] = useState('');
   const optionScope = draft?.scope ?? 'self';
   const optionTeam = optionScope === 'team' ? (draft?.team_id ?? '') : '';
   const options = useQuery({
@@ -743,8 +1287,9 @@ export default function Reports() {
     setDraft((d) => (d ? { ...d, ...patch } : d));
     setMessage('');
   };
-  const openDefinition = (d: ReportDefinition, report?: SavedReport) => {
+  const openDefinition = (d: ReportDefinition, report?: SavedReport, note = '') => {
     setAddedFilters([]);
+    setStartNotice(note);
     setDraft({
       ...d,
       dimensions: [...d.dimensions],
@@ -752,6 +1297,13 @@ export default function Reports() {
       filters: { ...d.filters },
       sections: [...(d.sections ?? [])],
       scenario_discount_percent: localOnly ? 0 : (d.scenario_discount_percent ?? 0),
+      ...(d.top_n ? { top_n: { ...d.top_n } } : {}),
+      ...(d.calculated ? { calculated: d.calculated.map((f) => ({ ...f })) } : {}),
+      ...(d.pivot ? { pivot: { ...d.pivot } } : {}),
+      ...(d.finance ? { finance: { ...d.finance } } : {}),
+      ...(d.sla ? { sla: { ...d.sla } } : {}),
+      ...(d.migration ? { migration: { ...d.migration } } : {}),
+      ...(d.credentials ? { credentials: { ...d.credentials } } : {}),
     });
     setEditing(report?.owner_user_id === me?.id ? report : undefined);
     setShared(report && report.owner_user_id === me?.id ? report.shared : false);
@@ -774,20 +1326,35 @@ export default function Reports() {
       ),
       scenario_discount_percent: localOnly ? 0 : draft.scenario_discount_percent,
     };
+    // Settings of sections the report no longer includes are not sent.
+    const families = reportFamilies(d);
+    if (!families.includes('provider_sla')) delete d.sla;
+    if (!families.includes('migration')) delete d.migration;
+    if (!families.includes('credentials')) delete d.credentials;
     validateDefinition(d);
     if (d.scope === 'organization' && !admin)
       throw new Error('Organization scope requires an administrator. Choose an authorized scope.');
     if (d.scope === 'team' && !teams.some((t) => t.id === d.team_id)) throw new Error('Choose a team you lead.');
     return d;
   };
+  const exactAllowed = draft ? exactPrecisionAllowed(draft) : false;
+  const calcCheck = useCalcCheck(draft?.calculated, draft?.metrics ?? []);
   let validationError = '';
+  let checked: ReportDefinition | null = null;
   if (draft) {
     try {
-      payload();
+      checked = payload();
     } catch (error) {
       validationError = errorMessage(error);
     }
+    if (!validationError && calcCheck.problem) {
+      validationError = calcCheck.problem;
+      checked = null;
+    }
   }
+  // Live size check of the valid draft while the builder is open.
+  // The name never changes the size, so typing one does not re-check.
+  const preview = useReportPreview(!runID && tab === 'Builder' && checked ? { ...checked, name: 'Size check' } : null);
   const save = useMutation({
     mutationFn: async () => {
       const definition = payload();
@@ -813,33 +1380,39 @@ export default function Reports() {
       void client.invalidateQueries({ queryKey: ['reports', 'schedules'] });
     },
   });
-  const runs = useQuery({
-    queryKey: ['reports', 'runs'],
-    queryFn: () => api.get<{ runs: ReportRun[] }>(`${ROOT}/runs`),
-    enabled: tab === 'Runs' || tab === 'Library',
-    refetchInterval: (q) => (q.state.data?.runs.some(activeRun) ? 2000 : false),
-  });
+  const [everyone, setEveryone] = useState(false);
+  const runs = useReportRuns(!runID && (tab === 'Runs' || tab === 'Library'), admin && everyone && tab === 'Runs');
   const latestRuns = new Map<string, ReportRun>();
-  for (const item of runs.data?.runs ?? []) {
+  for (const item of runs.rows) {
+    if (item.owner_user_id && me?.id && item.owner_user_id !== me.id) continue;
     if (!item.report_id) continue;
     const previous = latestRuns.get(item.report_id);
     if (!previous || Date.parse(item.created_at) > Date.parse(previous.created_at)) latestRuns.set(item.report_id, item);
   }
+  // However the run view was opened (a just-started run seeded from the POST
+  // response, the run list, a schedule, a direct link or back navigation), it
+  // re-reads the run until it reaches a final state.
+  const runPoll = useRunPolling(`run:${runID}`);
   const currentRun = useQuery({
     queryKey: ['reports', 'run', runID],
-    queryFn: () => api.get<{ run: ReportRun }>(`${ROOT}/runs/${encodeURIComponent(runID)}`),
+    queryFn: () => api.get<{ run: ReportRun; share?: ReportShare }>(`${ROOT}/runs/${encodeURIComponent(runID)}`),
     enabled: !!runID,
     retry: false,
     refetchInterval: (q) =>
-      q.state.error instanceof ApiError && [401, 403, 404].includes(q.state.error.status)
-        ? false
-        : activeRun(q.state.data?.run)
-          ? 2000
-          : false,
+      runPoll.interval(
+        !(q.state.error instanceof ApiError && [401, 403, 404].includes(q.state.error.status)) && activeRun(q.state.data?.run),
+      ),
+    refetchIntervalInBackground: runPoll.refetchIntervalInBackground,
+    refetchOnWindowFocus: (q) => (activeRun(q.state.data?.run) ? 'always' : true),
   });
   const run = useMutation({
-    mutationFn: async () =>
-      api.post<{ run: ReportRun }>(`${ROOT}/runs`, { definition: payload(), ...(editing ? { report_id: editing.id } : {}) }),
+    mutationFn: async (patch?: Partial<ReportDefinition>) =>
+      api.post<{ run: ReportRun }>(`${ROOT}/runs`, {
+        definition: { ...payload(), ...patch },
+        // A report with run-time questions runs the draft as it is; the
+        // saved report's questions apply to runs from the library.
+        ...(editing && !draft?.parameters?.length ? { report_id: editing.id } : {}),
+      }),
     onSuccess: ({ run }) => {
       client.setQueryData(['reports', 'run', run.id], { run });
       openRun(run.id);
@@ -847,14 +1420,30 @@ export default function Reports() {
     },
   });
   const runSaved = useMutation({
-    mutationFn: (report: SavedReport) =>
-      api.post<{ run: ReportRun }>(`${ROOT}/runs`, { definition: report.definition, report_id: report.id }),
+    mutationFn: (report: Pick<SavedReport, 'definition'> & { id?: string; parameters?: ReportParameterValues }) => {
+      // A saved report with run-time questions runs with answers: the ones
+      // given, else the answers a previous run of it used.
+      const asks = !!report.id && !!saved.data?.reports.find((item) => item.id === report.id)?.definition.parameters?.length;
+      return api.post<{ run: ReportRun }>(`${ROOT}/runs`, {
+        definition: report.definition,
+        ...(report.id ? { report_id: report.id } : {}),
+        ...(asks ? { parameters: report.parameters ?? initialParameterValues(report.definition) } : {}),
+      });
+    },
     onSuccess: ({ run }) => {
+      setAsking(undefined);
       client.setQueryData(['reports', 'run', run.id], { run });
       openRun(run.id);
       void client.invalidateQueries({ queryKey: ['reports', 'runs'] });
     },
   });
+  const [asking, setAsking] = useState<SavedReport>();
+  const startSaved = (r: SavedReport) => {
+    if (r.definition.parameters?.length) {
+      runSaved.reset();
+      setAsking(r);
+    } else runSaved.mutate(r);
+  };
   const runAction = useMutation({
     mutationFn: ({ id, action }: { id: string; action: 'cancel' | 'retry' }) =>
       api.post<{ run: ReportRun }>(`${ROOT}/runs/${encodeURIComponent(id)}/${action}`, {}),
@@ -867,6 +1456,24 @@ export default function Reports() {
       void client.invalidateQueries({ queryKey: ['reports', 'runs'] });
     },
   });
+  // Drill-down: a new run of this run narrowed to one row value, owned by the
+  // viewer and checked against their access like any run.
+  const drill = useMutation({
+    mutationFn: ({ runID, target, next }: { runID: string; target: DrillTarget; next: string }) =>
+      api.post<{ run: ReportRun }>(`${ROOT}/runs/${encodeURIComponent(runID)}/drill`, {
+        table: target.table,
+        dimension: target.dimension,
+        value: target.value,
+        next_dimension: next,
+      }),
+    onSuccess: ({ run }) => {
+      client.setQueryData(['reports', 'run', run.id], { run });
+      openRun(run.id);
+      void client.invalidateQueries({ queryKey: ['reports', 'runs'] });
+    },
+  });
+  const dimensionLabel = (id: string) =>
+    catalog.data?.dimensions.find((item) => item.id === id)?.label ?? id.replaceAll('_', ' ');
   const reload = async () => {
     const result = await saved.refetch();
     const fresh = result.data?.reports.find((r) => r.id === editing?.id);
@@ -875,6 +1482,62 @@ export default function Reports() {
       save.reset();
     }
   };
+  // Fix actions for a finished run: open the builder on the run's frozen
+  // settings (attached to its saved report when there is one) with a hint.
+  const fixHints: Partial<Record<ReportFix, string>> = {
+    shorten_period: 'Choose a shorter period, then generate the report again.',
+    narrow_filters: 'Add filters under Customize report to narrow it, then generate it again.',
+    fewer_groupings: 'Remove a grouping under Customize report, then generate it again.',
+    review_access: 'Your access changed since this report ran. Check who it covers, then generate it again.',
+    edit_report: 'Update the report settings, then generate it again.',
+  };
+  const editFromRun = (r: ReportRun, fix: ReportFix) => {
+    const report = saved.data?.reports.find((item) => item.id === r.report_id);
+    const current = (fix === 'edit_report' || fix === 'review_access') && report ? report.definition : r.definition;
+    openDefinition(current, report);
+    if (fixHints[fix]) setMessage(fixHints[fix]!);
+  };
+  const focusFix = (fix: ReportFix) => {
+    if (fix === 'shorten_period') {
+      document.getElementById('report-period')?.focus();
+    } else {
+      const details = document.getElementById('report-customize') as HTMLDetailsElement | null;
+      if (details) {
+        details.open = true;
+        details.scrollIntoView?.({ block: 'start' });
+      }
+    }
+    if (fixHints[fix]) setMessage(fixHints[fix]!);
+  };
+  // A library refusal opens the builder first; point at the fix once it renders.
+  const [pendingFix, setPendingFix] = useState<ReportFix>('');
+  useEffect(() => {
+    if (!pendingFix || tab !== 'Builder' || !draft || runID) return;
+    setPendingFix('');
+    focusFix(pendingFix);
+    // focusFix only reads the DOM and sets the hint, so it is not a dependency.
+  }, [pendingFix, tab, draft, runID]);
+  const refused = refusal(run.error);
+  const savedRefusal = refusal(runSaved.error);
+  const refusedReport = savedRefusal ? runSaved.variables : undefined;
+  const openRefusedInBuilder = (fix: ReportFix) => {
+    if (!refusedReport) return;
+    const report = saved.data?.reports.find((item) => item.id === refusedReport.id);
+    openDefinition(report?.definition ?? refusedReport.definition, report);
+    runSaved.reset();
+    if (fix && fix !== 'retry' && fix !== 'turn_off_compare') setPendingFix(fix);
+  };
+  // Tabs scroll sideways on a phone; keep the active one in view.
+  const tabsRef = useRef<HTMLElement>(null);
+  useEffect(() => {
+    const nav = tabsRef.current;
+    const active = nav?.querySelector<HTMLElement>('[aria-pressed="true"]');
+    if (!nav || !active || nav.scrollWidth <= nav.clientWidth) return;
+    const left = active.offsetLeft - nav.offsetLeft;
+    const right = left + active.offsetWidth;
+    if (left < nav.scrollLeft) nav.scrollLeft = Math.max(0, left - 8);
+    else if (right > nav.scrollLeft + nav.clientWidth) nav.scrollLeft = right - nav.clientWidth + 8;
+  }, [tab, runID]);
   const feedback = (error: unknown): ReactNode =>
     error ? (
       <div role="alert" className="banner banner-danger">
@@ -898,7 +1561,7 @@ export default function Reports() {
         </header>
       )}
       {!runID && (
-        <nav className="report-tabs" aria-label="Report workspace">
+        <nav className="report-tabs" aria-label="Report workspace" ref={tabsRef}>
           {['Library', 'Builder', 'Runs', 'Schedules', ...(!localOnly ? ['Budgets'] : [])].map((t) => (
             <button
               key={t}
@@ -931,28 +1594,52 @@ export default function Reports() {
               <button className="btn btn-ghost" disabled={currentRun.isFetching} onClick={() => void currentRun.refetch()}>
                 Refresh run details
               </button>
+              {currentRun.data?.run && (
+                <ShareRunButton
+                  runID={currentRun.data.run.id}
+                  complete={currentRun.data.run.status === 'complete' && !!currentRun.data.run.result}
+                  canShare={!currentRun.data.share && (admin || currentRun.data.run.owner_user_id === me?.id)}
+                />
+              )}
             </div>
           </div>
           {currentRun.data && feedback(currentRun.error)}
           <AsyncSection query={currentRun}>
-            {({ run: r }) => (
+            {({ run: r, share }) => (
               <>
+                <SharedRunNote share={share} />
+                <DrillCrumbs
+                  drill={r.drill}
+                  dimensionLabel={dimensionLabel}
+                  onOpen={(id) => {
+                    drill.reset();
+                    openRun(id);
+                  }}
+                />
                 <div className="report-reader-meta">
                   <p role="status" className="report-run-status">
-                    {runStatus[r.status]}
+                    <RunStatusLine run={r} />
                   </p>
+                  <ScheduledTag run={r} />
                   <span className="secondary">Created {readableDate(r.created_at)}</span>
                   <details className="report-run-information">
                     <summary>Run information</summary>
-                    <p>Attempt {r.attempts ?? 1}</p>
-                    {r.expires_at && <p>Result expires {readableDate(r.expires_at)}</p>}
+                    <p>Attempt {r.attempts || 1}</p>
+                    {r.started_at && <p>Started {readableDate(r.started_at)}</p>}
+                    {r.completed_at && (
+                      <p>
+                        Finished {readableDate(r.completed_at)} · took <RunDuration run={r} />
+                      </p>
+                    )}
+                    {r.expires_at && r.status !== 'expired' && <p>Result expires {readableDate(r.expires_at)}</p>}
                   </details>
                 </div>
                 {!(r.status === 'complete' && r.result) && <h1>{r.definition.name}</h1>}
                 {activeRun(r) && (
                   <>
-                    <RunElapsed run={r} />
-                    <p>Processing continues on the server. You can leave this page and return using this URL.</p>
+                    <RunProgress run={r} />
+                    {(r.requeue_count ?? 0) > 0 && <p className="secondary">Moved to another server and continued.</p>}
+                    <p>The report keeps running on the server. You can leave this page and come back to this address.</p>
                     <ConfirmAction
                       consequence="Cancel this report run?"
                       busy={runAction.isPending}
@@ -962,27 +1649,59 @@ export default function Reports() {
                     </ConfirmAction>
                   </>
                 )}
-                {r.error && <p role="alert">{r.error}</p>}
-                {(r.status === 'failed' || r.status === 'cancelled') && (
-                  <button
-                    className="btn"
-                    disabled={runAction.isPending}
-                    onClick={() => runAction.mutate({ id: r.id, action: 'retry' })}
-                  >
-                    Retry as new run
-                  </button>
+                {terminalRun(r) && r.error && <p className="report-run-problem">{r.error}</p>}
+                {r.status === 'expired' && (
+                  <p>
+                    This result is no longer stored.{' '}
+                    {r.retryable ? 'Retry to run the same report again.' : 'Change the settings to run it again.'}
+                  </p>
                 )}
-                {r.status === 'expired' && <p>This result has expired. Open its definition to generate a fresh report.</p>}
+                <RunFixActions
+                  run={r}
+                  busy={runAction.isPending || runSaved.isPending}
+                  onRetry={() => runAction.mutate({ id: r.id, action: 'retry' })}
+                  onRunWithoutCompare={() =>
+                    runSaved.mutate({ definition: { ...r.definition, compare: false }, id: r.report_id || undefined })
+                  }
+                  onEdit={(fix) => editFromRun(r, fix)}
+                />
                 {r.status === 'complete' &&
                   (r.result ? (
                     <ReportResultView
                       result={r.result}
                       runID={r.id}
-                      drillableDimensions={catalog.data?.dimensions.map((item) => item.id)}
-                      onDrillDown={(dimension, value) => {
-                        if (!catalog.data?.dimensions.some((item) => item.id === dimension)) return;
-                        openDefinition({ ...r.definition, filters: { ...r.definition.filters, [dimension]: [value] } });
-                        setMessage('Report narrowed to the selected value. The original scope and period are preserved.');
+                      reportID={r.report_id || undefined}
+                      onRunAgain={() => runSaved.mutate({ definition: r.definition, id: r.report_id || undefined })}
+                      rowActions={{
+                        dimensions: catalog.data?.dimensions.map((item) => item.id) ?? [],
+                        dimensionLabel,
+                        depth: r.drill?.path.length ?? 0,
+                        // Someone else's personal report would show the viewer's own usage.
+                        canDrill: r.definition.scope !== 'self' || r.owner_user_id === me?.id,
+                        choices: (dimension) => nextDimensionChoices(dimension, r.definition, catalog.data?.dimensions ?? []),
+                        onDrill: (target, next) => drill.mutate({ runID: r.id, target, next }),
+                        onOpenBuilder: (dimension, value) => {
+                          openDefinition({ ...r.definition, filters: { ...r.definition.filters, [dimension]: [value] } });
+                          setMessage('Report narrowed to the selected value. The original scope and period are preserved.');
+                        },
+                        // Request-level detail is for administrators only.
+                        requestLink: admin
+                          ? (target) =>
+                              requestLogLink(
+                                r,
+                                target,
+                                dimensionLabel,
+                                [
+                                  r.drill?.root_name ?? r.definition.name,
+                                  ...(r.drill?.path ?? []).map(
+                                    (step) => `${dimensionLabel(step.dimension)}: ${step.label || step.value}`,
+                                  ),
+                                  `${dimensionLabel(target.dimension)}: ${target.label}`,
+                                ].join(' › '),
+                              )
+                          : undefined,
+                        busy: drill.isPending,
+                        error: drill.error ? errorMessage(drill.error) : '',
                       }}
                     />
                   ) : (
@@ -992,6 +1711,7 @@ export default function Reports() {
             )}
           </AsyncSection>
           {feedback(runAction.error)}
+          {feedback(runSaved.error)}
         </section>
       )}
       {!runID && tab === 'Budgets' && !localOnly && <Budgets />}
@@ -1002,67 +1722,58 @@ export default function Reports() {
               initialReport={scheduleReport}
               reports={data.reports.filter((r) => r.owner_user_id === me?.id)}
               timezone={me?.timezone || zone()}
+              onOpenRun={openRun}
             />
           )}
         </AsyncSection>
       )}
       {!runID && tab === 'Runs' && (
-        <section className="card stack">
-          <h2>Run history</h2>
-          <p className="secondary">Runs are private, durable server jobs. A retry always creates a new run.</p>
-          <AsyncSection query={runs}>
-            {(data) => (
-              <>
-                {!data.runs.length && <p>No report runs yet. Run a template to get started.</p>}
-                <Collection
-                  name="Report runs"
-                  rows={data.runs}
-                  rowKey={(r) => r.id}
-                  columns={[
-                    {
-                      id: 'name',
-                      label: 'Name / details',
-                      value: (r) => r.definition.name,
-                      render: (r) => (
-                        <div>
-                          <h3>{r.definition.name}</h3>
-                          <p>
-                            {runStatus[r.status]} · {readableDate(r.created_at)}
-                          </p>
-                          {r.error && <p>{r.error}</p>}
-                        </div>
-                      ),
-                    },
-                    { id: 'status', label: 'Status', value: (r) => r.status, render: (r) => runStatus[r.status] },
-                    { id: 'created', label: 'Created', value: (r) => r.created_at, render: (r) => readableDate(r.created_at) },
-                    {
-                      id: 'actions',
-                      label: 'Actions',
-                      render: (r) => (
-                        <div className="row wrap">
-                          <button
-                            className="btn"
-                            aria-label={`Open report: ${r.definition.name} · ${readableDate(r.created_at)}`}
-                            onClick={() => openRun(r.id)}
-                          >
-                            Open report
-                          </button>
-                        </div>
-                      ),
-                    },
-                  ]}
-                />
-              </>
-            )}
-          </AsyncSection>
-        </section>
+        <>
+          {feedback(runAction.error)}
+          <RunHistory
+            admin={admin}
+            everyone={everyone}
+            setEveryone={setEveryone}
+            runs={runs}
+            busy={runAction.isPending}
+            onOpen={openRun}
+            onRetry={(r) => runAction.mutate({ id: r.id, action: 'retry' })}
+          />
+        </>
+      )}
+      {asking && (
+        <ParameterPrompt
+          report={asking}
+          teams={teams}
+          busy={runSaved.isPending}
+          error={runSaved.error ? errorMessage(runSaved.error) : undefined}
+          onClose={() => setAsking(undefined)}
+          onRun={(parameters) => runSaved.mutate({ ...asking, parameters })}
+        />
       )}
       {!runID && tab === 'Library' && (
         <>
           <section className="card stack">
             <h2>Saved reports</h2>
             {feedback(removeReport.error)}
-            {feedback(runSaved.error)}
+            {!savedRefusal && feedback(runSaved.error)}
+            {savedRefusal && refusedReport && (
+              <PreflightNotice
+                error={savedRefusal}
+                title={`${refusedReport.definition.name} did not start`}
+                compare={refusedReport.definition.compare}
+                busy={runSaved.isPending}
+                onRunWithoutCompare={() =>
+                  runSaved.mutate({ ...refusedReport, definition: { ...refusedReport.definition, compare: false } })
+                }
+                onOpenBuilder={openRefusedInBuilder}
+                onShowRuns={() => {
+                  runSaved.reset();
+                  setTab('Runs');
+                }}
+                onDismiss={() => runSaved.reset()}
+              />
+            )}
             <p className="secondary">Shared definitions do not share data. Each run checks your access.</p>
             <AsyncSection query={saved}>
               {(s) => (
@@ -1107,54 +1818,41 @@ export default function Reports() {
                           const latest = latestRuns.get(r.id);
                           const owner = r.owner_user_id === me?.id;
                           return (
-                            <div className="row wrap report-library-actions">
-                              {latest?.status === 'complete' && (
-                                <button
-                                  className="btn btn-primary"
-                                  aria-label={`Open latest ${r.definition.name}`}
-                                  onClick={() => openRun(latest.id)}
-                                >
-                                  Open latest
-                                </button>
-                              )}
-                              <button
-                                className={`btn ${latest?.status === 'complete' ? '' : 'btn-primary'}`}
-                                aria-label={`Run ${r.definition.name} now`}
-                                disabled={runSaved.isPending || (!!latest && activeRun(latest))}
-                                onClick={() => runSaved.mutate(r)}
-                              >
-                                {latest && activeRun(latest) ? 'Running…' : 'Run now'}
-                              </button>
-                              <button
-                                className="btn btn-ghost"
-                                aria-label={`${owner ? 'Edit' : 'Use'} ${r.definition.name}`}
-                                onClick={() => openDefinition(r.definition, r)}
-                              >
-                                {owner ? 'Edit' : 'Use'}
-                              </button>
-                              {owner && (
-                                <>
-                                  <button
-                                    className="btn btn-ghost"
-                                    aria-label={`Schedule ${r.definition.name}`}
-                                    onClick={() => {
+                            <SavedReportActions
+                              report={r}
+                              canRestore={owner || admin}
+                              running={!!latest && activeRun(latest)}
+                              runDisabled={runSaved.isPending || (!!latest && activeRun(latest))}
+                              onOpenLatest={latest?.status === 'complete' ? () => openRun(latest.id) : undefined}
+                              onRun={() => startSaved(r)}
+                              editLabel={owner ? 'Edit' : 'Use'}
+                              onEdit={() => openDefinition(r.definition, r)}
+                              onDuplicate={() => {
+                                const copy = duplicateDefinition(r.definition, {
+                                  admin,
+                                  ledTeams: teams.map((t) => t.id),
+                                  taken: s.reports.map((x) => x.definition.name),
+                                });
+                                openDefinition(
+                                  copy.definition,
+                                  undefined,
+                                  copy.narrowed
+                                    ? 'This copy covers only data you can report on. Check the scope before saving.'
+                                    : '',
+                                );
+                              }}
+                              onPublish={admin ? () => setPublishing(r) : undefined}
+                              onSchedule={
+                                owner
+                                  ? () => {
                                       setScheduleReport(r.id);
                                       setTab('Schedules');
-                                    }}
-                                  >
-                                    Schedule
-                                  </button>
-                                  <ConfirmAction
-                                    label={`Delete ${r.definition.name}`}
-                                    consequence={`Delete ${r.definition.name}? This removes the saved definition and may stop its schedules.`}
-                                    busy={removeReport.isPending}
-                                    onConfirm={() => removeReport.mutate(r.id)}
-                                  >
-                                    Delete
-                                  </ConfirmAction>
-                                </>
-                              )}
-                            </div>
+                                    }
+                                  : undefined
+                              }
+                              onDelete={owner ? () => removeReport.mutate(r.id) : undefined}
+                              deleting={removeReport.isPending}
+                            />
                           );
                         },
                       },
@@ -1164,28 +1862,26 @@ export default function Reports() {
               )}
             </AsyncSection>
           </section>
-          <section className="card stack">
-            <h2>Built-in templates</h2>
-            <AsyncSection query={catalog}>
-              {(c) => (
-                <div className="report-grid">
-                  {c.templates.map((t) => (
-                    <article className="report-template stack" key={t.template}>
-                      <h3>{t.name}</h3>
-                      <p className="secondary">
-                        {templateQuestions[t.template] ??
-                          `What does ${t.name.toLowerCase()} reveal for this audience and period?`}
-                      </p>
-                      <button className="btn" aria-label={`Use ${t.name}`} onClick={() => openDefinition(t)}>
-                        Use template
-                      </button>
-                    </article>
-                  ))}
-                  {!c.templates.length && <p>No templates are available.</p>}
-                </div>
-              )}
-            </AsyncSection>
-          </section>
+          <SharedWithMe onOpen={openRun} />
+          <AsyncSection query={catalog}>
+            {(c) => (
+              <TemplateGallery
+                catalog={c}
+                orgTemplates={orgTemplates.data?.templates ?? []}
+                orgError={orgTemplates.error}
+                admin={admin}
+                savedReports={(saved.data?.reports ?? []).filter((r) => r.owner_user_id === me?.id)}
+                onStart={({ definition, notice }: TemplateStart) => openDefinition(definition, undefined, notice)}
+              />
+            )}
+          </AsyncSection>
+          {publishing && (
+            <PublishTemplateDialog
+              mode={{ kind: 'publish', report: publishing }}
+              savedReports={[]}
+              onClose={() => setPublishing(undefined)}
+            />
+          )}
         </>
       )}
       {!runID &&
@@ -1205,6 +1901,11 @@ export default function Reports() {
               <h2>{draft.name || 'Untitled report'}</h2>
               <p className="secondary">Choose whose activity to include and a date range. Template settings are ready to use.</p>
             </div>
+            {startNotice && (
+              <p role="status" className="banner banner-info">
+                {startNotice}
+              </p>
+            )}
             {teamError && (
               <div role="alert">
                 {errorMessage(teamError)}
@@ -1221,7 +1922,17 @@ export default function Reports() {
                 <select
                   className="input"
                   value={draft.scope}
-                  onChange={(e) => change({ scope: e.target.value as ReportDefinition['scope'], team_id: '' })}
+                  onChange={(e) => {
+                    const scope = e.target.value as ReportDefinition['scope'];
+                    change({
+                      scope,
+                      team_id: '',
+                      // Only a team report can ask for its team.
+                      ...(draft.parameters?.length
+                        ? { parameters: draft.parameters.filter((p) => scope === 'team' || p !== 'team') }
+                        : {}),
+                    });
+                  }}
                 >
                   <option value="self">Only me</option>
                   {teams.length > 0 && <option value="team">Team</option>}
@@ -1255,42 +1966,7 @@ export default function Reports() {
                   </select>
                 </Field>
               )}
-              <Field label="Period">
-                <select
-                  className="input"
-                  value={draft.period}
-                  onChange={(e) => change({ period: e.target.value as ReportDefinition['period'], start: '', end: '' })}
-                >
-                  {['last_7_days', 'last_30_days', 'previous_month', 'custom'].map((p) => (
-                    <option key={p} value={p}>
-                      {p.replaceAll('_', ' ')}
-                    </option>
-                  ))}
-                </select>
-              </Field>
-              {draft.period === 'custom' && (
-                <>
-                  <Field label="Start">
-                    <input
-                      className="input"
-                      type="datetime-local"
-                      value={localDate(draft.start)}
-                      onChange={(e) => change({ start: e.target.value ? new Date(e.target.value).toISOString() : '' })}
-                    />
-                  </Field>
-                  <Field label="End">
-                    <input
-                      className="input"
-                      type="datetime-local"
-                      value={localDate(draft.end)}
-                      onChange={(e) => change({ end: e.target.value ? new Date(e.target.value).toISOString() : '' })}
-                    />
-                  </Field>
-                  <p className="field-hint">
-                    Custom date inputs use your device timezone ({zone()}); the reporting timezone controls calendar buckets.
-                  </p>
-                </>
-              )}
+              <PeriodPicker value={draft} onChange={change} />
             </div>
             {validationError && (
               <p role="alert" id="report-validation">
@@ -1298,7 +1974,7 @@ export default function Reports() {
               </p>
             )}
             {feedback(save.error)}
-            {feedback(run.error)}
+            {!refused && feedback(run.error)}
             {save.error instanceof ApiError && save.error.status === 409 && (
               <>
                 <p>
@@ -1311,12 +1987,15 @@ export default function Reports() {
               </>
             )}
             {message && <p role="status">{message}</p>}
+            {!validationError && (
+              <ReportPreview id="report-preview" definition={draft} preview={preview} onApply={change} onFocus={focusFix} />
+            )}
             <div className="row">
               <button
                 className="btn btn-primary"
-                disabled={!!validationError || run.isPending || save.isPending}
-                aria-describedby={validationError ? 'report-validation' : undefined}
-                onClick={() => run.mutate()}
+                disabled={!!validationError || preview.refused || run.isPending || save.isPending}
+                aria-describedby={validationError ? 'report-validation' : preview.refused ? 'report-preview' : undefined}
+                onClick={() => run.mutate(undefined)}
               >
                 Generate report
               </button>
@@ -1333,12 +2012,25 @@ export default function Reports() {
                 {editing ? 'Update report' : 'Save report'}
               </button>
             </div>
-            <details className="report-customize">
+            {refused && (
+              <PreflightNotice
+                error={refused}
+                compare={draft.compare}
+                busy={run.isPending}
+                onRunWithoutCompare={() => {
+                  change({ compare: false });
+                  run.mutate({ compare: false });
+                }}
+                onFix={focusFix}
+                onShowRuns={() => setTab('Runs')}
+              />
+            )}
+            <details className="report-customize" id="report-customize">
               <summary>Customize report</summary>
               <div className="stack report-customize-body">
                 <h3>Timing and comparison</h3>
                 <div className="report-form-grid">
-                  <Timezone value={draft.timezone || zone()} onChange={(timezone) => change({ timezone })} />
+                  <Timezone value={draft.timezone || zone()} onChange={(timezone) => change(retimePatch(draft, timezone))} />
                   <Field label="Group membership">
                     <select
                       className="input"
@@ -1354,41 +2046,65 @@ export default function Reports() {
                   Historical membership uses attribution recorded at request time and may be unavailable for older data. Current
                   membership uses today's groups. Membership can overlap: group totals may not add up to the overall total.
                 </p>
-                <label className="row">
-                  <input type="checkbox" checked={draft.compare} onChange={(e) => change({ compare: e.target.checked })} />
-                  Compare with previous period
-                </label>
+                <CompareControls value={draft} onChange={change} />
+                <fieldset className="report-precision">
+                  <legend>Precision</legend>
+                  <label className="row">
+                    <input
+                      type="radio"
+                      name="report-precision"
+                      value="approximate"
+                      checked={draft.precision !== 'exact'}
+                      onChange={() => change({ precision: 'approximate' })}
+                    />
+                    Fast (estimated percentiles)
+                  </label>
+                  <label className="row">
+                    <input
+                      type="radio"
+                      name="report-precision"
+                      value="exact"
+                      checked={draft.precision === 'exact'}
+                      disabled={!exactAllowed}
+                      aria-describedby="report-precision-hint"
+                      onChange={() => change({ precision: 'exact' })}
+                    />
+                    Exact (periods up to 7 days)
+                  </label>
+                  <p className="field-hint" id="report-precision-hint">
+                    {exactAllowed
+                      ? 'Fast estimates percentiles such as median latency from hourly summaries and shows each range. Exact reads every request, so it takes longer.'
+                      : 'Exact is available for periods of 7 days or less. Choose a shorter period to use it.'}
+                  </p>
+                </fieldset>
                 <h3>Content and groupings</h3>
-                <div className="report-form-grid">
-                  {[0, 1, 2].map((i) => (
-                    <Field key={i} label={`Grouping ${i + 1}`}>
-                      <select
-                        className="input"
-                        value={draft.dimensions[i] ?? ''}
-                        onChange={(e) => {
-                          const dimensions = [...draft.dimensions];
-                          dimensions[i] = e.target.value;
-                          change({ dimensions: dimensions.filter(Boolean) });
-                        }}
-                      >
-                        <option value="">None</option>
-                        {(catalog.data?.dimensions ?? []).map((d) => (
-                          <option
-                            key={d.id}
-                            value={d.id}
-                            disabled={draft.dimensions.includes(d.id) && draft.dimensions[i] !== d.id}
-                          >
-                            {d.label}
-                          </option>
-                        ))}
-                        {draft.dimensions[i] && !catalog.data?.dimensions.some((d) => d.id === draft.dimensions[i]) && (
-                          <option value={draft.dimensions[i]}>Unavailable — preserved</option>
-                        )}
-                      </select>
-                    </Field>
-                  ))}
-                </div>
-                <Multi
+                <GroupingChips
+                  options={catalog.data?.dimensions ?? []}
+                  values={draft.dimensions}
+                  onChange={(dimensions) => {
+                    // A pivot table follows the two groupings; any other count drops it.
+                    const main = draft.pivot?.main;
+                    const keep =
+                      main && dimensions.length === 2 && dimensions.includes(main.rows) && dimensions.includes(main.columns);
+                    const rest = { ...(draft.pivot ?? {}) };
+                    delete rest.main;
+                    change({
+                      dimensions,
+                      ...(main && !keep ? { pivot: Object.keys(rest).length ? rest : undefined } : {}),
+                    });
+                  }}
+                />
+                <PivotDefault
+                  value={draft}
+                  dimensions={catalog.data?.dimensions ?? []}
+                  values={[
+                    ...metrics.filter((m) => draft.metrics.includes(m.id)),
+                    ...(draft.calculated ?? []).map((f) => ({ id: f.key, label: f.label.trim() || 'Unnamed column' })),
+                  ]}
+                  onChange={change}
+                />
+                {draft.dimensions.length > 0 && <TopNControl value={draft} metrics={metrics} onChange={change} />}
+                <ChipSelect
                   label="Metrics"
                   values={draft.metrics.filter(
                     (id) => !localOnly || !isCostMetric(id, catalog.data?.metrics.find((m) => m.id === id)?.unit),
@@ -1396,15 +2112,25 @@ export default function Reports() {
                   options={metrics}
                   onChange={(v) => change({ metrics: v })}
                 />
-                <Multi
+                <CalculatedColumns
+                  value={draft}
+                  metrics={metrics}
+                  errors={calcCheck.errors}
+                  checking={calcCheck.checking}
+                  onChange={change}
+                />
+                <ChipSelect
                   label="Report sections"
                   values={draft.sections}
                   options={(catalog.data?.templates ?? []).map((t) => ({ id: t.template, label: t.name }))}
                   onChange={(v) => change({ sections: v })}
+                  hint="Extra analysis added after the main table."
                 />
-                <h3>Named filters</h3>
+                {!localOnly && <FinanceControls value={draft} dimensions={catalog.data?.dimensions ?? []} onChange={change} />}
+                <OpsSettings value={draft} options={options.data} scope={optionScope} teamId={optionTeam} onChange={change} />
+                <h3 id="report-filters">Filters</h3>
                 <p className="secondary">
-                  Leave a filter unselected for all permitted values. Deleted values remain selected until you explicitly remove
+                  An empty filter includes everything you can see. Choices that no longer exist stay selected until you remove
                   them.
                 </p>
                 <AsyncSection query={options}>
@@ -1418,7 +2144,7 @@ export default function Reports() {
                             if (e.target.value) setAddedFilters((ids) => [...ids, e.target.value]);
                           }}
                         >
-                          <option value="">Choose a dimension</option>
+                          <option value="">Choose what to filter by</option>
                           {(catalog.data?.dimensions ?? [])
                             .filter((d) => !visibleFilters.includes(d.id))
                             .map((d) => (
@@ -1433,11 +2159,13 @@ export default function Reports() {
                           const label = catalog.data?.dimensions.find((d) => d.id === id)?.label ?? id;
                           return (
                             <div className="stack" key={id}>
-                              <Multi
-                                label={`Filter ${label}`}
-                                size={4}
+                              <FilterPicker
+                                id={id}
+                                label={label}
+                                options={o}
+                                scope={optionScope}
+                                teamId={optionTeam}
                                 values={draft.filters[id] ?? []}
-                                options={o.dimensions[id] ?? []}
                                 onChange={(v) => {
                                   const filters = { ...draft.filters };
                                   if (v.length) filters[id] = v;
@@ -1478,6 +2206,7 @@ export default function Reports() {
                     />
                   </Field>
                 )}
+                <ParameterControls value={draft} onChange={change} />
                 <label className="row">
                   <input type="checkbox" checked={shared} onChange={(e) => setShared(e.target.checked)} />
                   Share definition (not report data)

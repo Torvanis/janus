@@ -1,4 +1,4 @@
-import { useId, useMemo, type ReactNode } from 'react';
+import { useCallback, useEffect, useId, useMemo, useRef, useState, type ReactNode } from 'react';
 import type { Breakdown, TimePoint } from '../lib/types';
 import { formatNumber, formatUSD } from '../lib/format';
 import { sortCollection } from '../lib/collections';
@@ -198,14 +198,20 @@ export function AreaChart({
   metric,
   height = 180,
   label,
+  format,
+  buckets,
 }: {
   series: TimePoint[] | AreaSeries[];
   metric: MetricKey;
   height?: number;
   label?: string;
+  /** Stacked mode only: formats axis and totals instead of the metric formatter. */
+  format?: (value: number) => string;
+  /** Stacked mode only: one label per point, shown as evenly spaced x-axis labels. */
+  buckets?: string[];
 }): ReactNode {
   if (isStackedSeries(series)) {
-    return <StackedAreaChart series={series} metric={metric} height={height} label={label} />;
+    return <StackedAreaChart series={series} metric={metric} height={height} label={label} format={format} buckets={buckets} />;
   }
   return <SingleAreaChart series={series} metric={metric} height={height} label={label} />;
 }
@@ -304,12 +310,17 @@ function StackedAreaChart({
   metric,
   height,
   label,
+  format,
+  buckets,
 }: {
   series: AreaSeries[];
   metric: MetricKey;
   height: number;
   label?: string;
+  format?: (value: number) => string;
+  buckets?: string[];
 }): ReactNode {
+  const show = (value: number) => (format ? format(value) : formatMetric(value, metric));
   const width = 100;
   const bucketCount = series.reduce((longest, layer) => Math.max(longest, layer.values.length), 0);
 
@@ -362,10 +373,10 @@ function StackedAreaChart({
   return (
     <figure style={{ margin: 0 }}>
       <figcaption className="sr-only">
-        {label ?? METRIC_LABEL[metric]} over time, split by {layers.map((layer) => layer.label).join(', ')}. Total{' '}
-        {formatMetric(total, metric)} across {bucketCount} buckets.
+        {label ?? METRIC_LABEL[metric]} over time, split by {layers.map((layer) => layer.label).join(', ')}. Total {show(total)}{' '}
+        across {bucketCount} buckets.
       </figcaption>
-      <ChartScale max={max} metric={metric} height={height}>
+      <ChartScale max={max} metric={metric} height={height} format={format}>
         <svg
           viewBox={`0 0 ${width} 100`}
           preserveAspectRatio="none"
@@ -392,6 +403,13 @@ function StackedAreaChart({
             />
           ))}
         </svg>
+        {buckets && buckets.length === bucketCount && (
+          <XAxisLabels
+            labels={shortBucketLabels(buckets)}
+            titles={buckets}
+            at={(i) => (bucketCount === 1 ? 0 : i / (bucketCount - 1))}
+          />
+        )}
       </ChartScale>
       <ul
         className="row small"
@@ -417,8 +435,8 @@ function StackedAreaChart({
         ))}
       </ul>
       <div className="row-between small muted" style={{ marginTop: 6 }}>
-        <span>peak {formatMetric(peak, metric)}</span>
-        <span>total {formatMetric(total, metric)}</span>
+        <span>peak {show(peak)}</span>
+        <span>total {show(total)}</span>
       </div>
     </figure>
   );
@@ -820,5 +838,372 @@ export function QuotaRing({ percent, label, caption }: { percent: number; label:
         {caption ? <div className="small muted">{caption}</div> : null}
       </div>
     </div>
+  );
+}
+
+/**
+ * The rendered width of an element, kept current with a ResizeObserver.
+ * Zero until measured (and always in environments without ResizeObserver),
+ * so callers must treat 0 as "unknown" and render their wide layout.
+ */
+export function useElementWidth<T extends HTMLElement>(): [(el: T | null) => void, number] {
+  const [width, setWidth] = useState(0);
+  const observer = useRef<ResizeObserver | null>(null);
+  const ref = useCallback((el: T | null) => {
+    observer.current?.disconnect();
+    observer.current = null;
+    if (!el || typeof ResizeObserver === 'undefined') return;
+    observer.current = new ResizeObserver(([entry]) => {
+      if (entry) setWidth(Math.round(entry.contentRect.width));
+    });
+    observer.current.observe(el);
+  }, []);
+  useEffect(() => () => observer.current?.disconnect(), []);
+  return [ref, width];
+}
+
+const MONTHS = ['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec'];
+
+/**
+ * Shorter axis labels for date buckets: "Feb 3" for days within one year,
+ * "Feb 2026" for months. Anything else is shown as it is.
+ */
+export function shortBucketLabels(buckets: readonly string[]): string[] {
+  const day = /^(\d{4})-(\d{2})-(\d{2})$/;
+  const month = /^(\d{4})-(\d{2})$/;
+  if (buckets.length > 0 && buckets.every((b) => day.test(b))) {
+    const oneYear = new Set(buckets.map((b) => b.slice(0, 4))).size === 1;
+    return buckets.map((b) => {
+      const [, y, m, d] = day.exec(b)!;
+      const short = `${MONTHS[Number(m) - 1]} ${Number(d)}`;
+      return oneYear ? short : `${short}, ${y}`;
+    });
+  }
+  const hour = /^(\d{4})-(\d{2})-(\d{2})[T ](\d{2}:\d{2})/;
+  if (buckets.length > 0 && buckets.every((b) => hour.test(b))) {
+    return buckets.map((b) => {
+      const [, , m, d, hm] = hour.exec(b)!;
+      return `${MONTHS[Number(m) - 1]} ${Number(d)} ${hm}`;
+    });
+  }
+  if (buckets.length > 0 && buckets.every((b) => month.test(b))) {
+    return buckets.map((b) => {
+      const [, y, m] = month.exec(b)!;
+      return `${MONTHS[Number(m) - 1]} ${y}`;
+    });
+  }
+  return [...buckets];
+}
+
+/**
+ * Which labels fit along an axis `width` px wide: always the first and the
+ * last, plus evenly spaced ones in between that keep `gap` px apart.
+ */
+export function axisTickIndexes(count: number, width: number, labelWidth: number, gap = 8): number[] {
+  if (count <= 0) return [];
+  if (count === 1) return [0];
+  const per = labelWidth + gap;
+  const fit = width > 0 ? Math.max(2, Math.floor((width + gap) / per)) : 2;
+  if (fit >= count) return Array.from({ length: count }, (_, i) => i);
+  const step = Math.ceil((count - 1) / (fit - 1));
+  const picked: number[] = [];
+  for (let i = 0; i < count - 1; i += step) picked.push(i);
+  // Keep the last label; drop the one before it when the two would touch.
+  const last = picked[picked.length - 1]!;
+  if (picked.length > 1 && (count - 1 - last) * (width / count) < per) picked.pop();
+  picked.push(count - 1);
+  return picked;
+}
+
+/**
+ * X-axis labels under a chart. `at(i)` is the label's centre as a fraction
+ * of the plot width; labels at the edges align to the edge so none spill
+ * out of the chart.
+ */
+export function XAxisLabels({
+  labels,
+  titles,
+  at,
+}: {
+  labels: string[];
+  titles?: string[];
+  at: (index: number) => number;
+}): ReactNode {
+  const [ref, width] = useElementWidth<HTMLDivElement>();
+  // Approximate label width from the longest label at the small text size.
+  const labelWidth = Math.max(...labels.map((l) => l.length), 1) * 7 + 4;
+  const ticks = axisTickIndexes(labels.length, width, labelWidth);
+  if (!width) {
+    return (
+      <div ref={ref} className="row-between small muted chart-x-axis" style={{ marginTop: 6 }}>
+        <span title={titles?.[0]}>{labels[0]}</span>
+        {labels.length > 1 && <span title={titles?.[labels.length - 1]}>{labels[labels.length - 1]}</span>}
+      </div>
+    );
+  }
+  return (
+    <div ref={ref} className="small muted chart-x-axis" style={{ position: 'relative', height: '1.5em', marginTop: 6 }}>
+      {ticks.map((i) => {
+        const centre = at(i) * width;
+        const left = centre - labelWidth / 2;
+        const align = left < 0 ? 'left' : left + labelWidth > width ? 'right' : 'center';
+        return (
+          <span
+            key={i}
+            data-tick={i}
+            title={titles?.[i]}
+            style={{
+              position: 'absolute',
+              top: 0,
+              whiteSpace: 'nowrap',
+              ...(align === 'left'
+                ? { left: 0 }
+                : align === 'right'
+                  ? { right: 0 }
+                  : { left: centre, transform: 'translateX(-50%)' }),
+            }}
+          >
+            {labels[i]}
+          </span>
+        );
+      })}
+    </div>
+  );
+}
+
+const LEGEND_STYLE = {
+  listStyle: 'none',
+  margin: '8px 0 0',
+  padding: 0,
+  display: 'flex',
+  flexWrap: 'wrap',
+  gap: '6px 16px',
+} as const;
+const LEGEND_ITEM = { display: 'flex', alignItems: 'center', gap: 6, minWidth: 0, maxWidth: '100%' } as const;
+
+/** One stacked layer of a StackedBarChart or one part of a ShareBar. */
+export interface BarLayer {
+  key: string;
+  label: string;
+  /** One value per bucket (StackedBarChart) or a single value (ShareBar). */
+  values: number[];
+}
+
+// Fill patterns pair with color so neighbouring parts differ without hue.
+const PATTERNS = ['', 'diagonal', 'dots', 'cross', 'vertical', 'horizontal', 'back', 'grid'];
+
+function patternCss(index: number): string | undefined {
+  const ink = 'color-mix(in srgb, var(--janus-color-bg-canvas) 55%, transparent)';
+  switch (PATTERNS[index % PATTERNS.length]) {
+    case 'diagonal':
+      return `repeating-linear-gradient(45deg, ${ink} 0 2px, transparent 2px 6px)`;
+    case 'dots':
+      return `radial-gradient(${ink} 1.2px, transparent 1.4px) 0 0 / 6px 6px`;
+    case 'cross':
+      return `repeating-linear-gradient(45deg, ${ink} 0 1px, transparent 1px 6px), repeating-linear-gradient(-45deg, ${ink} 0 1px, transparent 1px 6px)`;
+    case 'vertical':
+      return `repeating-linear-gradient(90deg, ${ink} 0 2px, transparent 2px 6px)`;
+    case 'horizontal':
+      return `repeating-linear-gradient(0deg, ${ink} 0 2px, transparent 2px 6px)`;
+    case 'back':
+      return `repeating-linear-gradient(-45deg, ${ink} 0 2px, transparent 2px 6px)`;
+    case 'grid':
+      return `repeating-linear-gradient(0deg, ${ink} 0 1px, transparent 1px 6px), repeating-linear-gradient(90deg, ${ink} 0 1px, transparent 1px 6px)`;
+    default:
+      return undefined;
+  }
+}
+
+/** A legend swatch with the layer's color and pattern. */
+export function LayerSwatch({ index }: { index: number }): ReactNode {
+  return (
+    <span
+      aria-hidden="true"
+      data-pattern={PATTERNS[index % PATTERNS.length] || 'solid'}
+      style={{
+        width: 14,
+        height: 14,
+        borderRadius: 3,
+        flex: 'none',
+        backgroundColor: seriesColor(index),
+        backgroundImage: patternCss(index),
+      }}
+    />
+  );
+}
+
+/**
+ * Stacked bars over time buckets: each bucket's bar is split into its
+ * layers, bottom-up in array order. Every layer has a color and a fill
+ * pattern; exact values are in each part's tooltip and in the table view.
+ */
+export function StackedBarChart({
+  buckets,
+  layers,
+  label,
+  height = 200,
+  format = (value) => formatNumber(value, { compact: true }),
+}: {
+  /** Bucket labels along the x axis, in order. */
+  buckets: string[];
+  layers: BarLayer[];
+  label: string;
+  height?: number;
+  format?: (value: number) => string;
+}): ReactNode {
+  const patternBase = useId().replace(/:/g, '');
+  const totals = buckets.map((_, i) => layers.reduce((sum, layer) => sum + Math.max(0, layer.values[i] ?? 0), 0));
+  const peak = Math.max(0, ...totals);
+  if (buckets.length === 0 || layers.length === 0 || peak <= 0) {
+    return <p className="small muted">Nothing to chart for this period.</p>;
+  }
+  const max = niceAxisMax(peak);
+  const slot = 100 / buckets.length;
+  const barWidth = slot * (buckets.length > 40 ? 0.9 : 0.7);
+  const svgPattern = (index: number) => {
+    const kind = PATTERNS[index % PATTERNS.length];
+    if (!kind) return null;
+    const id = `${patternBase}-p${index}`;
+    const line = { stroke: 'var(--janus-color-bg-canvas)', strokeOpacity: 0.55, strokeWidth: 1 };
+    return (
+      <pattern key={id} id={id} patternUnits="userSpaceOnUse" width="6" height="6">
+        <rect width="6" height="6" fill={seriesColor(index)} />
+        {kind === 'dots' ? (
+          <circle cx="3" cy="3" r="1.2" fill="var(--janus-color-bg-canvas)" fillOpacity="0.55" />
+        ) : kind === 'vertical' ? (
+          <line x1="3" y1="0" x2="3" y2="6" {...line} />
+        ) : kind === 'horizontal' ? (
+          <line x1="0" y1="3" x2="6" y2="3" {...line} />
+        ) : kind === 'back' ? (
+          <line x1="0" y1="0" x2="6" y2="6" {...line} />
+        ) : kind === 'grid' || kind === 'cross' ? (
+          <>
+            <line x1="0" y1="0" x2="6" y2="6" {...line} />
+            <line x1="6" y1="0" x2="0" y2="6" {...line} />
+          </>
+        ) : (
+          <line x1="0" y1="6" x2="6" y2="0" {...line} />
+        )}
+      </pattern>
+    );
+  };
+  return (
+    <figure style={{ margin: 0 }} className="stacked-bar-chart">
+      <figcaption className="sr-only">
+        {label}: {buckets.length} periods, split by {layers.map((l) => l.label).join(', ')}. Largest period total {format(peak)}.
+      </figcaption>
+      <ChartScale max={max} metric="requests" height={height} format={format}>
+        <svg
+          viewBox="0 0 100 100"
+          preserveAspectRatio="none"
+          style={{ width: '100%', height, display: 'block' }}
+          role="img"
+          aria-label={label}
+        >
+          <defs>{layers.map((_, i) => svgPattern(i))}</defs>
+          {[25, 50, 75].map((y) => (
+            <line key={y} x1="0" y1={y} x2="100" y2={y} stroke="var(--janus-chart-grid)" strokeWidth="0.3" />
+          ))}
+          {buckets.map((bucket, i) => {
+            let base = 100;
+            return (
+              <g key={bucket} data-bucket={bucket}>
+                {layers.map((layer, j) => {
+                  const value = Math.max(0, layer.values[i] ?? 0);
+                  if (value <= 0) return null;
+                  const h = (value / max) * 92;
+                  base -= h;
+                  const kind = PATTERNS[j % PATTERNS.length];
+                  return (
+                    <rect
+                      key={layer.key}
+                      data-series={layer.key}
+                      x={i * slot + (slot - barWidth) / 2}
+                      y={base}
+                      width={barWidth}
+                      height={h}
+                      fill={kind ? `url(#${patternBase}-p${j})` : seriesColor(j)}
+                    >
+                      <title>
+                        {bucket} · {layer.label}: {format(value)}
+                      </title>
+                    </rect>
+                  );
+                })}
+              </g>
+            );
+          })}
+        </svg>
+        <XAxisLabels labels={shortBucketLabels(buckets)} titles={buckets} at={(i) => (i + 0.5) / buckets.length} />
+      </ChartScale>
+      <ul className="chart-legend small" aria-label="Chart series" style={LEGEND_STYLE}>
+        {layers.map((layer, i) => (
+          <li key={layer.key} style={LEGEND_ITEM}>
+            <LayerSwatch index={i} />
+            <span className="truncate" title={layer.label}>
+              {layer.label}
+            </span>
+          </li>
+        ))}
+      </ul>
+    </figure>
+  );
+}
+
+/**
+ * Share of the total: one 100% bar split into parts, with every part's share
+ * and value written out in the legend.
+ */
+export function ShareBar({
+  parts,
+  label,
+  format = (value) => formatNumber(value, { compact: true }),
+}: {
+  parts: { key: string; label: string; value: number }[];
+  label: string;
+  format?: (value: number) => string;
+}): ReactNode {
+  const positive = parts.filter((p) => p.value > 0);
+  const total = positive.reduce((sum, p) => sum + p.value, 0);
+  if (total <= 0) return <p className="small muted">Nothing to chart for this period.</p>;
+  const percent = (value: number) => {
+    const p = (value / total) * 100;
+    return `${p > 0 && p < 1 ? '<1' : new Intl.NumberFormat('en-US', { maximumFractionDigits: 0 }).format(p)}%`;
+  };
+  return (
+    <figure style={{ margin: 0 }} className="share-bar">
+      <div
+        role="img"
+        aria-label={`${label}: ${positive.map((p) => `${p.label} ${percent(p.value)}`).join(', ')}`}
+        style={{ display: 'flex', height: 28, borderRadius: 6, overflow: 'hidden', background: 'var(--janus-color-bg-sunken)' }}
+      >
+        {positive.map((p, i) => (
+          <span
+            key={p.key}
+            data-share={p.key}
+            title={`${p.label}: ${percent(p.value)} (${format(p.value)})`}
+            style={{
+              width: `${(p.value / total) * 100}%`,
+              backgroundColor: seriesColor(i),
+              backgroundImage: patternCss(i),
+              borderRight: i < positive.length - 1 ? '1px solid var(--janus-color-bg-canvas)' : undefined,
+            }}
+          />
+        ))}
+      </div>
+      <ul className="chart-legend small" aria-label={`${label} parts`} style={LEGEND_STYLE}>
+        {positive.map((p, i) => (
+          <li key={p.key} style={LEGEND_ITEM}>
+            <LayerSwatch index={i} />
+            <span className="truncate" title={p.label}>
+              {p.label}
+            </span>
+            <span className="num muted">
+              {percent(p.value)} · {format(p.value)}
+            </span>
+          </li>
+        ))}
+      </ul>
+    </figure>
   );
 }

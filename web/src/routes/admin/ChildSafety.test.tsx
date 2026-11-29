@@ -84,6 +84,16 @@ function doc(over: Partial<FamilyDoc> = {}): FamilyDoc {
 function mount(d: FamilyDoc) {
   mocked.get.mockImplementation(async (path: string) => {
     if (path === '/api/v1/admin/child-safety') return d as never;
+    if (path === '/api/v1/admin/image-safety')
+      return {
+        settings: { classifier_model_id: '' },
+        classifiers: [],
+        categories: [],
+        classifier: '',
+        state: 'not_configured',
+        child_defaults: [],
+        adult_defaults: [],
+      } as never;
     if (path.startsWith('/api/v1/admin/users')) return { users: [{ id: 'kid-1', name: 'Kid One', email: 'k@x' }] } as never;
     if (path.startsWith('/api/v1/admin/models'))
       return { models: [{ id: 'mdl-1', name: 'gpt-x', display_name: 'Big Brain', upstream_name: 'openai' }] } as never;

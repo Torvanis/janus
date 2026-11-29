@@ -224,6 +224,9 @@ func tableColumns(cols []Column, rows []Row) []Column {
 // csvTable picks the report's primary table: the main grouped result, or the
 // first grouped section when a template has no main rows.
 func csvTable(r Result) ([]Column, []Row) {
+	if i, ok := FinanceCSVSection(r); ok {
+		return r.Sections[i].Columns, r.Sections[i].Rows
+	}
 	if len(r.Columns) > 0 {
 		return r.Columns, r.Rows
 	}
@@ -257,11 +260,7 @@ func exportCSV(w io.Writer, r Result) error {
 				line[i] = safeCSV(s)
 				continue
 			}
-			v := row.Values[col.Key]
-			if v != nil && strings.EqualFold(col.Unit, "ratio") {
-				pct := *v * 100
-				v = &pct
-			}
+			v := csvNumber(row.Values[col.Key], col.Unit)
 			line[i] = value(v)
 		}
 		if err := c.Write(line); err != nil {
@@ -270,6 +269,22 @@ func exportCSV(w io.Writer, r Result) error {
 	}
 	c.Flush()
 	return c.Error()
+}
+
+// csvNumber writes ratios as percentages and rate changes as points.
+func csvNumber(v *float64, unit string) *float64 {
+	if v == nil {
+		return nil
+	}
+	switch strings.ToLower(unit) {
+	case "ratio":
+		pct := *v * 100
+		return &pct
+	case unitRatioPoints:
+		pts := ratePoints(*v, unit)
+		return &pts
+	}
+	return v
 }
 
 func csvHeader(c Column) string {
@@ -302,15 +317,16 @@ const (
 	xsDate
 	xsMuted
 	xsSubtitle
+	xsPoints
 )
 
 const xlsxStyles = `<?xml version="1.0" encoding="UTF-8"?><styleSheet xmlns="` + spreadsheetNS + `">` +
-	`<numFmts count="6"><numFmt numFmtId="164" formatCode="#,##0"/><numFmt numFmtId="165" formatCode="&quot;$&quot;#,##0.00"/><numFmt numFmtId="166" formatCode="0.0%"/><numFmt numFmtId="167" formatCode="#,##0.00"/><numFmt numFmtId="168" formatCode="#,##0&quot; ms&quot;"/><numFmt numFmtId="169" formatCode="mmm d, yyyy"/></numFmts>` +
+	`<numFmts count="7"><numFmt numFmtId="164" formatCode="#,##0"/><numFmt numFmtId="165" formatCode="&quot;$&quot;#,##0.00"/><numFmt numFmtId="166" formatCode="0.0%"/><numFmt numFmtId="167" formatCode="#,##0.00"/><numFmt numFmtId="168" formatCode="#,##0&quot; ms&quot;"/><numFmt numFmtId="169" formatCode="mmm d, yyyy"/><numFmt numFmtId="170" formatCode="+0.0&quot; points&quot;;-0.0&quot; points&quot;;0.0&quot; points&quot;"/></numFmts>` +
 	`<fonts count="5"><font><sz val="11"/><name val="Calibri"/><family val="2"/></font><font><b/><sz val="11"/><color rgb="FF1F2937"/><name val="Calibri"/><family val="2"/></font><font><b/><sz val="16"/><color rgb="FF312E81"/><name val="Calibri"/><family val="2"/></font><font><sz val="10"/><color rgb="FF5F6786"/><name val="Calibri"/><family val="2"/></font><font><b/><sz val="12"/><color rgb="FF312E81"/><name val="Calibri"/><family val="2"/></font></fonts>` +
 	`<fills count="3"><fill><patternFill patternType="none"/></fill><fill><patternFill patternType="gray125"/></fill><fill><patternFill patternType="solid"><fgColor rgb="FFEEEDFC"/><bgColor indexed="64"/></patternFill></fill></fills>` +
 	`<borders count="2"><border><left/><right/><top/><bottom/><diagonal/></border><border><left/><right/><top/><bottom style="thin"><color rgb="FFA5A1F0"/></bottom><diagonal/></border></borders>` +
 	`<cellStyleXfs count="1"><xf numFmtId="0" fontId="0" fillId="0" borderId="0"/></cellStyleXfs>` +
-	`<cellXfs count="13">` +
+	`<cellXfs count="14">` +
 	`<xf numFmtId="0" fontId="0" fillId="0" borderId="0" xfId="0"><alignment vertical="top"/></xf>` +
 	`<xf numFmtId="0" fontId="1" fillId="2" borderId="1" xfId="0" applyFont="1" applyFill="1" applyBorder="1" applyAlignment="1"><alignment vertical="center" wrapText="1"/></xf>` +
 	`<xf numFmtId="164" fontId="0" fillId="0" borderId="0" xfId="0" applyNumberFormat="1"/>` +
@@ -324,6 +340,7 @@ const xlsxStyles = `<?xml version="1.0" encoding="UTF-8"?><styleSheet xmlns="` +
 	`<xf numFmtId="169" fontId="0" fillId="0" borderId="0" xfId="0" applyNumberFormat="1" applyAlignment="1"><alignment horizontal="left"/></xf>` +
 	`<xf numFmtId="0" fontId="3" fillId="0" borderId="0" xfId="0" applyFont="1" applyAlignment="1"><alignment vertical="top" wrapText="1"/></xf>` +
 	`<xf numFmtId="0" fontId="4" fillId="0" borderId="0" xfId="0" applyFont="1"/>` +
+	`<xf numFmtId="170" fontId="0" fillId="0" borderId="0" xfId="0" applyNumberFormat="1"/>` +
 	`</cellXfs><cellStyles count="1"><cellStyle name="Normal" xfId="0" builtinId="0"/></cellStyles></styleSheet>`
 
 type xcell struct {
@@ -351,6 +368,8 @@ func unitStyle(unit string, integral bool) int {
 		return xsUSD
 	case "ratio":
 		return xsPercent
+	case unitRatioPoints, unitPoints:
+		return xsPoints
 	case "ms":
 		return xsMillis
 	case "count", "tokens", "requests":
@@ -377,6 +396,9 @@ func numberCell(v *float64, unit string, integral bool) xcell {
 	case "percent", "%":
 		n /= 100
 		style = xsPercent
+	case unitRatioPoints, unitPoints:
+		// Stored as points (6.0), shown "+6.0 points".
+		n = ratePoints(n, unit)
 	case "eur":
 		return xcell{text: formatValue(v, unit), style: xsText}
 	}
@@ -483,7 +505,9 @@ func comparisonSheet(name string, r Result, s Section) xsheet {
 			}
 		}
 		change := xcell{}
-		if l.Change != nil {
+		if pts, ok := comparisonPoints(r, l.Key); ok {
+			change = num(pts, xsPoints)
+		} else if l.Change != nil {
 			change = num(*l.Change, xsPercent)
 		}
 		sh.rows = append(sh.rows, []xcell{txt(l.Label, xsText), change, flag})
@@ -541,6 +565,8 @@ func summarySheet(r Result) xsheet {
 		switch {
 		case unreliable:
 			change = txt("Not assessed", xsMuted)
+		case cur != nil && prev != nil && rateUnit(c.Unit):
+			change = num(ratePoints(*cur-*prev, c.Unit), xsPoints)
 		case cur != nil && prev != nil && *prev != 0:
 			change = num((*cur-*prev)/math.Abs(*prev), xsPercent)
 		case cur != nil && prev != nil && *cur == *prev:
@@ -589,7 +615,7 @@ func aboutLines(r Result) []string {
 		"The period includes its start and excludes its end. Days are calendar days in the report time zone.",
 		"Blank or \"Unavailable\" means the value was not recorded. It is never the same as zero.",
 		"Costs are the amounts recorded at request time. They are not repriced at today's rates.",
-		"Rates such as success rate and cache hit rate are shown as percentages.",
+		"Rates such as success rate and cache hit rate are shown as percentages; changes in them are in percentage points.",
 		"Percentiles and distinct counts (such as active users) cannot be added across rows.",
 	}
 	switch r.Definition.GroupMode {
@@ -669,57 +695,104 @@ func worksheet(sh xsheet) (string, error) {
 		return "", fmt.Errorf("XLSX row limit exceeded")
 	}
 	var b strings.Builder
+	sw := sheetWriter{w: &b, sh: sh}
+	sw.open()
+	for _, record := range sh.rows {
+		if err := sw.row(record); err != nil {
+			return "", err
+		}
+	}
+	sw.close()
+	return b.String(), sw.err
+}
+
+// sheetWriter writes one worksheet part row by row, so large tables stream
+// into the XLSX archive instead of being built in memory.
+type sheetWriter struct {
+	w   io.Writer
+	sh  xsheet
+	n   int
+	err error
+}
+
+func (s *sheetWriter) write(str string) {
+	if s.err == nil {
+		_, s.err = io.WriteString(s.w, str)
+	}
+}
+
+func (s *sheetWriter) open() {
+	var b strings.Builder
 	b.WriteString(`<?xml version="1.0" encoding="UTF-8"?><worksheet xmlns="` + spreadsheetNS + `"><sheetViews><sheetView workbookViewId="0" showGridLines="0">`)
-	if sh.freezeRow > 0 {
-		fmt.Fprintf(&b, `<pane ySplit="%d" topLeftCell="A%d" activePane="bottomLeft" state="frozen"/>`, sh.freezeRow, sh.freezeRow+1)
+	if s.sh.freezeRow > 0 {
+		fmt.Fprintf(&b, `<pane ySplit="%d" topLeftCell="A%d" activePane="bottomLeft" state="frozen"/>`, s.sh.freezeRow, s.sh.freezeRow+1)
 	}
 	b.WriteString(`</sheetView></sheetViews><sheetFormatPr defaultRowHeight="15"/>`)
-	if len(sh.widths) > 0 {
+	if len(s.sh.widths) > 0 {
 		b.WriteString(`<cols>`)
-		for i, w := range sh.widths {
+		for i, w := range s.sh.widths {
 			fmt.Fprintf(&b, `<col min="%d" max="%d" width="%.1f" customWidth="1"/>`, i+1, i+1, w)
 		}
 		b.WriteString(`</cols>`)
 	}
 	b.WriteString(`<sheetData>`)
-	for i, record := range sh.rows {
-		if len(record) > 16384 {
-			return "", fmt.Errorf("XLSX column limit exceeded")
-		}
-		if i+1 == sh.tableHeader {
-			fmt.Fprintf(&b, `<row r="%d" ht="20" customHeight="1">`, i+1)
-		} else {
-			fmt.Fprintf(&b, `<row r="%d">`, i+1)
-		}
-		for j, c := range record {
-			ref := cellRef(j, i+1)
-			switch {
-			case c.num != nil:
-				fmt.Fprintf(&b, `<c r="%s" s="%d"><v>%s</v></c>`, ref, c.style, strconv.FormatFloat(*c.num, 'g', -1, 64))
-			case c.text != "":
-				if len(utf16.Encode([]rune(c.text))) > 32767 {
-					return "", fmt.Errorf("XLSX cell exceeds 32767 characters")
-				}
-				fmt.Fprintf(&b, `<c r="%s" s="%d" t="inlineStr"><is><t xml:space="preserve">%s</t></is></c>`, ref, c.style, xmlText(c.text))
-			case c.style != xsText:
-				fmt.Fprintf(&b, `<c r="%s" s="%d"/>`, ref, c.style)
+	s.write(b.String())
+}
+
+func (s *sheetWriter) row(record []xcell) error {
+	if s.err != nil {
+		return s.err
+	}
+	if len(record) > 16384 {
+		s.err = fmt.Errorf("XLSX column limit exceeded")
+		return s.err
+	}
+	s.n++
+	if s.n > 1048576 {
+		s.err = fmt.Errorf("XLSX row limit exceeded")
+		return s.err
+	}
+	var b strings.Builder
+	if s.n == s.sh.tableHeader {
+		fmt.Fprintf(&b, `<row r="%d" ht="20" customHeight="1">`, s.n)
+	} else {
+		fmt.Fprintf(&b, `<row r="%d">`, s.n)
+	}
+	for j, c := range record {
+		ref := cellRef(j, s.n)
+		switch {
+		case c.num != nil:
+			fmt.Fprintf(&b, `<c r="%s" s="%d"><v>%s</v></c>`, ref, c.style, strconv.FormatFloat(*c.num, 'g', -1, 64))
+		case c.text != "":
+			if len(utf16.Encode([]rune(c.text))) > 32767 {
+				s.err = fmt.Errorf("XLSX cell exceeds 32767 characters")
+				return s.err
 			}
+			fmt.Fprintf(&b, `<c r="%s" s="%d" t="inlineStr"><is><t xml:space="preserve">%s</t></is></c>`, ref, c.style, xmlText(c.text))
+		case c.style != xsText:
+			fmt.Fprintf(&b, `<c r="%s" s="%d"/>`, ref, c.style)
 		}
-		b.WriteString(`</row>`)
 	}
+	b.WriteString(`</row>`)
+	s.write(b.String())
+	return s.err
+}
+
+func (s *sheetWriter) close() {
+	var b strings.Builder
 	b.WriteString(`</sheetData>`)
-	if sh.filter != "" {
-		b.WriteString(`<autoFilter ref="` + sh.filter + `"/>`)
+	if s.sh.filter != "" {
+		b.WriteString(`<autoFilter ref="` + s.sh.filter + `"/>`)
 	}
-	if len(sh.merges) > 0 {
-		fmt.Fprintf(&b, `<mergeCells count="%d">`, len(sh.merges))
-		for _, m := range sh.merges {
+	if len(s.sh.merges) > 0 {
+		fmt.Fprintf(&b, `<mergeCells count="%d">`, len(s.sh.merges))
+		for _, m := range s.sh.merges {
 			b.WriteString(`<mergeCell ref="` + m + `"/>`)
 		}
 		b.WriteString(`</mergeCells>`)
 	}
 	b.WriteString(`<pageMargins left="0.5" right="0.5" top="0.6" bottom="0.6" header="0.3" footer="0.3"/><pageSetup orientation="landscape" fitToWidth="1" fitToHeight="0"/></worksheet>`)
-	return b.String(), nil
+	s.write(b.String())
 }
 
 func exportXLSX(w io.Writer, r Result) error {
@@ -742,7 +815,17 @@ func exportXLSX(w io.Writer, r Result) error {
 			sheets = append(sheets, tableSheet(name, s.Columns, s.Rows, s.Notes))
 		}
 	}
+	pivots, err := pivotSheets(r, InlineRows(r), used)
+	if err != nil {
+		return err
+	}
+	sheets = append(sheets, pivots...)
 	sheets = append(sheets, aboutSheet(r))
+	return writeWorkbook(w, r, sheets)
+}
+
+// writeWorkbook writes sheets as one XLSX document titled after r.
+func writeWorkbook(w io.Writer, r Result, sheets []xsheet) error {
 	// Build fully before writing, so limit errors cannot produce a partial artifact.
 	files := map[string]string{}
 	order := []string{}

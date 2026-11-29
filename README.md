@@ -12,8 +12,28 @@ to every client.
 - **Personal and team workspaces:** users see their own access and team
   memberships; administrators manage teams and CSV imports under
   **Administration → People → Teams**, alongside Users and Groups.
-- **Usage and reporting:** request, token, cost, latency, and quota views, with
-  saved reports and exportable results.
+- **Usage and reporting:** request, token, cost, latency, and quota views;
+  usage, spend, forecast, chargeback, reliability and safety reports from
+  templates or a builder (calculated columns, pivots, comparisons,
+  drill-down), answered from hourly summaries in a fair queue with progress,
+  and scheduled to people by email or webhook.
+- **Quotas:** token, spend and request quotas, plus media quotas on images,
+  video minutes, sound and transcription minutes (or their spend) that refuse
+  a request before anything is made.
+- **Janus Chat:** attachments, web search and tools, images (including
+  editing and combining pictures), video, music and searching your past
+  chats. Janus can be installed on a phone or desktop as an app (it needs
+  HTTPS with a certificate the browser trusts).
+- **Coding tools on vendor plans:** an optional inspecting proxy
+  (`JANUS_INSPECT_PROXY_ADDR`) records and applies Security Gateway policies to
+  Claude Code, Codex, Gemini CLI and similar tools signed in with a vendor
+  plan, and each group can be blocked from them; built-in tool checks do the
+  same through the tools' own hooks, without a proxy. Gemini CLI and Google
+  SDKs can also call Janus directly on the native Gemini API (`/v1beta`).
+- **Self-hosted media engines:** image, video and speech engines (vLLM-Omni,
+  SGLang Diffusion, LocalAI, ComfyUI workflow templates) are discovered,
+  metered and checked, with video jobs and generated files kept by Janus
+  (90 days, 2 GB per person by default) and image and video safety checks.
 - **Security controls:** configurable policies and classifier integrations,
   findings, and explicitly enabled troubleshooting captures.
 - **Identity:** local accounts with optional TOTP, OIDC, directory integration,
@@ -23,17 +43,17 @@ to every client.
 
 Product information and licensing: [janusedge.com](https://janusedge.com).
 
-## Release 2026.11.2
+## Release 2026.11.3
 
-Versions use **YEAR.MONTH.RELEASE_NUMBER**. The release tag is `v2026.11.2`.
+Versions use **YEAR.MONTH.RELEASE_NUMBER**. The release tag is `v2026.11.3`.
 
 - [Releases and downloads](https://github.com/torvanis/janus/releases)
-- Container: `ghcr.io/torvanis/janus:2026.11.2` (public, Linux amd64/arm64); alternatively build locally using the Dockerfile below.
-- [Linux server installer and architecture archives](https://github.com/Torvanis/janus/releases/tag/v2026.11.2): see [Install on a Linux server](#install-on-a-linux-server)
+- Container: `ghcr.io/torvanis/janus:2026.11.3` (public, Linux amd64/arm64); alternatively build locally using the Dockerfile below.
+- [Linux server installer and architecture archives](https://github.com/Torvanis/janus/releases/tag/v2026.11.3): see [Install on a Linux server](#install-on-a-linux-server)
 - [Helm chart installation guide](charts/janus-helm-chart/README.md): bundled single-instance PostgreSQL by default, existing PostgreSQL, or SQLite **for evaluation only**.
-- [Download Helm chart 2026.11.2](https://github.com/Torvanis/janus/releases/download/v2026.11.2/janus-helm-chart-2026.11.2.tgz)
-- Offline container images for air-gapped installs: `janus-container-image-2026.11.2-linux-amd64.tar` and `janus-container-image-2026.11.2-linux-arm64.tar` on the [release page](https://github.com/Torvanis/janus/releases/tag/v2026.11.2) (`docker load -i` or `podman load -i`).
-- **Janus FIPS edition** (Business): `ghcr.io/torvanis/janus:2026.11.2-fips`, plus `janus-fips_2026.11.2_linux_<arch>.tar.gz` and `janus-fips-container-image-2026.11.2-linux-<arch>.tar` on the release page. See [FIPS edition and STIG profile](#fips-edition-and-stig-profile).
+- [Download Helm chart 2026.11.3](https://github.com/Torvanis/janus/releases/download/v2026.11.3/janus-helm-chart-2026.11.3.tgz)
+- Offline container images for air-gapped installs: `janus-container-image-2026.11.3-linux-amd64.tar` and `janus-container-image-2026.11.3-linux-arm64.tar` on the [release page](https://github.com/Torvanis/janus/releases/tag/v2026.11.3) (`docker load -i` or `podman load -i`).
+- **Janus FIPS edition** (Business): `ghcr.io/torvanis/janus:2026.11.3-fips`, plus `janus-fips_2026.11.3_linux_<arch>.tar.gz` and `janus-fips-container-image-2026.11.3-linux-<arch>.tar` on the release page. See [FIPS edition and STIG profile](#fips-edition-and-stig-profile).
 - [Release notes](CHANGELOG.md)
 
 Use a versioned image or an immutable digest rather than an unpinned tag.
@@ -44,7 +64,7 @@ On any systemd distribution (tested on Ubuntu 24.04 and Rocky Linux 9) with
 Python 3.9+ and openssl:
 
 ```sh
-curl -fLO https://github.com/Torvanis/janus/releases/download/v2026.11.2/install.py
+curl -fLO https://github.com/Torvanis/janus/releases/download/v2026.11.3/install.py
 sudo python3 install.py --admin-email you@example.com --hostname ai.example.com
 ```
 
@@ -62,11 +82,11 @@ PostgreSQL and offline installation: [deploy/README.md](deploy/README.md#linux-s
 
 ## Quick start with a container
 
-Requires Docker and OpenSSL. Pull `ghcr.io/torvanis/janus:2026.11.2` or build
+Requires Docker and OpenSSL. Pull `ghcr.io/torvanis/janus:2026.11.3` or build
 the image from a checkout of this release (see Build from source):
 
 ```sh
-docker build -t janus:2026.11.2 .
+docker build -t janus:2026.11.3 .
 ```
 
 This starts a **local evaluation** instance;
@@ -85,7 +105,7 @@ docker run -d --name janus \
   --env-file janus.env \
   -e JANUS_PUBLIC_URL=http://localhost:8080 \
   -v janus-data:/data \
-  janus:2026.11.2
+  janus:2026.11.3
 ```
 
 Open **http://localhost:8080** and create the first administrator. There is no
@@ -141,6 +161,12 @@ Janus reads configuration from environment variables. Common settings:
 | `JANUS_PRICE_CATALOG_KEYS` | Extra trusted Ed25519 public keys for catalogs you sign yourself, base64, comma-separated. `janus-price-catalog` (in `cmd/`) builds, signs and verifies catalogs. |
 | `JANUS_PERFORMANCE_MODE` | Business: batch usage writes for the busiest gateways (see below). Defaults to `false`. |
 | `JANUS_DB_MAX_CONNS` | PostgreSQL connections per replica; defaults to 25. Keep replicas × this well under the server's `max_connections`. |
+| `JANUS_REPORT_WORKERS` | Report runs this replica executes at once; defaults to 1. `0` means this replica runs no reports (when separate report-worker replicas do). |
+| `JANUS_REPORT_MAX_CONCURRENT`, `JANUS_REPORT_SCHEDULE_SLOTS` | Report runs executing at once across every replica (defaults to 2, enforced in the database; set the same value everywhere), and how many of those slots prefer scheduled reports (defaults to 1; at least one slot always stays for reports started by hand). |
+| `JANUS_REPORT_RUN_TIMEOUT`, `JANUS_REPORT_EXPORT_TTL` | Longest time one report run may take before it fails (defaults to `10m`; 30s to 24h), and how long a saved report export is kept (defaults to `720h`; 1h to 366 days). |
+| `JANUS_REPORT_EXECUTOR` | `planner` (default) splits each report run into resumable time-window chunks with progress and an estimate of the time left; `single` runs each as one query (the previous behavior, for rollback). |
+| `GOMEMLIMIT` | Go soft memory limit. Unset, Janus uses 85% of the container memory limit (cgroup v2 `memory.max` or v1 `memory.limit_in_bytes`) when one is set. |
+| `JANUS_INSPECT_PROXY_ADDR` | Preview: HTTP CONNECT listener of the inspecting proxy for AI subscription tools (for example `:3128`); empty (default) leaves it off. Requires `JANUS_INSPECT_PROXY_CA_CERT` and `JANUS_INSPECT_PROXY_CA_KEY` (PEM files of an intermediate CA, pathlen:0). Optional: `JANUS_INSPECT_PROXY_CA_ROOT` (root people install, served at `/inspect-proxy/ca.pem`), `JANUS_INSPECT_PROXY_PUBLIC_ADDR` (host:port people put in `HTTPS_PROXY`), `JANUS_INSPECT_PROXY_HOSTS` (sites that are opened and checked), `JANUS_INSPECT_PROXY_UNKNOWN_HOSTS` (`tunnel` or `deny`), `JANUS_INSPECT_PROXY_FAIL_MODE` (`closed` or `open`). Guide: `/docs/admin/subscription-tools` in the app. The Helm chart in this repository does not publish the proxy port or mount the CA files. |
 | `JANUS_CHAT_PREVIEW` | **Removed in 2026.11.2.** Janus Chat is on by default and turned on or off in Administration → Chat. The variable is ignored; Janus logs a warning at startup while it is still set, so remove it. |
 | `JANUS_CHAT_AUTO_TITLE` | Lets the chat's model name each conversation (a metered `janus-chat-title` request). Defaults to `true`. |
 | `JANUS_CHAT_MAX_UPLOAD_BYTES` | Largest chat attachment; defaults to 20 MiB and never exceeds the storage limit. |
@@ -178,11 +204,11 @@ prints the edition, the module and the features it restricts. It needs a
 Business, Enterprise or trial license and PostgreSQL (it refuses SQLite).
 
 ```bash
-docker run --rm ghcr.io/torvanis/janus:2026.11.2-fips --fips-status
+docker run --rm ghcr.io/torvanis/janus:2026.11.3-fips --fips-status
 make build-fips            # from source: GOFIPS140=v1.0.0, -tags fips
 ```
 
-With Helm: `--set image.tag=2026.11.2-fips --set image.digest=` (or that
+With Helm: `--set image.tag=2026.11.3-fips --set image.digest=` (or that
 image's digest).
 
 `JANUS_STIG_PROFILE=true` (either edition, Business) applies the documented
@@ -227,7 +253,7 @@ recorded in the Go module files and `web/package-lock.json`.
 ```sh
 git clone https://github.com/torvanis/janus.git
 cd janus
-git checkout v2026.11.2
+git checkout v2026.11.3
 make web-deps
 make verify
 make build

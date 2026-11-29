@@ -76,6 +76,9 @@ const NAMES: Record<string, string> = {
   import: 'Import teams',
   routing: 'Auto-routing',
   chat: 'Chat',
+  'subscription-tools': 'AI subscription tools',
+  setup: 'Device setup',
+  connect: 'Connect a subscription tool',
 };
 
 /** The page's place in the app, on ONE line in the top bar. When it does not

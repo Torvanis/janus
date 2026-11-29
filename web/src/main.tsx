@@ -12,6 +12,12 @@ import { App } from './App';
 import { ToastProvider } from './components/ui';
 import { TooltipLayer } from './components/TooltipLayer';
 import { shouldRetryQuery } from './lib/queryRetry';
+import { captureInstallPrompt, registerServiceWorker } from './lib/pwa';
+
+// Installable web app: hold the browser's install prompt for the app's own
+// offer, and register the app-shell service worker (production builds only).
+captureInstallPrompt();
+registerServiceWorker();
 
 const queryClient = new QueryClient({
   defaultOptions: {

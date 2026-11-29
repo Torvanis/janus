@@ -30,11 +30,22 @@ const (
 	// generative guard judges each conversation turn against the MLCommons
 	// taxonomy and the policy names which categories to enforce.
 	SecgwCheckContentSafety SecgwCheckKind = "content_safety"
+	// SecgwCheckImageSafety judges every picture a model sends back
+	// (/v1/images/*, image parts of chat, Responses and Gemini replies)
+	// with a vision decision model, by image safety category. Replies
+	// only; it cannot redact (a picture has no span to replace), so a
+	// redact mode is saved as block. See image_safety.go.
+	SecgwCheckImageSafety SecgwCheckKind = "image_safety"
+	// SecgwCheckVideoSafety judges every video a model makes (Janus media
+	// jobs when they finish, provider videos as they are relayed) with a
+	// video-capable model, by the image safety categories. Replies only,
+	// observe or block. See video_safety.go.
+	SecgwCheckVideoSafety SecgwCheckKind = "video_safety"
 )
 
 // SecgwCheckKinds lists every kind in a stable order for UIs and validation.
 func SecgwCheckKinds() []SecgwCheckKind {
-	return []SecgwCheckKind{SecgwCheckShape, SecgwCheckSecrets, SecgwCheckPII, SecgwCheckTerms, SecgwCheckPromptInjection, SecgwCheckContentSafety}
+	return []SecgwCheckKind{SecgwCheckShape, SecgwCheckSecrets, SecgwCheckPII, SecgwCheckTerms, SecgwCheckPromptInjection, SecgwCheckContentSafety, SecgwCheckImageSafety, SecgwCheckVideoSafety}
 }
 
 // Modes, fail stances, directions, scopes and actions.
@@ -245,6 +256,13 @@ func (p *SecgwPolicy) Validate() error {
 			return &ValidationError{Field: fmt.Sprintf("checks[%d].kind", i), Message: "check kind " + string(c.Kind) + " appears twice"}
 		}
 		seen[c.Kind] = true
+		if c.Kind == SecgwCheckImageSafety || c.Kind == SecgwCheckVideoSafety {
+			if err := validateImageSafetyCheck(c); err != nil {
+				err.Field = fmt.Sprintf("checks[%d].%s", i, err.Field)
+				return err
+			}
+			continue
+		}
 		switch c.Mode {
 		case "":
 			c.Mode = SecgwModeObserve
@@ -498,6 +516,10 @@ type SecgwViolation struct {
 	ClassifierScore float64   `json:"classifier_score,omitempty"`
 	ClassifierModel string    `json:"classifier_model,omitempty"`
 	CreatedAt       time.Time `json:"created_at"`
+	// Source is the path that found the violation: empty for the /v1
+	// gateway, SecgwSourceInspectProxy for the inspecting proxy (whose
+	// RequestID is an inspect_proxy_event id and UsageEventID is empty).
+	Source string `json:"source,omitempty"`
 	// Resolved at read time for the admin list; never persisted.
 	UserLabel        string `json:"user_label,omitempty"`
 	ServiceTokenName string `json:"service_token_name,omitempty"`

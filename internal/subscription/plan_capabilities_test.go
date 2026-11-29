@@ -26,6 +26,10 @@ func TestPlanDefaultsTable(t *testing.T) {
 		{"xai", "grok-build-0.1", map[string]any{adapter.CapInImage: true, adapter.CapInAudio: false, adapter.CapInVideo: false, adapter.CapTools: true}},
 		// Not documented as chat models taking anything: unknown.
 		{"xai", "grok-imagine-video", map[string]any{}},
+		// Grok Imagine image models edit, up to five pictures (docs.x.ai).
+		{"xai", "grok-imagine-image", map[string]any{adapter.CapImageEdit: true, adapter.CapImageEditMax: int64(5)}},
+		{"xai", "grok-imagine-image-2.0", map[string]any{adapter.CapImageEdit: true, adapter.CapImageEditMax: int64(5)}},
+		{"xai", "grok-2-image", map[string]any{}},
 		// Copilot and Mistral report per model; nothing is assumed.
 		{"copilot", "gpt-4o", map[string]any{}},
 		{"mistral", "mistral-large-latest", map[string]any{}},

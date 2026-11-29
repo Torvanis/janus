@@ -9,6 +9,7 @@ import (
 	"fmt"
 	"github.com/torvanis/janus/internal/safehttp"
 	"io"
+	"math"
 	"net"
 	"net/http"
 	"strconv"
@@ -18,8 +19,10 @@ import (
 
 	"github.com/torvanis/janus/internal/adapter"
 	"github.com/torvanis/janus/internal/authz"
+	"github.com/torvanis/janus/internal/clientid"
 	"github.com/torvanis/janus/internal/config"
 	"github.com/torvanis/janus/internal/endpoints"
+	"github.com/torvanis/janus/internal/mediajob"
 	"github.com/torvanis/janus/internal/quota"
 	"github.com/torvanis/janus/internal/secgw"
 	"github.com/torvanis/janus/internal/secgw/stream"
@@ -87,11 +90,20 @@ func (s *Server) handleProxy(w http.ResponseWriter, r *http.Request) {
 	// The model is read from where the provider will read it, and a body two
 	// parsers could read differently is refused (see model_source.go).
 	reqModel, modelErr := resolveRequestModel(body, bodyOverflows, r)
+	// A native Gemini call names its model in the path, never the body.
+	gemini := geminiCallFrom(r.Context())
+	if gemini != nil && modelErr == nil {
+		reqModel = requestModel{Name: gemini.model}
+	}
 	modelName := reqModel.Name
 
 	event := &store.UsageEvent{
-		ModelName:    truncate(modelName, 256),
-		EndpointPath: truncate(r.URL.Path, 512), HTTPMethod: r.Method,
+		ModelName: truncate(modelName, 256),
+		// The name exactly as the caller sent it. ModelName is overwritten
+		// below with the model that actually serves (an alias's target, a
+		// fallback); this keeps what the client asked for.
+		RequestedModelName: truncate(modelName, 256),
+		EndpointPath:       truncate(r.URL.Path, 512), HTTPMethod: r.Method,
 		Modality:     usage.ModalityForPath(r.URL.Path),
 		RequestBytes: int64(len(body)),
 		UserAgent:    truncate(r.Header.Get("User-Agent"), 1024),
@@ -100,6 +112,9 @@ func (s *Server) handleProxy(w http.ResponseWriter, r *http.Request) {
 		ClientApp:    truncate(clientAppName(r), 120),
 		RequestID:    RequestIDFrom(r.Context()),
 		Streaming:    isStreamingRequest(body),
+	}
+	if gemini != nil {
+		event.Streaming = gemini.method == adapter.GeminiStreamGenerate
 	}
 	stampReportingAdmission(event, r, s.Config.LocalOnly)
 	// Principal attribution. Service-token events deliberately leave user_id
@@ -216,8 +231,15 @@ func (s *Server) handleProxy(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	ownerType, ownerID := objectOwner(user, serviceToken)
+	// Video jobs Janus runs itself are answered from its own record, after
+	// the policy rules and rate limits below (media_jobs.go).
+	mediaJobAnswer, jobModel := s.mediaJobCall(ctx, ep, ownerType, ownerID, modelName)
+	if mediaJobAnswer != nil {
+		modelName = jobModel
+		event.ModelName, event.RequestedModelName = truncate(modelName, 256), truncate(modelName, 256)
+	}
 	var track *objectTrack
-	if (ep.Class == endpoints.Tracked || ep.Creates != "") && !subscription.IsPersonalModel(modelName) {
+	if mediaJobAnswer == nil && (ep.Class == endpoints.Tracked || ep.Creates != "") && !subscription.IsPersonalModel(modelName) {
 		track = &objectTrack{ep: ep, ownerType: ownerType, ownerID: ownerID}
 		switch {
 		case ep.NeedsOwnedObject():
@@ -273,6 +295,7 @@ func (s *Server) handleProxy(w http.ResponseWriter, r *http.Request) {
 			// The object decides which model serves; no model need be named.
 			modelName = pin.RequestedModel
 			event.ModelName = truncate(modelName, 256)
+			event.RequestedModelName = event.ModelName
 		}
 	}
 
@@ -321,6 +344,13 @@ func (s *Server) handleProxy(w http.ResponseWriter, r *http.Request) {
 				"You have exceeded the request rate configured for this endpoint. Wait for the limit to refill and retry.").WithReset(resetAt), event, started)
 			return
 		}
+	}
+	if mediaJobAnswer != nil {
+		// Answered from Janus's own record: no usage row is written, so a
+		// Chat reply's footer must not wait for one.
+		chatCallFrom(ctx).uncount()
+		mediaJobAnswer(w, r)
+		return
 	}
 
 	// 3. Model resolution and grant check.
@@ -371,6 +401,13 @@ func (s *Server) handleProxy(w http.ResponseWriter, r *http.Request) {
 		// alias is used, `resolved.Model` is the underlying model that will serve
 		// and be billed; `resolved.Managed` describes the indirection.
 		resolved, err = s.cachedResolveModel(ctx, modelName)
+		if base, ok := strings.CutSuffix(modelName, geminiCustomToolsSuffix); ok && base != "" && errors.Is(err, store.ErrNotFound) {
+			// Gemini CLI addresses its main model as <model>-customtools
+			// (Google's variant tuned for client-side tools). When the
+			// catalog has no such entry, serve <model> itself; the grant
+			// check below applies to that model as usual.
+			resolved, err = s.cachedResolveModel(ctx, base)
+		}
 	}
 	if errors.Is(err, store.ErrManagedModelFallbackExhausted) {
 		// The alias's target is unavailable AND the fallback the admin
@@ -559,7 +596,7 @@ func (s *Server) handleProxy(w http.ResponseWriter, r *http.Request) {
 				"the request body is too large for the gateway to buffer and rewrite"), event, started)
 			return
 		}
-		rewritten, ok := rewriteJSONModelField(body, model.Name)
+		rewritten, ok := rewriteBodyModelField(body, r.Header.Get("Content-Type"), model.Name)
 		if !ok {
 			s.rejectProxyEvent(w, r, errAliasRewriteImpossible(modelName, model.Name,
 				"the request body is not a JSON object with a \"model\" field the gateway can rewrite"), event, started)
@@ -798,7 +835,7 @@ func (s *Server) handleProxy(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		s.stampServedModel(ctx, event, model)
-		if rewritten, ok := rewriteJSONModelField(body, model.Name); ok {
+		if rewritten, ok := rewriteBodyModelField(body, r.Header.Get("Content-Type"), model.Name); ok {
 			body = rewritten
 		}
 		// Policies bound to the served model or its upstream apply too.
@@ -956,6 +993,11 @@ func (s *Server) handleProxy(w http.ResponseWriter, r *http.Request) {
 		// (provider_quirks.go).
 		cfit   catalogFit
 		isChat = strings.HasPrefix(r.URL.Path, "/v1/chat/completions")
+		// mediaJob is set when Janus runs this video create as its own
+		// job (media_jobs.go): billed when it finishes, result kept.
+		mediaJob mediajob.Adapter
+		// mediaReserved: the media quota reservation ran (once).
+		mediaReserved bool
 	)
 	if route != nil {
 		defer route.end()
@@ -986,7 +1028,7 @@ func (s *Server) handleProxy(w http.ResponseWriter, r *http.Request) {
 		if route != nil && route.attempts() > 1 {
 			// Members may have different native names; the body was
 			// rewritten for the first one.
-			if rewritten, ok := rewriteJSONModelField(body, model.Name); ok {
+			if rewritten, ok := rewriteBodyModelField(body, r.Header.Get("Content-Type"), model.Name); ok {
 				body = rewritten
 			}
 		}
@@ -1016,6 +1058,21 @@ func (s *Server) handleProxy(w http.ResponseWriter, r *http.Request) {
 		if err != nil {
 			s.rejectProxyEvent(w, r, ErrUpstreamUnavailable(upstream.Name), event, started)
 			return
+		}
+		if gemini != nil {
+			// A native Gemini call: relayed as is to a Gemini upstream,
+			// translated to and from a chat completion for any other.
+			providerAdapter = adapter.ForGeminiNative(providerAdapter)
+			if front, ok := providerAdapter.(*adapter.GeminiFront); ok {
+				if verr := front.Validate(body); verr != nil {
+					s.rejectProxyEvent(w, r, ErrInvalidRequest(verr.Error()+"."), event, started)
+					return
+				}
+				if gemini.method == adapter.GeminiCountTokens {
+					s.answerGeminiCountTokens(w, r, event, body, quotaSubject, model, upstream.Name, started, trace)
+					return
+				}
+			}
 		}
 		if personal == nil {
 			apiKey, err = s.Cipher.Decrypt(upstream.EncryptedKey())
@@ -1081,15 +1138,56 @@ func (s *Server) handleProxy(w http.ResponseWriter, r *http.Request) {
 		headerRW := s.applyHeaderPolicy(ctx, callerHeaders, hpTargetType, hpTargetID)
 		// What a request billed by images, seconds or characters will use,
 		// read from what the caller sent; priced in applyUsage.
-		event.Measured, event.StatusCheck, event.BilledOnResult = measureRequest(r.Method, event.EndpointPath, body, adapter.MetadataProvider(upstream.AdapterType, upstream.BaseURL))
+		event.Measured, event.StatusCheck, event.BilledOnResult = measureRequest(r.Method, event.EndpointPath, r.Header.Get("Content-Type"), body, adapter.MetadataProvider(upstream.AdapterType, upstream.BaseURL))
+		if mediaJob = s.mediaJobAdapterFor(ctx, r.Method, event.EndpointPath, upstream, model, personal != nil); mediaJob != nil {
+			event.BilledOnResult = true // billed when the job finishes
+		}
+		// Media quotas (media_quota.go): reserve what this request plans
+		// to make before the upstream is called, once (a pool retry keeps
+		// the first member's hold). Released when the usage event is
+		// written, or handed to the video job this request starts.
+		if !mediaReserved {
+			mediaReserved = true
+			if kind := mediaKindOf(r.Method, event.EndpointPath, model.Name, event.RequestedModelName); kind != "" {
+				planRates := usage.Rates{}
+				if personal == nil {
+					planRates = s.modelRates(ctx, model)
+				}
+				plan := mediaPlan(kind, event.Measured, max(len(body), int(r.ContentLength)), planRates)
+				if apiErr := s.reserveMedia(ctx, quotaSubject, model.ID, quotaAlso, plan, event); apiErr != nil {
+					s.rejectProxyEvent(w, r, apiErr, event, started)
+					return
+				}
+				defer s.releaseMediaHold(ctx, event)
+			}
+		}
+		upstreamBody, reqCtx := body, ctx
+		// A caller asking for image links gets Janus links (keepGeneratedImages):
+		// ask the engine for the bytes, never its own link.
+		if !bodyOverflows && isImageGenerationPath(r.Method, event.EndpointPath) &&
+			requestedResponseFormat(r.Header.Get("Content-Type"), body) == "url" && s.mediaSetting(ctx).StoreFiles {
+			if b, _, ok := withResponseFormat(r.Header.Get("Content-Type"), body, "b64_json"); ok {
+				upstreamBody, reqCtx = b, withKeepAsURL(ctx)
+			}
+		}
+		// xAI takes image edits as JSON only: an OpenAI-style form is
+		// translated (xai_image_edit.go). Pricing, quotas and image checks
+		// read the caller's own body above and the reply below, unchanged.
+		if !bodyOverflows && isImageEditPath(r.Method, event.EndpointPath) && isXAIUpstream(upstream, personal) {
+			if b, ok := xaiImageEditJSON(r.Header.Get("Content-Type"), upstreamBody); ok {
+				upstreamBody = b
+				callerHeaders.Set("Content-Type", "application/json")
+				callerHeaders.Del("Content-Length")
+			}
+		}
 		adapterReq = &adapter.Request{
 			Method: r.Method, Path: r.URL.Path, Header: callerHeaders,
 			// Model is always the native upstream name: adapters that embed the
 			// model in the URL (Bedrock, Vertex) must never see a display name.
-			Body: body, Model: model.Name, Streaming: event.Streaming,
+			Body: upstreamBody, Model: model.Name, Streaming: event.Streaming,
 			// Side-channel calls (e.g. Vertex token minting) must follow the
 			// caller's cancellation and the gateway's CA/proxy configuration.
-			Context: ctx, Client: s.upstreamHTTPClient(ctx),
+			Context: reqCtx, Client: s.upstreamHTTPClient(ctx),
 		}
 		prepared, err = providerAdapter.Prepare(adapter.Upstream{
 			ID: upstream.ID, Name: upstream.Name, BaseURL: upstream.BaseURL, APIKey: apiKey, AdapterType: upstream.AdapterType,
@@ -1100,6 +1198,21 @@ func (s *Server) handleProxy(w http.ResponseWriter, r *http.Request) {
 		}
 		if r.URL.RawQuery != "" {
 			prepared.URL += "?" + r.URL.RawQuery
+		}
+		if isComfyUpstream(upstream) && personal == nil {
+			// A ComfyUI workflow template: Janus runs the prompt itself
+			// (comfyui.go) and answers in the OpenAI shape.
+			if bodyOverflows {
+				s.rejectProxyEvent(w, r, ErrPayloadTooLarge(maxInMemoryBody), event, started)
+				return
+			}
+			upstreamStart = time.Now()
+			var apiErr *APIError
+			if resp, apiErr = s.comfySend(ctx, r, upstream, apiKey, model, modelName, event, body); apiErr != nil {
+				s.rejectProxyEvent(w, r, apiErr, event, started)
+				return
+			}
+			break
 		}
 
 		// Bodies that fit the in-memory buffer are sent from the (possibly
@@ -1147,9 +1260,16 @@ func (s *Server) handleProxy(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		if err != nil {
-			s.Metrics.UpstreamErrors.WithLabelValues(upstream.Name, "unreachable").Inc()
+			reason := "unreachable"
+			if clientGone(ctx, err) {
+				// The caller stopped: the upstream did nothing wrong, so
+				// no upstream error is counted (it feeds alerting).
+				reason = "stopped"
+			} else {
+				s.Metrics.UpstreamErrors.WithLabelValues(upstream.Name, "unreachable").Inc()
+			}
 			trace.Child("upstream.call", telemetry.SpanKindClient, upstreamStart, time.Now(),
-				telemetry.String("upstream", upstream.Name), telemetry.String("error", "unreachable"))
+				telemetry.String("upstream", upstream.Name), telemetry.String("error", reason))
 			if route != nil && !clientGone(ctx, err) && !slowBufferedReply(event, err) {
 				s.poolFailure(ctx, route, "unreachable: "+err.Error())
 				if !bodyOverflows && route.advanceTo(poolMemberEligible) {
@@ -1335,7 +1455,13 @@ func (s *Server) handleProxy(w http.ResponseWriter, r *http.Request) {
 
 	// Stored objects: record the owner of what was just created, filter a
 	// list to the caller's own, note a delete. Before anything is relayed.
-	s.interceptTracked(ctx, track, resp, model, accessID, modelName)
+	if !s.adoptMediaJob(ctx, mediaJob, track, resp, model, accessID, modelName, event, newVideoCheck(secgwEff, familyOn, event.UserID)) {
+		s.interceptTracked(ctx, track, resp, model, accessID, modelName)
+	}
+	if gemini != nil && gemini.method == adapter.GeminiCountTokens {
+		// Counting tokens runs no inference.
+		event.AccountingMode = usage.AccountingNone
+	}
 	if ep.Class == endpoints.Tracked && ep.Creates != endpoints.FamilyVideo && !event.StatusCheck {
 		// Reading, listing, uploading and deleting stored objects, and
 		// starting a job that is metered when it ends, run no inference.
@@ -1376,8 +1502,23 @@ func (s *Server) handleProxy(w http.ResponseWriter, r *http.Request) {
 		if familyOn && resp.StatusCode < 300 {
 			family = newFamilyEgress(secgwEng, event, r.URL.Path, adapterReq.Body, &secgwViolations)
 		}
+		// Image safety: pictures in the reply are judged before it is
+		// returned (Child Safety always; a policy's image_safety check).
+		var media *mediaSafety
+		if resp.StatusCode < 300 {
+			media = s.newMediaSafety(ctx, secgwEff, event, familyOn, &secgwViolations, family)
+		}
 		copyResponseHeaders(w, resp.Header)
-		extracted = s.relayBuffered(w, resp, providerAdapter, adapterReq, event, rates, upstreamStart, egress, family)
+		var inline *mediaInline
+		if personal == nil {
+			// The body sent (an xAI edit is JSON, not the caller's form).
+			sentType := r.Header.Get("Content-Type")
+			if ct := adapterReq.Header.Get("Content-Type"); ct != "" {
+				sentType = ct
+			}
+			inline = s.imageInlineFor(ctx, r.Method, event.EndpointPath, adapterReq.Body, sentType, upstream, prepared)
+		}
+		extracted = s.relayBuffered(w, resp, providerAdapter, adapterReq, event, rates, upstreamStart, egress, family, inline, media)
 	}
 	if len(secgwViolations) > 0 {
 		event.SecgwViolations = secgw.Recorded(secgwViolations)
@@ -1406,7 +1547,9 @@ func (s *Server) handleProxy(w http.ResponseWriter, r *http.Request) {
 	// it were model output. The event is still recorded (status, latency,
 	// bytes, error_code) — it is just marked non-billable, so a non-billed
 	// event stays distinguishable from one billed at zero.
-	if resp.StatusCode < 300 {
+	// A reply the caller stopped before it was read in full (buffered
+	// relay) delivered nothing and is not costed either.
+	if resp.StatusCode < 300 && event.HTTPStatus != StatusClientClosedRequest {
 		if event.AccountingMode == "" {
 			// The buffered path already ran applyUsage (it needs the cost
 			// before flushing headers); running it twice would double the
@@ -1717,6 +1860,14 @@ func (s *Server) applyUsageMetered(event *store.UsageEvent, extracted adapter.Us
 	// request at the higher rates once the whole prompt (TokensIn, cache
 	// reads and writes included) passes the threshold; a model without such
 	// lines keeps its rates.
+	if m := event.Measured; extracted.DurationBilled && m != nil && m.Base == usage.LineAudioMinute {
+		// Speech to text reported as seconds of audio: a per-minute line
+		// prices the audio, so the seconds are not priced again as input
+		// tokens. Without a line the older input-rate pricing stands.
+		if _, _, ok := rates.PriceUnit(*m); ok {
+			counts.In = 0
+		}
+	}
 	event.CostNano = usage.TokenPrice(counts, rates)
 	// Hosted tool fees (web searches at the provider's per-call price) are
 	// part of what the request cost.
@@ -1937,14 +2088,26 @@ func (s *Server) refuseOversizedGuarded(w http.ResponseWriter, resp *http.Respon
 // skipped for those (the prefix is unparseable JSON); metering falls back to
 // byte counting. What must never happen is the pre-fix behavior: a truncated
 // body delivered under the upstream's success status with no error signal.
-func (s *Server) relayBuffered(w http.ResponseWriter, resp *http.Response, providerAdapter adapter.Adapter, adapterReq *adapter.Request, event *store.UsageEvent, rates usage.Rates, upstreamStart time.Time, egress *secgwEgress, family *familyEgress) adapter.Usage {
+func (s *Server) relayBuffered(w http.ResponseWriter, resp *http.Response, providerAdapter adapter.Adapter, adapterReq *adapter.Request, event *store.UsageEvent, rates usage.Rates, upstreamStart time.Time, egress *secgwEgress, family *familyEgress, inline *mediaInline, media *mediaSafety) adapter.Usage {
 	payload, err := io.ReadAll(io.LimitReader(resp.Body, s.Config.MaxResponseBytes+1))
 	if err != nil {
+		if callerStopped(adapterReq.Context) {
+			// The caller stopped while the reply was being read: recorded
+			// as stopped, not as the upstream's status.
+			event.HTTPStatus = StatusClientClosedRequest
+			event.ErrorCode = CodeRequestStopped
+		}
 		w.WriteHeader(http.StatusBadGateway)
 		return adapter.Usage{}
 	}
 	if int64(len(payload)) > s.Config.MaxResponseBytes {
 		if s.refuseOversizedGuarded(w, resp, event, payload, egress, family) {
+			return adapter.Usage{}
+		}
+		if resp.StatusCode < 300 && s.refuseOversizedVideo(w, media, event, resp.Header, payload) {
+			return adapter.Usage{}
+		}
+		if resp.StatusCode < 300 && s.refuseOversizedMedia(w, media, event) {
 			return adapter.Usage{}
 		}
 		w.WriteHeader(resp.StatusCode)
@@ -1981,7 +2144,30 @@ func (s *Server) relayBuffered(w http.ResponseWriter, resp *http.Response, provi
 		return extracted
 	}
 	payload = translated
-	refineFromResponse(event.Measured, payload)
+	if inline != nil && resp.StatusCode < 300 {
+		// Images linked on the upstream's own host are fetched and
+		// returned inline: the caller never gets an internal address.
+		out, n, err := inline.inline(adapterReq.Context, payload)
+		if err != nil {
+			s.Logger.Warn("fetch an upstream's own image link", "error", err.Error(), "request_id", event.RequestID)
+			apiErr := newError(http.StatusBadGateway, CodeUpstreamDown, "server_error",
+				"The upstream returned its image as a link only the gateway can reach, and fetching it failed: "+err.Error())
+			apiErr.RequestID = event.RequestID
+			event.ErrorCode = CodeUpstreamDown
+			w.Header().Set("Content-Type", "application/json")
+			w.WriteHeader(http.StatusBadGateway)
+			_ = json.NewEncoder(w).Encode(map[string]any{"error": apiErr})
+			return extracted
+		}
+		if n > 0 {
+			payload = out
+		}
+	}
+	event.Measured = refineFromResponse(event.Measured, adapterReq.Method, event.EndpointPath, payload)
+	if resp.StatusCode < 300 && mediaKindOf(adapterReq.Method, event.EndpointPath, event.ModelName, event.RequestedModelName) == store.MediaKindSound {
+		// The sound's own length, for the sound-minutes quota.
+		event.SoundSeconds = replySoundSeconds(event.EndpointPath, payload)
+	}
 
 	// Security Gateway, egress. The body is OpenAI-shaped now, so one scan
 	// covers every provider. A block replaces the body with the refusal
@@ -2060,6 +2246,22 @@ func (s *Server) relayBuffered(w http.ResponseWriter, resp *http.Response, provi
 			return extracted
 		}
 	}
+
+	// Image safety: every picture in the reply is judged before a byte of
+	// it is returned (media_safety.go).
+	if media != nil && resp.StatusCode < 300 {
+		if s.mediaOutputBlocked(w, adapterReq.Context, media, event, payload, func() { s.applyUsage(event, extracted, rates, -1) }) {
+			return extracted
+		}
+		// Video safety: a video body (or the provider's link to one) is
+		// judged the same way (video_safety.go).
+		if s.videoOutputBlocked(w, adapterReq.Context, media, event, resp.Header, payload, func() { s.applyUsage(event, extracted, rates, -1) }) {
+			return extracted
+		}
+	}
+	// Generated images the caller asked to get as links are kept and
+	// answered with Janus links (media_files.go).
+	payload = s.keepGeneratedImages(adapterReq, event, resp.StatusCode, payload)
 
 	// Cost is only knowable after the body is parsed, so this header is
 	// meaningful on buffered responses only (streams carry no trailer here).
@@ -2566,6 +2768,13 @@ func (s *Server) writeStreamTranslateError(w http.ResponseWriter, flusher http.F
 // response has been delivered so it never adds to client-visible latency.
 func (s *Server) recordEvent(ctx context.Context, event *store.UsageEvent, subject quota.Subject, model *store.Model, trace *telemetry.TraceContext) {
 	writeStart := time.Now()
+	if event.MediaKind == "" {
+		stampMediaUse(event)
+	}
+	// The media quota hold is released only once the event (which now
+	// counts what was made) is written, so the two never both miss.
+	holdRef := event.QuotaHoldRef
+	event.QuotaHoldRef = ""
 	s.writeUsage(ctx, event, "write usage event", func(bg context.Context) {
 		// In performance mode this span includes the time queued for the batch.
 		trace.Child("db.usage_event.insert", telemetry.SpanKindInternal, writeStart, time.Now())
@@ -2573,6 +2782,11 @@ func (s *Server) recordEvent(ctx context.Context, event *store.UsageEvent, subje
 		// Troubleshooting capture rides on the (uncancelled) context and is
 		// a no-op unless beginCapture marked this request as a candidate.
 		s.finishCapture(bg, event)
+		if holdRef != "" && s.Quota != nil {
+			if err := s.Quota.Release(bg, holdRef); err != nil {
+				s.Logger.WarnContext(bg, "release media quota hold (it expires on its own)", "error", err.Error(), "request_id", event.RequestID)
+			}
+		}
 		if subject.UserID == "" && subject.ServiceTokenID == "" {
 			return
 		}
@@ -2586,6 +2800,7 @@ func (s *Server) recordEvent(ctx context.Context, event *store.UsageEvent, subje
 		}
 		if err := s.Quota.Record(bg, subject, modelID, quota.Delta{
 			TokensIn: event.TokensIn, TokensOut: event.TokensOut, CostNano: event.CostNano, Requests: requests,
+			Media: mediaDelta(event),
 		}, event.ManagedModelID, event.ServedManagedModelID); err != nil {
 			s.Logger.ErrorContext(bg, "record quota consumption", "error", err.Error(), "request_id", event.RequestID)
 		}
@@ -2620,6 +2835,9 @@ func (s *Server) rejectProxy(w http.ResponseWriter, r *http.Request, apiErr *API
 // rejectProxyEvent answers a refused request and still records the attempt, so
 // blocked traffic is visible in analytics and audit.
 func (s *Server) rejectProxyEvent(w http.ResponseWriter, r *http.Request, apiErr *APIError, event *store.UsageEvent, started time.Time) {
+	// A failure caused only by the caller stopping (a Chat reply stopped,
+	// a client that hung up) is recorded as stopped (499), not as a 5xx.
+	apiErr = stoppedInstead(r.Context(), apiErr)
 	event.HTTPStatus = apiErr.Status()
 	event.ErrorCode = apiErr.Code
 	event.LatencyMs = int(time.Since(started).Milliseconds())
@@ -2627,7 +2845,10 @@ func (s *Server) rejectProxyEvent(w http.ResponseWriter, r *http.Request, apiErr
 	// that honest in the data instead of claiming a byte-count estimate.
 	event.AccountingMode = usage.AccountingNone
 
-	s.Metrics.PolicyRejections.WithLabelValues(apiErr.Code).Inc()
+	if apiErr.Code != CodeRequestStopped {
+		// A stop is not a rejection: it must not feed the rejection alert.
+		s.Metrics.PolicyRejections.WithLabelValues(apiErr.Code).Inc()
+	}
 	s.Metrics.ObserveGateway("/v1/*", event.Modality, "", r.Method, apiErr.Status(), time.Since(started))
 
 	// The error envelope is written before the event is recorded so that a
@@ -2799,6 +3020,11 @@ func (c *countingReader) Read(p []byte) (int, error) {
 	return n, err
 }
 
+// geminiCustomToolsSuffix marks Gemini CLI's tool-tuned model ids
+// (gemini-3.1-pro-preview-customtools). An undefined suffixed name resolves to
+// the model without the suffix.
+const geminiCustomToolsSuffix = "-customtools"
+
 // clientAppName identifies the calling application — the agent harness, IDE
 // plugin, or app — as distinct from the SDK, which is all User-Agent can tell
 // you. Every OpenAI-compatible SDK reports only itself ("OpenAI/Python
@@ -2826,7 +3052,18 @@ func clientAppName(r *http.Request) string {
 	// HTTP-Referer is OpenRouter's companion attribution header. The standard
 	// Referer is captured separately and is a page URL rather than an app
 	// name, so only the OpenRouter spelling is treated as an identity.
-	return strings.TrimSpace(r.Header.Get("HTTP-Referer"))
+	if v := strings.TrimSpace(r.Header.Get("HTTP-Referer")); v != "" {
+		return v
+	}
+	// Coding tools that name themselves in their own User-Agent (Claude
+	// Code's claude-cli/…, Codex's codex_exec/…, GeminiCLI/…) or in Codex's
+	// originator header get the same canonical id the inspecting proxy
+	// records. A bare SDK user agent stays blank: it names the library, not
+	// the application.
+	if id := clientid.KnownTool(r.Header.Get("User-Agent")); id != "" {
+		return id
+	}
+	return clientid.FromOriginator(r.Header.Get("Originator"))
 }
 
 // usesHostedTools reports a request that asks the provider to run tools
@@ -2950,10 +3187,40 @@ func truncate(v string, n int) string {
 }
 
 func formatLimit(metric string, limit int64) string {
-	if metric == store.MetricCostUSD {
+	if store.IsCostMetric(metric) {
 		return fmt.Sprintf("$%.2f", usage.USD(limit))
 	}
+	if store.IsTimeMetric(metric) {
+		// Stored in seconds, set and shown in minutes.
+		return strconv.FormatFloat(math.Round(float64(limit)*100/60)/100, 'f', -1, 64)
+	}
 	return strconv.FormatInt(limit, 10)
+}
+
+// quotaLimitFromInput turns a limit as an admin enters it (dollars for a
+// spend, minutes for a time, a count otherwise) into the stored value
+// (nano-USD, seconds, the count).
+func quotaLimitFromInput(metric string, v float64) int64 {
+	switch {
+	case store.IsCostMetric(metric):
+		return usage.NanoFromUSD(v)
+	case store.IsTimeMetric(metric):
+		return int64(math.Round(v * 60))
+	default:
+		return int64(v)
+	}
+}
+
+// quotaLimitForDisplay is the stored limit in the unit it is entered in.
+func quotaLimitForDisplay(metric string, v int64) float64 {
+	switch {
+	case store.IsCostMetric(metric):
+		return usage.USD(v)
+	case store.IsTimeMetric(metric):
+		return float64(v) / 60
+	default:
+		return float64(v)
+	}
 }
 
 // stampServedModel records which real model serves the request.

@@ -50,6 +50,8 @@ func headerWithUnit(c Column, raw bool) string {
 			return t + " (%)"
 		}
 		return t
+	case lu == unitRatioPoints || lu == unitPoints:
+		return t + " (points)"
 	case lu == "tokens":
 		if strings.Contains(lt, "token") {
 			return t
@@ -84,14 +86,89 @@ func hiddenIdentity(key string, rows []Row) bool {
 }
 
 // displayColumns is tableColumns without identities that have a display name.
+// A compared rate's change reads in percentage points and its relative change
+// (a percent of a percent) is left out, as in the web reader.
 func displayColumns(cols []Column, rows []Row) []Column {
+	all := tableColumns(cols, rows)
+	units := map[string]string{}
+	for _, c := range all {
+		units[c.Key] = c.Unit
+	}
 	out := []Column{}
-	for _, c := range tableColumns(cols, rows) {
-		if !hiddenIdentity(c.Key, rows) {
-			out = append(out, c)
+	for _, c := range all {
+		if hiddenIdentity(c.Key, rows) {
+			continue
 		}
+		switch m, s := CompareBase(c.Key); s {
+		case SuffixChangeRatio:
+			if rateUnit(compareMetricUnit(m, units)) {
+				continue
+			}
+		case SuffixChange:
+			if rateUnit(c.Unit) {
+				c.Unit = pointsUnit(c.Unit)
+			}
+		}
+		out = append(out, c)
 	}
 	return out
+}
+
+// compareMetricUnit is a compared metric's unit: its own column's, else its
+// change column's, else the catalog's.
+func compareMetricUnit(m string, units map[string]string) string {
+	if u := units[m]; u != "" {
+		return u
+	}
+	if u := units[m+SuffixChange]; u != "" {
+		return u
+	}
+	return metricUnit(m)
+}
+
+// Rates (ratio or percent units, e.g. success rate) change in percentage
+// points: 99.1% to 93.1% is -6.0 points, never -6% (a percent of a percent).
+// A rate's change column gets a points unit: unitRatioPoints holds a
+// difference of fractions (0.06 = 6 points), unitPoints one of percents.
+const (
+	unitRatioPoints = "ratio_points"
+	unitPoints      = "points"
+)
+
+func rateUnit(unit string) bool {
+	switch strings.ToLower(strings.TrimSpace(unit)) {
+	case "ratio", "percent", "%":
+		return true
+	}
+	return false
+}
+
+func pointsUnit(rate string) string {
+	if strings.EqualFold(strings.TrimSpace(rate), "ratio") {
+		return unitRatioPoints
+	}
+	return unitPoints
+}
+
+// ratePoints is a rate difference in percentage points.
+func ratePoints(diff float64, unit string) float64 {
+	switch strings.ToLower(strings.TrimSpace(unit)) {
+	case "ratio", unitRatioPoints:
+		return diff * 100
+	}
+	return diff
+}
+
+// signedPoints is "+6.0 points" / "-0.4 points"; no sign when it rounds to 0.0.
+func signedPoints(points float64) string {
+	s := grouped(math.Abs(points), 1) + " points"
+	switch {
+	case math.Round(math.Abs(points)*10) == 0:
+		return s
+	case points > 0:
+		return "+" + s
+	}
+	return "-" + s
 }
 
 // factSection is a single aggregate row with no grouping (e.g. cost coverage).
@@ -124,6 +201,18 @@ func comparisonLines(r Result, s Section) []comparisonLine {
 		out = append(out, comparisonLine{base, columnTitle(pdfMetric(r, base)), v[base+"_relative_change"], v[base+"_outlier"]})
 	}
 	return out
+}
+
+// comparisonPoints is the change of a rate metric in the rule-based
+// comparison section, in percentage points from the two totals (ok false
+// for other metrics or when either total is missing).
+func comparisonPoints(r Result, key string) (float64, bool) {
+	unit := pdfMetric(r, key).Unit
+	cur, prev := headlineTotals(r)[key], r.PreviousTotals[key]
+	if !rateUnit(unit) || cur == nil || prev == nil {
+		return 0, false
+	}
+	return ratePoints(*cur-*prev, unit), true
 }
 
 // readerNotices merges warnings that repeat for the prior period, so a caveat
@@ -333,6 +422,8 @@ func formatValue(v *float64, unit string) string {
 		return trimmed(n*100, 1) + "%"
 	case "percent", "%":
 		return trimmed(n, 1) + "%"
+	case unitRatioPoints, unitPoints:
+		return signedPoints(ratePoints(n, unit))
 	case "ms":
 		return grouped(n, 0) + " ms"
 	case "count", "tokens", "requests":
@@ -340,6 +431,11 @@ func formatValue(v *float64, unit string) string {
 			return grouped(n, 0)
 		}
 		return trimmed(n, 2)
+	case CalcUnitNumber:
+		// Calculated numbers below 1 keep three significant digits.
+		if n != 0 && math.Abs(n) < 1 {
+			return trimmed(n, min(12, 2-int(math.Floor(math.Log10(math.Abs(n))))))
+		}
 	}
 	return trimmed(n, 2)
 }
@@ -377,6 +473,17 @@ func changeSummary(current, prior *float64, unit string) (text string, direction
 		return "No prior-period value", 0
 	}
 	diff := *current - *prior
+	if rateUnit(unit) && diff != 0 {
+		pts := ratePoints(diff, unit)
+		if math.Abs(pts) < .05 {
+			return "No change vs prior (" + compactValue(prior, unit) + ")", 0
+		}
+		dir := 1
+		if pts < 0 {
+			dir = -1
+		}
+		return signedPoints(pts) + " vs prior (" + compactValue(prior, unit) + ")", dir
+	}
 	switch {
 	case *prior == 0 && diff == 0:
 		return "No change vs prior period", 0

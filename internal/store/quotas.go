@@ -234,6 +234,9 @@ func (s *Store) DeleteQuota(ctx context.Context, id string) error {
 		if err := tx.exec(ctx, `DELETE FROM quota_ledger WHERE quota_id = ?`, id); err != nil {
 			return err
 		}
+		if err := tx.exec(ctx, `DELETE FROM quota_hold WHERE quota_id = ?`, id); err != nil {
+			return err
+		}
 		if err := tx.exec(ctx, `DELETE FROM quota_alert_state WHERE quota_id = ?`, id); err != nil {
 			return err
 		}

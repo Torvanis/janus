@@ -165,7 +165,20 @@ export function titleCase(value: string): string {
     .join(' ');
 }
 
+/**
+ * The status Janus records for a request the caller stopped before it
+ * finished (a Chat reply someone stopped, an app that hung up): the
+ * conventional 499. It is not an error and is never counted as one.
+ */
+export const STOPPED_STATUS = 499;
+
+/** An error status: any 4xx or 5xx except a stop. */
+export function isErrorStatus(status: number): boolean {
+  return status >= 400 && status !== STOPPED_STATUS;
+}
+
 export function statusTone(status: number): 'success' | 'warning' | 'danger' | 'neutral' {
+  if (status === STOPPED_STATUS) return 'neutral';
   if (status >= 500) return 'danger';
   if (status === 429 || status === 403 || status === 401) return 'warning';
   if (status >= 400) return 'warning';
@@ -214,4 +227,19 @@ export function formatModelRate(
     ? metadata.value !== null
     : Boolean(model.rate_effective_from) && !model.rate_effective_from.startsWith('0001-01-01');
   return model[field] === 0 && known ? `${formatUSD(0)} / Mtok` : formatRate(model[field]);
+}
+
+/**
+ * A quota value in the unit it is set in: dollars (values in nano-USD),
+ * minutes (values in seconds), or a plain count.
+ */
+export function formatQuotaValue(unit: string | undefined, value: number): string {
+  if (unit === 'usd') return formatUSD(value);
+  if (unit === 'minutes') {
+    // Values are seconds; under a minute reads better in seconds.
+    if (value < 60) return `${formatNumber(Math.round(value))} sec`;
+    const minutes = value / 60;
+    return `${new Intl.NumberFormat(undefined, { maximumFractionDigits: minutes < 10 ? 1 : 0 }).format(minutes)} min`;
+  }
+  return formatNumber(value);
 }

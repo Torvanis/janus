@@ -29,6 +29,8 @@ func kidsWithMedia(media map[string]bool) []map[string]any {
 func TestChildSafetyMediaSwitchesGateImageGeneration(t *testing.T) {
 	h, sess := chatHarness(t)
 	m := h.familyModel(t, newFamilyDecider(t))
+	// Pictures for a child need the image safety classifier.
+	h.visionModel(t, sess, newVisionDecider(t))
 	assign := []map[string]string{{"scope_type": "user", "profile_id": store.ChildProfileKids, "scope_id": h.user.ID}}
 	h.putFamily(t, sess, map[string]any{"enabled": true, "classifier_model_id": m.ID, "profiles": kidsWithMedia(nil), "assignments": assign})
 

@@ -19,8 +19,11 @@ import { ExplorePage } from './routes/Explore';
 import { HelpPage } from './routes/Help';
 import { NotificationsPage } from './routes/Notifications';
 import { SubscriptionsPage } from './routes/Subscriptions';
+import { ConnectToolPage } from './routes/ConnectTool';
 import { SettingsPage } from './routes/Settings';
 import { ForbiddenPage, NotFoundPage } from './routes/Errors';
+import { OfflineScreen } from './app/InstallOffer';
+import { ApiError } from './lib/api';
 
 // Documentation and the admin console are separate bundles: most sessions never
 // open them, and the first paint of the dashboard should not pay for them.
@@ -80,6 +83,7 @@ function AppRoutes(): ReactNode {
                 <Route path="/help" element={<HelpPage />} />
                 <Route path="/notifications" element={<NotificationsPage />} />
                 <Route path="/subscriptions" element={<SubscriptionsPage />} />
+                <Route path="/connect" element={<ConnectToolPage />} />
                 <Route path="/subscriptions/:provider" element={<SubscriptionsPage />} />
                 <Route path="/settings" element={<SettingsPage />} />
                 <Route
@@ -140,7 +144,7 @@ function FullPageSpinner(): ReactNode {
  * after authenticating.
  */
 function RequireSession({ children }: { children: ReactNode }): ReactNode {
-  const { me, loading } = useSession();
+  const { me, loading, error, refresh } = useSession();
   const location = useLocation();
 
   if (loading) {
@@ -149,6 +153,11 @@ function RequireSession({ children }: { children: ReactNode }): ReactNode {
         <Spinner label="Checking your session" />
       </div>
     );
+  }
+  // No connection (the installed app opened offline from its cached shell):
+  // a calm offline screen, not a sign-in page that cannot load either.
+  if (!me && error instanceof ApiError && error.code === 'network_error') {
+    return <OfflineScreen onRetry={refresh} />;
   }
   if (!me) {
     const target = `${location.pathname}${location.search}`;

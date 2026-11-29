@@ -8,6 +8,7 @@ import { ConfirmDialog, Field, useToast } from '../components/ui';
 import { useSession } from '../app/session';
 import { t } from '../lib/i18n';
 import { SecurityCard } from './SecurityCard';
+import { GeneratedFilesCard } from './GeneratedFiles';
 
 const TIMEZONES = ['', 'UTC', 'Europe/London', 'Europe/Berlin', 'America/New_York', 'America/Los_Angeles', 'Asia/Tokyo'];
 const LOCALES = ['', 'en-GB', 'en-US', 'de-DE', 'fr-FR', 'ja-JP'];
@@ -16,7 +17,7 @@ export function SettingsPage(): ReactNode {
   const { me, config, refresh } = useSession();
   const location = useLocation();
   const requested = new URLSearchParams(location.search).get('tab');
-  const tab = ['account', 'security', 'appearance', 'regional'].includes(requested ?? '') ? requested : 'account';
+  const tab = ['account', 'security', 'appearance', 'regional', 'files'].includes(requested ?? '') ? requested : 'account';
   const appearance = useAppearance();
   const toast = useToast();
   const navigate = useNavigate();
@@ -68,12 +69,16 @@ export function SettingsPage(): ReactNode {
       <RouteTopNav
         label="Personal settings"
         active={tab!}
-        items={['account', 'security', 'appearance', 'regional'].map((id) => {
+        items={['account', 'security', 'appearance', 'regional', 'files'].map((id) => {
           const params = new URLSearchParams(location.search);
           params.set('tab', id);
           return { id, label: id[0]!.toUpperCase() + id.slice(1), to: { pathname: '/settings', search: params.toString() } };
         })}
       />
+
+      <RetainedPanel active={tab === 'files'}>
+        <GeneratedFilesCard />
+      </RetainedPanel>
 
       <RetainedPanel active={tab === 'appearance'}>
         <section className="card">

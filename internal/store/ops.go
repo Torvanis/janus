@@ -418,22 +418,28 @@ func (s *Store) AdminUserIDs(ctx context.Context) ([]string, error) {
 
 // --- Feature flags ----------------------------------------------------------
 
-// DefaultFeatureFlags are the shipped defaults. Every user-facing feature is
-// off until an admin turns it on. otel_enabled defaults to on so that setting
-// OTEL_EXPORTER_OTLP_ENDPOINT alone activates export; the flag exists
-// to pause export at runtime without unsetting the endpoint, and it
+// DefaultFeatureFlags are the shipped defaults. User-facing features are
+// off until an admin turns them on, except offer_install_app (below).
+// otel_enabled defaults to on so that setting OTEL_EXPORTER_OTLP_ENDPOINT
+// alone activates export; the flag exists to pause export at runtime
+// without unsetting the endpoint, and it
 // is inert while no endpoint is configured. spend_emphasis chooses which
 // metric dashboard graphs open on: off (the default) emphasises usage, so
 // graphs default to the Tokens metric; on emphasises spend, so they default
 // to the Spend/cost metric. Viewers can always switch metrics per graph, and
-// an explicit ?metric= URL value keeps winning either way. SetFeatureFlag
-// below validates against this map, so it is the single registry of flags.
+// an explicit ?metric= URL value keeps winning either way.
+// offer_install_app defaults to on: signed-in people on a phone or tablet
+// are offered to install Janus as an app (home-screen web app) from their
+// second visit; off hides that offer only, so manual Add to Home Screen
+// keeps working. SetFeatureFlag below validates against this map, so it is
+// the single registry of flags.
 var DefaultFeatureFlags = map[string]bool{
 	"leaderboards_enabled":         false,
 	"per_user_rate_limits_enabled": false,
 	"reduce_motion_preferred":      false,
 	"otel_enabled":                 true,
 	"spend_emphasis":               false,
+	"offer_install_app":            true,
 }
 
 // FeatureFlags returns the current flag set, merged over the defaults, so a

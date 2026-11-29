@@ -183,7 +183,7 @@ func TestMeasureRequest(t *testing.T) {
 		{name: "downloading a result", method: "GET", path: "/v1/videos/models/veo/operations/x/content", status: true},
 		{name: "chat is billed by tokens", method: "POST", path: "/v1/chat/completions", body: `{"messages":[]}`},
 	} {
-		m, status, onResult := measureRequest(tc.method, tc.path, []byte(tc.body), tc.provider)
+		m, status, onResult := measureRequest(tc.method, tc.path, "application/json", []byte(tc.body), tc.provider)
 		if status != tc.status || onResult != tc.onResult {
 			t.Errorf("%s: status %v onResult %v", tc.name, status, onResult)
 		}

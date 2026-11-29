@@ -1892,7 +1892,8 @@ func TestProxyNativeNameStillRoutesAfterRename(t *testing.T) {
 
 // TestProxyAliasWithUnrewritableBodyIsRefused pins the refusal contract: when
 // the caller uses a display name but the gateway cannot rewrite the body (it
-// overflowed the in-memory buffer, or is not a JSON object), the request is
+// overflowed the in-memory buffer, or is neither a JSON object nor a
+// multipart form), the request is
 // refused with a 400 invalid_request_error that names the native model name —
 // never forwarded with a model the upstream would not recognize.
 func TestProxyAliasWithUnrewritableBodyIsRefused(t *testing.T) {
@@ -1945,12 +1946,21 @@ func TestProxyAliasWithUnrewritableBodyIsRefused(t *testing.T) {
 		assertRefused(t, rec, before)
 	})
 
-	t.Run("non-JSON buffered body", func(t *testing.T) {
+	// A buffered multipart form is rewritten like JSON (its model field
+	// gets the native name; the file bytes are untouched), so renamed
+	// models work for transcriptions and image edits.
+	t.Run("buffered multipart body is rewritten", func(t *testing.T) {
 		before := len(h.upstreamRequests)
-		payload := buildMultipart(128) // small enough to buffer, still not JSON
+		payload := buildMultipart(128)
 		rec := h.doRaw(http.MethodPost, "/v1/audio/transcriptions",
 			"multipart/form-data; boundary=janusboundary", payload)
-		assertRefused(t, rec, before)
+		if rec.Code != http.StatusOK || len(h.upstreamRequests) != before+1 {
+			t.Fatalf("buffered multipart alias: %d %s", rec.Code, rec.Body.String())
+		}
+		got := string(h.upstreamRequests[len(h.upstreamRequests)-1].Body)
+		if !strings.Contains(got, "name=\"model\"\r\n\r\ntest-model\r\n") || strings.Contains(got, "fable-5") || !strings.Contains(got, strings.Repeat("x", 128)) {
+			t.Fatalf("upstream body = %q", got)
+		}
 	})
 }
 

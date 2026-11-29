@@ -222,6 +222,29 @@ type Config struct {
 	AuditRetentionDays   int
 	PurgeJobTimeUTC      string
 	QuotaCheckpointEvery time.Duration
+	// ReportRunTimeout (JANUS_REPORT_RUN_TIMEOUT, default 10m) is the most
+	// time one report run may take before it fails with "timeout".
+	ReportRunTimeout time.Duration
+	// ReportWorkers (JANUS_REPORT_WORKERS, default 1) is how many report
+	// runs this process executes at once. 0 means this process never runs
+	// reports (a separate reports Deployment does).
+	ReportWorkers int
+	// ReportExportTTL (JANUS_REPORT_EXPORT_TTL, default 720h = 30 days) is
+	// how long a saved report export is kept; never longer than its run.
+	ReportExportTTL time.Duration
+	// ReportMaxConcurrent (JANUS_REPORT_MAX_CONCURRENT, default 2) caps the
+	// report runs executing at once across every replica. Set the same value
+	// on every replica.
+	ReportMaxConcurrent int
+	// ReportScheduleSlots (JANUS_REPORT_SCHEDULE_SLOTS, default 1) is how many
+	// of those slots prefer scheduled runs; at least one slot always stays
+	// for interactive runs.
+	ReportScheduleSlots int
+	// ReportExecutor (JANUS_REPORT_EXECUTOR, default "planner") picks how
+	// report runs execute: "planner" runs them as resumable time-window
+	// chunks with progress and an ETA; "single" runs each as one query
+	// (the pre-chunking behaviour, kept for rollback).
+	ReportExecutor string
 
 	// Troubleshooting mode (JANUS_TROUBLESHOOT_DIR). When set, an
 	// administrator may choose the "disk" storage backend for captured
@@ -262,6 +285,34 @@ type Config struct {
 	// (JANUS_CHAT_MAX_UPLOAD_BYTES, default 20 MiB). The effective limit is
 	// the smaller of this and StorageMaxObjectBytes.
 	ChatMaxUploadBytes int64
+
+	// Inspecting forward proxy (internal/inspectproxy). InspectProxyAddr
+	// (JANUS_INSPECT_PROXY_ADDR) is the CONNECT listener; empty leaves the
+	// proxy off. InspectProxyCACert / InspectProxyCAKey
+	// (JANUS_INSPECT_PROXY_CA_CERT / _CA_KEY) are PEM files of the
+	// intermediate CA that signs the per-host certificates; both are
+	// required when the proxy is on. InspectProxyHosts
+	// (JANUS_INSPECT_PROXY_HOSTS) are the hosts whose traffic is decrypted
+	// and observed; every other host is tunnelled blind or refused, per
+	// InspectProxyUnknownHosts (JANUS_INSPECT_PROXY_UNKNOWN_HOSTS: tunnel
+	// or deny). InspectProxyFailMode (JANUS_INSPECT_PROXY_FAIL_MODE: closed,
+	// the default, or open) decides a request whose policy check failed or
+	// timed out: closed blocks it, open forwards it (recorded as an error).
+	// InspectProxyCARoot (JANUS_INSPECT_PROXY_CA_ROOT, optional) is the PEM
+	// of the root CA that signed the intermediate: the certificate people
+	// install, handed out at /inspect-proxy/ca.pem. Node tools need the
+	// root, not the intermediate. InspectProxyPublicAddr
+	// (JANUS_INSPECT_PROXY_PUBLIC_ADDR) is the host:port people put in
+	// HTTPS_PROXY; by default the host of JANUS_PUBLIC_URL with the port
+	// of InspectProxyAddr.
+	InspectProxyFailMode     string
+	InspectProxyAddr         string
+	InspectProxyCACert       string
+	InspectProxyCAKey        string
+	InspectProxyCARoot       string
+	InspectProxyPublicAddr   string
+	InspectProxyHosts        []string
+	InspectProxyUnknownHosts string
 
 	// Notifications
 	SMTPHost string
@@ -365,6 +416,10 @@ func (c *Config) Redacted() map[string]any {
 		"price_catalog_url":       c.PriceCatalogURL,
 		"price_catalog_signature": !c.PriceCatalogSignatureOff,
 		"price_catalog_keys":      len(c.PriceCatalogKeys),
+		"inspect_proxy_addr":      c.InspectProxyAddr,
+		"inspect_proxy_hosts":     c.InspectProxyHosts,
+		"inspect_proxy_unknown":   c.InspectProxyUnknownHosts,
+		"inspect_proxy_fail_mode": c.InspectProxyFailMode,
 		// Presence only, never the values: emails and group names identify
 		// people and internal org structure (mirrors the secret handling
 		// above).
@@ -502,6 +557,9 @@ func Load() (*Config, error) {
 	if err := c.loadChatSearch(); err != nil {
 		return nil, err
 	}
+	if err := c.loadInspectProxy(); err != nil {
+		return nil, err
+	}
 	if err := c.loadStorage(); err != nil {
 		return nil, err
 	}
@@ -531,6 +589,37 @@ func Load() (*Config, error) {
 	}
 	if c.QuotaCheckpointEvery, err = envHours("JANUS_QUOTA_CHECKPOINT_INTERVAL_HOURS", 24); err != nil {
 		return nil, err
+	}
+	if c.ReportRunTimeout, err = envDuration("JANUS_REPORT_RUN_TIMEOUT", 10*time.Minute, 30*time.Second, 24*time.Hour); err != nil {
+		return nil, err
+	}
+	if c.ReportExportTTL, err = envDuration("JANUS_REPORT_EXPORT_TTL", 30*24*time.Hour, time.Hour, 366*24*time.Hour); err != nil {
+		return nil, err
+	}
+	if c.ReportWorkers, err = envInt("JANUS_REPORT_WORKERS", 1); err != nil {
+		return nil, err
+	}
+	if c.ReportWorkers < 0 || c.ReportWorkers > 64 {
+		return nil, fmt.Errorf("JANUS_REPORT_WORKERS must be between 0 and 64")
+	}
+	if c.ReportMaxConcurrent, err = envInt("JANUS_REPORT_MAX_CONCURRENT", 2); err != nil {
+		return nil, err
+	}
+	if c.ReportMaxConcurrent < 1 || c.ReportMaxConcurrent > 256 {
+		return nil, fmt.Errorf("JANUS_REPORT_MAX_CONCURRENT must be between 1 and 256")
+	}
+	if c.ReportScheduleSlots, err = envInt("JANUS_REPORT_SCHEDULE_SLOTS", 1); err != nil {
+		return nil, err
+	}
+	if c.ReportScheduleSlots < 0 || c.ReportScheduleSlots > 256 {
+		return nil, fmt.Errorf("JANUS_REPORT_SCHEDULE_SLOTS must be between 0 and 256")
+	}
+	switch c.ReportExecutor = strings.ToLower(strings.TrimSpace(os.Getenv("JANUS_REPORT_EXECUTOR"))); c.ReportExecutor {
+	case "":
+		c.ReportExecutor = "planner"
+	case "planner", "single":
+	default:
+		return nil, fmt.Errorf("JANUS_REPORT_EXECUTOR must be planner or single")
 	}
 	// Default 2 minutes: discovery doubles as the upstream reachability
 	// probe (it records each upstream's last check and error), so a short
@@ -767,6 +856,27 @@ func envInt(key string, def int) (int, error) {
 	return n, nil
 }
 
+// envDuration reads a Go duration ("10m", "90s"); a bare integer means
+// seconds. The value must lie within [lo, hi].
+func envDuration(key string, def, lo, hi time.Duration) (time.Duration, error) {
+	v := strings.TrimSpace(os.Getenv(key))
+	if v == "" {
+		return def, nil
+	}
+	d, err := time.ParseDuration(v)
+	if err != nil {
+		n, nerr := strconv.Atoi(v)
+		if nerr != nil {
+			return 0, fmt.Errorf("%s must be a duration such as 10m or 90s (got %q)", key, v)
+		}
+		d = time.Duration(n) * time.Second
+	}
+	if d < lo || d > hi {
+		return 0, fmt.Errorf("%s must be between %s and %s (got %s)", key, lo, hi, d)
+	}
+	return d, nil
+}
+
 func envHours(key string, def int) (time.Duration, error) {
 	n, err := envInt(key, def)
 	if err != nil {
@@ -868,6 +978,80 @@ func (c *Config) loadChatSearch() error {
 	}
 	c.ChatSearchSearXNGURL = raw
 	return nil
+}
+
+// DefaultInspectProxyHosts are the AI API hosts the inspecting proxy
+// decrypts when JANUS_INSPECT_PROXY_HOSTS is unset. Sign-in, OAuth and
+// telemetry hosts are deliberately absent: they are only ever tunnelled.
+var DefaultInspectProxyHosts = []string{
+	"api.anthropic.com", "api.openai.com", "chatgpt.com",
+	"generativelanguage.googleapis.com", "cloudcode-pa.googleapis.com",
+	"api.x.ai", "api.mistral.ai",
+}
+
+// loadInspectProxy validates the inspecting proxy variables. The proxy is
+// off unless JANUS_INSPECT_PROXY_ADDR is set; when it is on, the CA files
+// are required so a half-configured proxy fails at startup.
+func (c *Config) loadInspectProxy() error {
+	c.InspectProxyAddr = strings.TrimSpace(os.Getenv("JANUS_INSPECT_PROXY_ADDR"))
+	c.InspectProxyCACert = strings.TrimSpace(os.Getenv("JANUS_INSPECT_PROXY_CA_CERT"))
+	c.InspectProxyCAKey = strings.TrimSpace(os.Getenv("JANUS_INSPECT_PROXY_CA_KEY"))
+	c.InspectProxyCARoot = strings.TrimSpace(os.Getenv("JANUS_INSPECT_PROXY_CA_ROOT"))
+	c.InspectProxyPublicAddr = strings.TrimSpace(os.Getenv("JANUS_INSPECT_PROXY_PUBLIC_ADDR"))
+	c.InspectProxyUnknownHosts = strings.ToLower(strings.TrimSpace(envOr("JANUS_INSPECT_PROXY_UNKNOWN_HOSTS", "tunnel")))
+	switch c.InspectProxyUnknownHosts {
+	case "tunnel", "deny":
+	default:
+		return fmt.Errorf("JANUS_INSPECT_PROXY_UNKNOWN_HOSTS must be tunnel or deny (got %q)", c.InspectProxyUnknownHosts)
+	}
+	c.InspectProxyFailMode = strings.ToLower(strings.TrimSpace(envOr("JANUS_INSPECT_PROXY_FAIL_MODE", "closed")))
+	switch c.InspectProxyFailMode {
+	case "closed", "open":
+	default:
+		return fmt.Errorf("JANUS_INSPECT_PROXY_FAIL_MODE must be closed or open (got %q)", c.InspectProxyFailMode)
+	}
+	hosts := DefaultInspectProxyHosts
+	if raw, ok := os.LookupEnv("JANUS_INSPECT_PROXY_HOSTS"); ok {
+		hosts = splitList(raw)
+	}
+	c.InspectProxyHosts = nil
+	for _, h := range normalizeSet(hosts) {
+		name := strings.TrimPrefix(h, "*.")
+		if name == "" || strings.ContainsAny(name, "/:*@") || strings.HasPrefix(name, ".") {
+			return fmt.Errorf("JANUS_INSPECT_PROXY_HOSTS must list host names such as api.anthropic.com or *.example.com (got %q)", h)
+		}
+		c.InspectProxyHosts = append(c.InspectProxyHosts, h)
+	}
+	if c.InspectProxyAddr == "" {
+		return nil
+	}
+	if c.InspectProxyCACert == "" || c.InspectProxyCAKey == "" {
+		return fmt.Errorf("JANUS_INSPECT_PROXY_CA_CERT and JANUS_INSPECT_PROXY_CA_KEY are required when JANUS_INSPECT_PROXY_ADDR is set")
+	}
+	if c.InspectProxyPublicAddr != "" {
+		host, port, err := net.SplitHostPort(c.InspectProxyPublicAddr)
+		if err != nil || host == "" || port == "" || strings.ContainsAny(c.InspectProxyPublicAddr, "/@") {
+			return fmt.Errorf("JANUS_INSPECT_PROXY_PUBLIC_ADDR must be host:port, such as janus-proxy.example.com:3128 (got %q)", c.InspectProxyPublicAddr)
+		}
+		return nil
+	}
+	c.InspectProxyPublicAddr = defaultInspectProxyPublicAddr(c.PublicURL, c.InspectProxyAddr)
+	return nil
+}
+
+// defaultInspectProxyPublicAddr is the address people reach the proxy at
+// when JANUS_INSPECT_PROXY_PUBLIC_ADDR is unset: the host of the public
+// URL and the port the proxy listens on.
+func defaultInspectProxyPublicAddr(publicURL, listenAddr string) string {
+	port := "3128"
+	if _, p, err := net.SplitHostPort(listenAddr); err == nil && p != "" {
+		port = p
+	}
+	host := "localhost"
+	if u, err := url.Parse(publicURL); err == nil && u.Hostname() != "" {
+		host = u.Hostname()
+	}
+	return net.JoinHostPort(host, port)
 }
 
 // loadStorage validates the file storage variables. Mode "s3" needs an

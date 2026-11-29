@@ -45,6 +45,15 @@ type streamTextFrame struct {
 	} `json:"choices"`
 	// Responses API text/argument deltas carry the text as a string.
 	Delta json.RawMessage `json:"delta"`
+	// Native Gemini chunks (the /v1beta API).
+	Candidates []struct {
+		Content struct {
+			Parts []struct {
+				Text         string          `json:"text"`
+				FunctionCall json.RawMessage `json:"functionCall"`
+			} `json:"parts"`
+		} `json:"content"`
+	} `json:"candidates"`
 }
 
 // Feed counts the text in one chunk of transformed output, which may hold
@@ -81,6 +90,12 @@ func (c *streamTextCounter) Feed(out []byte) {
 				for _, tc := range d.ToolCalls {
 					c.bytes += int64(len(tc.Function.Name) + len(tc.Function.Arguments))
 				}
+			}
+		}
+		for _, cand := range frame.Candidates {
+			c.measured = true
+			for _, p := range cand.Content.Parts {
+				c.bytes += int64(len(p.Text) + len(p.FunctionCall))
 			}
 		}
 		if len(frame.Delta) > 0 && frame.Delta[0] == '"' {

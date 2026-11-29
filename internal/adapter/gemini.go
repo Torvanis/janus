@@ -167,6 +167,15 @@ func geminiModalities(name string, methods []string) []string {
 // Prepare targets the OpenAI-compatible endpoint (bare host completed) and
 // authenticates with the API key as a bearer token, as Google documents.
 func (a *Gemini) Prepare(up Upstream, req *Request) (*Prepared, error) {
+	if _, method, ok := ParseGeminiPath(req.Path); ok {
+		// A native Gemini caller (Gemini CLI, google-genai): relayed as
+		// sent, to the model the gateway resolved (gemini_front.go).
+		target := geminiNativeCallURL(up.BaseURL, req.Model, method)
+		if target == "" {
+			return nil, fmt.Errorf("gemini: no native endpoint for base URL %q", up.BaseURL)
+		}
+		return &Prepared{URL: target, Header: geminiNativeHeaders(req.Header, up.APIKey), Body: req.Body}, nil
+	}
 	if geminiNativeRequest(req) {
 		// Built-in tools exist only on the native API (gemini_native.go).
 		body, err := chatToGeminiNative(req.Body, req.Model)
@@ -228,6 +237,9 @@ func (a *Gemini) NewStreamCollector() StreamCollector { return &geminiStreamColl
 // TransformResponse passes OpenAI-shaped bodies through unchanged, noting
 // the thought signatures on tool calls.
 func (a *Gemini) TransformResponse(req *Request, body []byte) ([]byte, error) {
+	if isGeminiNativeCall(req) {
+		return body, nil
+	}
 	if geminiNativeRequest(req) {
 		return geminiNativeCompletion(body, req.Model)
 	}
@@ -240,6 +252,9 @@ func (a *Gemini) TransformResponse(req *Request, body []byte) ([]byte, error) {
 // NewStreamTransformer passes OpenAI-shaped SSE through unchanged, noting
 // the thought signatures on tool calls.
 func (a *Gemini) NewStreamTransformer(req *Request, h http.Header) StreamTransformer {
+	if isGeminiNativeCall(req) {
+		return PassthroughStream{}
+	}
 	if geminiNativeRequest(req) {
 		return &geminiNativeStream{model: req.Model}
 	}

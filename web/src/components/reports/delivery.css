@@ -1,0 +1,143 @@
+/* Schedule delivery, delivery history and the Share sheet.
+   Everything wraps at 390 px; nothing sets a fixed width wider than a phone. */
+.delivery-fields {
+  grid-column: 1 / -1;
+  display: grid;
+  gap: 10px;
+  min-width: 0;
+  margin: 0;
+  padding: 12px 0 0;
+  border: 0;
+  border-top: 1px solid var(--janus-color-border-default);
+}
+.delivery-fields > legend {
+  padding: 0;
+  font-weight: 600;
+}
+.delivery-kind {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+.delivery-kind .btn {
+  min-height: 36px;
+}
+.delivery-recipients,
+.delivery-rows,
+.delivery-share-list {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+  display: grid;
+  gap: 6px;
+  min-width: 0;
+}
+.delivery-recipients > li,
+.delivery-share-list > li {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 6px;
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+.delivery-channels,
+.delivery-webhooks {
+  display: grid;
+  gap: 6px;
+  min-width: 0;
+}
+.delivery-channels .row,
+.delivery-webhooks .row,
+.delivery-snapshot {
+  align-items: flex-start;
+  gap: 8px;
+  min-height: 36px;
+}
+.delivery-snapshot-hint {
+  display: block;
+}
+.delivery-panel {
+  display: grid;
+  gap: 8px;
+  min-width: 0;
+}
+.delivery-paused {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+}
+.delivery-paused > p {
+  flex: 1 1 220px;
+  margin: 0;
+  min-width: 0;
+}
+.delivery-history {
+  display: grid;
+  gap: 12px;
+  min-width: 0;
+}
+.delivery-run {
+  display: grid;
+  gap: 6px;
+  min-width: 0;
+  padding-top: 8px;
+  border-top: 1px solid var(--janus-color-border-default);
+}
+.delivery-run-head {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  gap: 4px 10px;
+}
+.delivery-row {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto;
+  align-items: center;
+  gap: 4px 8px;
+}
+.delivery-row-who {
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+.delivery-row-note {
+  grid-column: 1 / -1;
+  overflow-wrap: anywhere;
+}
+.delivery-row > .btn {
+  grid-column: 1 / -1;
+  justify-self: start;
+  min-height: 36px;
+}
+.delivery-shared-note {
+  margin: 0;
+  overflow-wrap: anywhere;
+}
+.delivery-share {
+  min-width: 0;
+}
+.delivery-admin-list > li {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+.delivery-admin-fields {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 12px;
+}
+
+@media (max-width: 600px) {
+  .delivery-admin-fields {
+    grid-template-columns: minmax(0, 1fr);
+  }
+  .delivery-row {
+    grid-template-columns: minmax(0, 1fr);
+  }
+}

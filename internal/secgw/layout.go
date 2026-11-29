@@ -1,8 +1,12 @@
 package secgw
 
 import (
+	"bytes"
 	"encoding/json"
+	"io"
+	"mime/multipart"
 	"strings"
+	"unicode/utf8"
 
 	"github.com/torvanis/janus/internal/secgw/jsontext"
 )
@@ -67,14 +71,25 @@ type requestBody struct {
 	doc *jsontext.Doc
 }
 
-// readRequest reads a request body. A body that is not JSON (a multipart
-// upload, binary) is one text, as sent; nothing in it can be rewritten.
+// readRequest reads a request body. A multipart form (an image edit, a
+// video job, a transcription upload) is read field by field: its text
+// fields and any uploaded text file, never an uploaded binary (an image,
+// audio, video), which is not text and would only feed noise to the
+// checks. Any other body that is not JSON is one text, as sent. Nothing in
+// either can be rewritten.
 func readRequest(body []byte) requestBody {
 	chat, isChat := parseMessages(body)
 	doc, isJSON := jsontext.Parse(body)
 	if !isJSON {
 		if isChat {
 			return requestBody{msgs: chat, chat: len(chat), isChat: true}
+		}
+		if texts, ok := formTexts(body); ok {
+			msgs := make([]Message, 0, len(texts))
+			for _, t := range texts {
+				msgs = append(msgs, Message{Index: 0, Role: "user", Text: t})
+			}
+			return requestBody{msgs: msgs}
 		}
 		return requestBody{msgs: []Message{{Index: 0, Role: "body", Text: string(body)}}}
 	}
@@ -211,4 +226,56 @@ func replyText(body []byte) string {
 		}
 	}
 	return strings.Join(parts, "\n")
+}
+
+// maxFormText bounds one field or text file read from a multipart form.
+const maxFormText = 1 << 20
+
+// formTexts reads a multipart/form-data body by the boundary its first line
+// declares (the body alone travels here, not its Content-Type). It returns
+// the non-empty text of every field and text file, in order; a part that is
+// not valid UTF-8 is binary and skipped. ok is false when the body is not a
+// well-formed form, which is then read as before: one text, as sent.
+func formTexts(body []byte) (texts []string, ok bool) {
+	if !bytes.HasPrefix(body, []byte("--")) {
+		return nil, false
+	}
+	line, _, found := bytes.Cut(body, []byte("\n"))
+	if !found {
+		return nil, false
+	}
+	boundary := strings.TrimSpace(string(line[2:]))
+	if boundary == "" || len(boundary) > 70 {
+		return nil, false
+	}
+	mr := multipart.NewReader(bytes.NewReader(body), boundary)
+	parts := 0
+	for {
+		part, err := mr.NextPart()
+		if err == io.EOF {
+			break
+		}
+		if err != nil {
+			return nil, false
+		}
+		parts++
+		raw, err := io.ReadAll(io.LimitReader(part, maxFormText))
+		_ = part.Close()
+		if err != nil {
+			return nil, false
+		}
+		if len(raw) == maxFormText {
+			// Cut at the limit: drop a rune split by the cut.
+			for i := 0; i < utf8.UTFMax && len(raw) > 0 && !utf8.Valid(raw); i++ {
+				raw = raw[:len(raw)-1]
+			}
+		}
+		if !utf8.Valid(raw) || bytes.IndexByte(raw, 0) >= 0 {
+			continue // an image, audio, video: not text
+		}
+		if t := strings.TrimSpace(string(raw)); t != "" {
+			texts = append(texts, t)
+		}
+	}
+	return texts, parts > 0
 }

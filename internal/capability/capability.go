@@ -186,6 +186,33 @@ func FromProvider(c adapter.Capabilities, at time.Time) Facts {
 	return out
 }
 
+// AdminMediaModality is the kind of media model an administrator declared
+// by setting its output on the capability record: video, image, or speech
+// (audio out without text out). "" when the administrator said nothing that
+// decides it: an unset key is unknown, never false, so nothing is inferred
+// from what is absent, and the provider and probe layers never decide it.
+func (s State) AdminMediaModality() string {
+	yes := func(key string) bool {
+		f, ok := s.Admin[key]
+		b, isBool := f.Value.(bool)
+		return ok && isBool && b
+	}
+	no := func(key string) bool {
+		f, ok := s.Admin[key]
+		b, isBool := f.Value.(bool)
+		return ok && isBool && !b
+	}
+	switch {
+	case yes(adapter.CapOutVideo):
+		return adapter.ModalityVideo
+	case yes(adapter.CapOutImage) && !yes(adapter.CapOutText):
+		return adapter.ModalityImage
+	case yes(adapter.CapOutAudio) && no(adapter.CapOutText):
+		return adapter.ModalityTTS
+	}
+	return ""
+}
+
 // Parse reads a stored state. Empty input is an empty state.
 func Parse(raw string) (State, error) {
 	var s State

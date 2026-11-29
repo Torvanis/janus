@@ -389,9 +389,12 @@ func (s *Server) handleDecision(w http.ResponseWriter, r *http.Request, inbound 
 	}
 	resp, err := s.ownUpstreamClient(ctx, upstream.ID, upstream.BaseURL).Do(out)
 	if err != nil {
-		s.Metrics.UpstreamErrors.WithLabelValues(upstream.Name, "unreachable").Inc()
-		if route != nil {
-			s.poolFailure(ctx, route, "unreachable: "+err.Error())
+		// A caller that stopped is no fault of the upstream.
+		if !clientGone(ctx, err) {
+			s.Metrics.UpstreamErrors.WithLabelValues(upstream.Name, "unreachable").Inc()
+			if route != nil {
+				s.poolFailure(ctx, route, "unreachable: "+err.Error())
+			}
 		}
 		s.rejectProxyEvent(w, r, ErrUpstreamUnavailable(upstream.Name), event, started)
 		return

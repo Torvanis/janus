@@ -84,11 +84,17 @@ func TestChatStoreRoundTrip(t *testing.T) {
 	if err := s.RequestChatRunCancel(ctx, other.ID, live.ID); err != nil {
 		t.Fatal(err)
 	}
+	if ids, err := s.ChatRunsToStop(ctx, []string{live.ID, "nope"}); err != nil || len(ids) != 0 {
+		t.Fatalf("runs to stop after another user's request = %v %v", ids, err)
+	}
 	if stop, _ := s.HeartbeatChatRun(ctx, live.ID, 1); stop {
 		t.Fatal("another user's stop request landed")
 	}
 	if err := s.RequestChatRunCancel(ctx, u.ID, live.ID); err != nil {
 		t.Fatal(err)
+	}
+	if ids, err := s.ChatRunsToStop(ctx, []string{"nope", live.ID}); err != nil || len(ids) != 1 || ids[0] != live.ID {
+		t.Fatalf("runs to stop = %v %v", ids, err)
 	}
 	if stop, _ := s.HeartbeatChatRun(ctx, live.ID, 2); !stop {
 		t.Fatal("owner's stop request lost")

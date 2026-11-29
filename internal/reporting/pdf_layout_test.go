@@ -461,3 +461,75 @@ func TestPDFReaderPresentation(t *testing.T) {
 		t.Fatalf("caveat printed %d times", n)
 	}
 }
+
+// comparedFixture is a compared report grouped by model with n metrics, each
+// followed by its comparison-period, change and change % columns.
+func comparedFixture(n int) Result {
+	r := fixture()
+	r.Definition.Compare = true
+	base := []Column{{"requests", "Requests", "count"}, {"cost_usd", "Recorded cost", "USD"}, {"tokens_out", "Output tokens", "tokens"}}[:n]
+	r.Columns = append([]Column{{"model", "Model", ""}}, CompareColumns(base)...)
+	r.Rows = nil
+	for i, m := range []string{"claude-sonnet-4-5-20250929", "gpt-5-mini", "llama-3.3-70b-instruct"} {
+		vals := map[string]*float64{}
+		for _, c := range base {
+			cur, prev := float64(3000-1000*i), 2000.0
+			vals[c.Key] = ptr(cur)
+			vals[c.Key+SuffixPrevious] = ptr(prev)
+			vals[c.Key+SuffixChange] = ptr(cur - prev)
+			vals[c.Key+SuffixChangeRatio] = ptr((cur - prev) / prev)
+		}
+		r.Rows = append(r.Rows, Row{Dimensions: map[string]string{"model": m}, Values: vals})
+	}
+	r.Sections = nil
+	return r
+}
+
+func TestPDFComparedTablesFoldPercentIntoChangeAndStayTables(t *testing.T) {
+	requirePDF(t)
+	text := exportText(t, comparedFixture(3), "pdf")
+	// Three metrics stay one table (not a card per row): the percent change
+	// sits under the signed change instead of in its own column.
+	if strings.Contains(text, "Record 1") {
+		t.Fatal("a compared table with three metrics fell back to record cards")
+	}
+	if strings.Contains(text, "change %") {
+		t.Fatal("separate change % column still printed")
+	}
+	for _, want := range []string{"+1,000", "+50%", "-1,000", "-50%", "+$1,000.00", "0%", "with the percent change below it"} {
+		if !strings.Contains(text, want) {
+			t.Errorf("compared PDF lacks %q", want)
+		}
+	}
+	// A long model name keeps one line beside nine number columns.
+	if !strings.Contains(text, "claude-sonnet-4-5-20250929") {
+		t.Error("model name broken across lines")
+	}
+}
+
+// Changes past the highlight threshold carry ▲/▼ (a glyph the embedded
+// font has) like the web reader; below it, or with no threshold, none.
+func TestPDFComparedTablesMarkChangesPastTheThreshold(t *testing.T) {
+	requirePDF(t)
+	r := comparedFixture(1)
+	r.Definition.CompareHighlightPercent = 10
+	r.Comparison = &Comparison{CompareTo: "previous_period", HighlightPercent: 40}
+	text := exportText(t, r, "pdf")
+	for _, want := range []string{"▲ +50%", "▼ -50%", "Changes of 40% or more are marked ▲ up or ▼ down"} {
+		if !strings.Contains(text, want) {
+			t.Errorf("compared PDF lacks %q", want)
+		}
+	}
+	if strings.Contains(text, "[U+25B2]") || strings.Contains(text, "[U+25BC]") {
+		t.Fatal("the PDF font lacks the change marks")
+	}
+	// 0% (the middle row) is never marked.
+	if strings.Contains(text, "▲ 0%") || strings.Contains(text, "▼ 0%") {
+		t.Fatal("an unchanged row was marked")
+	}
+	r.Comparison.HighlightPercent = 60
+	r.Definition.CompareHighlightPercent = 0
+	if text := exportText(t, r, "pdf"); strings.Contains(text, "▲ +50%") || strings.Contains(text, "▼ -50%") || !strings.Contains(text, "+50%") {
+		t.Fatal("changes below the threshold were marked")
+	}
+}

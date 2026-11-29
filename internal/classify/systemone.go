@@ -92,8 +92,13 @@ type s1Question struct {
 }
 
 type s1Request struct {
-	Model     string                `json:"model"`
-	State     string                `json:"state"`
+	Model string `json:"model"`
+	State string `json:"state"`
+	// Images are data URLs ("data:image/jpeg;base64,..."), sent as the
+	// top-level "images" array. A vision System One server reads them
+	// only there: image parts inside "state" are ignored (it answers as
+	// if it saw no picture).
+	Images    []string              `json:"images,omitempty"`
 	Questions map[string]s1Question `json:"questions"`
 }
 
@@ -240,7 +245,11 @@ func idsOf(qs []Question) []string {
 	return out
 }
 
-func (s *SystemOne) call(ctx context.Context, text string, questions []Question) (res Result, err error) {
+func (s *SystemOne) call(ctx context.Context, text string, questions []Question) (Result, error) {
+	return s.callWith(ctx, text, nil, questions)
+}
+
+func (s *SystemOne) callWith(ctx context.Context, text string, images []string, questions []Question) (res Result, err error) {
 	ids := make([]string, 0, len(questions))
 	for _, q := range questions {
 		ids = append(ids, q.ID)
@@ -248,10 +257,13 @@ func (s *SystemOne) call(ctx context.Context, text string, questions []Question)
 	var body []byte
 	var canon decisions.Request
 	if s.Dialect == decisions.DialectOpenAI {
+		if len(images) > 0 {
+			return Result{}, ErrImagesUnsupported
+		}
 		canon = canonicalRequest(text, questions)
 		body, err = decisions.EncodeOpenAI(canon, s.Model)
 	} else {
-		req := s1Request{Model: s.Model, State: text, Questions: map[string]s1Question{}}
+		req := s1Request{Model: s.Model, State: text, Images: images, Questions: map[string]s1Question{}}
 		for _, q := range questions {
 			req.Questions[q.ID] = wireQuestion(q)
 		}
@@ -265,7 +277,7 @@ func (s *SystemOne) call(ctx context.Context, text string, questions []Question)
 	if classtrace.Enabled(ctx) {
 		defer func() {
 			c := classtrace.Call{Feature: FeatureFrom(ctx), Classifier: s.Label, Protocol: s.Protocol(), URL: s.URL, Mode: ModeFrom(ctx),
-				StartedAt: started.UTC(), LatencyMs: time.Since(started).Milliseconds(), Status: "ok", Questions: ids, Request: body}
+				StartedAt: started.UTC(), LatencyMs: time.Since(started).Milliseconds(), Status: "ok", Questions: ids, Request: traceBody(body, images)}
 			if json.Valid(raw) {
 				c.Response = raw
 			}

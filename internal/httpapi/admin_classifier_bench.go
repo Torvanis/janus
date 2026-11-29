@@ -399,6 +399,13 @@ func (s *Server) runBenchmark(ctx context.Context, b *store.ClassifierBenchmark,
 			break
 		}
 		lv := rig.level(ctx, l, cfg.RequestsPerLevel)
+		if ctx.Err() != nil {
+			// A level cut short (time limit, shutdown) is not kept: the
+			// requests it never sent read as instant successes, so it
+			// reported a p50 of 0 ms and counted as within budget.
+			res.Stopped = "The run hit its time limit."
+			break
+		}
 		lv.WithinBudget = lv.P95Ms <= int64(cfg.BudgetMs) && lv.Errors*20 <= lv.Requests
 		res.Levels = append(res.Levels, lv)
 		if l == cfg.Levels[0] && l == 1 {
@@ -420,7 +427,7 @@ func (s *Server) runBenchmark(ctx context.Context, b *store.ClassifierBenchmark,
 	b.Status, b.FinishedAt = store.BenchmarkDone, time.Now().UTC()
 	switch {
 	case errors.Is(context.Cause(ctx), errGatewayStopping):
-		// Shutdown: the levels measured so far are kept, but the run did
+		// Shutdown: the levels completed so far are kept, but the run did
 		// not finish.
 		res.Stopped = ""
 		b.Status, b.Error = store.BenchmarkFailed, errGatewayStopping.Error()

@@ -361,6 +361,11 @@ type Request struct {
 	// Extras are further features' questions offered the same way
 	// (auto-routing).
 	Extras []*Extra
+	// ClientAccountContext marks a request a vendor client sent with its
+	// own account login (the inspecting proxy). The account address such a
+	// client writes into its own context reminder is then not a PII
+	// finding (declaredAccountEmails); nothing else changes.
+	ClientAccountContext bool
 }
 
 // Recorded counts the violations that will be persisted (Record == true).
@@ -442,6 +447,11 @@ func (e *Engine) Ingress(ctx context.Context, eff *Effective, req Request) (Deci
 			vs = e.scanText(eff, direction, msgs[i].Text)
 		} else {
 			vs = e.scanCached(eff, direction, msgs[i].Role, msgs[i].Text)
+		}
+		if req.ClientAccountContext && i < read.chat && msgs[i].Role == "user" && !msgs[i].Tool {
+			// The client's own declaration of its signed-in account,
+			// not something the person shared.
+			vs = dropDeclaredAccountEmail(vs, msgs[i].Text)
 		}
 		if len(vs) == 0 {
 			continue

@@ -3,7 +3,7 @@ import { MemoryRouter, useLocation, useNavigate } from 'react-router-dom';
 import { afterEach, expect, it, vi } from 'vitest';
 import type { ReportResult } from '../lib/reports';
 import { readFileSync } from 'node:fs';
-import { ReportResultView } from './ReportResultView';
+import { dataThroughText, planSentences, ReportResultView } from './ReportResultView';
 
 const resultCSS = readFileSync('src/routes/report-result.css', 'utf8');
 
@@ -43,16 +43,24 @@ function render(ui: Parameters<typeof baseRender>[0]) {
   return view;
 }
 const session = vi.hoisted(() => ({ localOnly: false, fips: false }));
+// The downloads panel asks for saved files; these tests use an older server (404) with direct downloads.
+vi.mock('../lib/api', async (original) => {
+  const actual = await original<typeof import('../lib/api')>();
+  const missing = () =>
+    Promise.reject(new actual.ApiError(404, { message: 'Not found', code: 'not_found', type: 'invalid_request' }));
+  return { ...actual, api: { get: vi.fn(missing), post: vi.fn(missing), put: vi.fn(missing), del: vi.fn(missing) } };
+});
 vi.mock('../app/session', () => ({ useLocalOnly: () => session.localOnly, useFIPSEdition: () => session.fips }));
 afterEach(() => {
   cleanup();
   session.localOnly = false;
   session.fips = false;
 });
-it('does not offer PDF export on the Janus FIPS edition', () => {
+it('does not offer PDF export on the Janus FIPS edition', async () => {
   session.fips = true;
   render(<ReportResultView result={fixture()} runID="fips" />);
-  const exportMenu = screen.getByText('Export').closest('details')!;
+  const exportMenu = screen.getByText('Download').closest('details')!;
+  await within(exportMenu).findByRole('link', { name: /^CSV/ });
   expect(within(exportMenu).queryByRole('link', { name: /^PDF/ })).toBeNull();
   for (const name of ['Excel', 'CSV', 'JSON']) {
     expect(within(exportMenu).getByRole('link', { name: new RegExp(`^${name}`) })).toBeTruthy();
@@ -155,7 +163,7 @@ it('formats money semantically without losing exact values or nonmoney units', (
   Object.assign(result.totals, { cost: 17.612345, tiny: 0.000002, latency: 12.5, derived: 3 });
   render(<ReportResultView result={result} runID="money" />);
   expect(screen.getByText('$17.61').getAttribute('title')).toContain('17.612345');
-  expect(screen.getByText('<$0.01')).toBeTruthy();
+  expect(screen.getByText('<$0.0001')).toBeTruthy();
   expect(screen.getByText('12.5 ms')).toBeTruthy();
   expect(screen.getByText('3 tokens/request')).toBeTruthy();
 });
@@ -172,10 +180,12 @@ it('shows a ranked full-data chart before details, independent of paging with wo
   expect(screen.getByText(/Top 5 of 27/)).toBeTruthy();
   expect(chart.closest('details')).toBeNull();
   fireEvent.click(screen.getByRole('button', { name: 'Table' }));
-  expect(screen.getByRole('table', { name: 'Report data summary' })).toBeTruthy();
-  fireEvent.click(screen.getByRole('button', { name: 'Chart' }));
-  const details = container.querySelector('details.report-result-complete')! as HTMLDetailsElement;
-  details.open = true;
+  expect(screen.getByRole('table', { name: 'Report chart summary' })).toBeTruthy();
+  fireEvent.click(screen.getByRole('button', { name: 'Ranked bars' }));
+  // The rows past the top five are combined into one bar, so every row counts.
+  expect(screen.getByRole('img', { name: /Requests by Model/ }).textContent).toContain('All other rows (22)');
+  // The full table is in view below the chart, outside Complete data.
+  expect(container.querySelector('.report-result-data')!.closest('details')).toBeNull();
   fireEvent.click(screen.getByRole('button', { name: 'Next Report data page' }));
   expect(screen.getByRole('img', { name: /Requests by Model/ }).textContent).toContain('Named 26');
 });
@@ -286,6 +296,36 @@ it('keeps executive KPIs to four primary measures with a readable success rate a
   ).toBe('Exact value: 0.901866345575 ratio');
   expect(screen.getByText('163', { selector: '.report-result-complete *' })).toBeTruthy();
 });
+it('compares executive-only KPIs with their prior-period values', () => {
+  const result = fixture();
+  result.definition.metrics = ['requests', 'cost_usd', 'active_users'];
+  result.columns.push(
+    { key: 'cost_usd', label: 'Recorded cost', unit: 'USD' },
+    { key: 'active_users', label: 'Active users', unit: 'count' },
+  );
+  Object.assign(result.totals, { cost_usd: 20, active_users: 4 });
+  result.previous_totals = { requests: 2, cost_usd: 10, active_users: 4, errors: 5, success_rate: 0.8 };
+  result.sections = [
+    {
+      id: 'executive',
+      title: 'Executive',
+      columns: [
+        { key: 'errors', label: 'Errors', unit: 'count' },
+        { key: 'success_rate', label: 'Success rate', unit: 'ratio' },
+      ],
+      rows: [{ dimensions: {}, values: { requests: 3, cost_usd: 20, active_users: 4, errors: 2, success_rate: 0.9 } }],
+      notes: [],
+    },
+  ];
+  render(<ReportResultView result={result} runID="executive-compare" />);
+  const overview = screen.getByRole('region', { name: 'Overview' });
+  const card = within(overview).getByRole('heading', { name: 'Success rate' }).closest('.report-result-card')!;
+  const change = card.querySelector('.report-result-change')!;
+  // A rate moves in points: 80% → 90% is +10.0 points, not +12.5%.
+  expect(change.textContent).toBe('▲ +10.0 points vs prior (80%)');
+  expect(change.getAttribute('data-tone')).toBe('good');
+  expect(overview.textContent).not.toMatch(/No prior-period value/);
+});
 it('keeps chart text unscaled and controls touch-sized in the scoped responsive layout', () => {
   expect(resultCSS).toMatch(/min-height:\s*44px/);
   expect(resultCSS).toContain('.report-result-visuals');
@@ -330,7 +370,7 @@ it('gives the primary chart two thirds, ranks models beside it and users below w
   }));
   const { container } = baseRender(<ReportResultView result={result} runID="hierarchy" />);
   const panels = Array.from(container.querySelectorAll('.report-result-visuals > section'));
-  expect(panels.map((p) => p.querySelector('h3')!.textContent)).toEqual(['Report data', 'model mix', 'user mix']);
+  expect(panels.map((p) => p.querySelector('h3')!.textContent)).toEqual(['Report chart', 'model mix', 'user mix']);
   expect(panels[0]!.classList.contains('report-result-primary')).toBe(true);
   expect(panels[2]!.classList.contains('report-result-users')).toBe(true);
   expect(resultCSS).toMatch(/\.report-result-primary\s*\{[^}]*grid-column:\s*span 2/s);
@@ -458,7 +498,7 @@ it('keeps a partial first week on the time axis and warns about unplottable date
   expect(screen.getByText(/1 row cannot be placed on the date axis/)).toBeTruthy();
 });
 it.each([
-  ['model', 'day'],
+  ['team', 'day'],
   ['model', 'group'],
   ['model', 'day', 'group'],
 ])('preserves every grouping key and unsummed metric in the primary table: %j', (...dimensions) => {
@@ -476,11 +516,14 @@ it.each([
     values: { requests: 3, ratio: i === 2 ? null : 0.5 },
   }));
   const { container } = baseRender(<ReportResultView result={result} runID="mixed" />);
-  const primary = container.querySelector('.report-result-primary')! as HTMLElement;
-  expect(within(primary).queryByRole('img')).toBeNull();
-  expect(primary.closest('details')).toBeNull();
-  expect(within(primary).getByText(/Multiple grouping dimensions/)).toBeTruthy();
-  const table = within(primary).getByRole('table', { name: 'Report data summary' });
+  // No chart for several groupings: the full table is the first thing in view,
+  // once (no second copy as a summary or inside Complete data).
+  expect(container.querySelector('.report-result-primary')).toBeNull();
+  expect(screen.queryByRole('table', { name: 'Report data summary' })).toBeNull();
+  expect(screen.getAllByRole('table', { name: 'Report data' })).toHaveLength(1);
+  const data = container.querySelector('.report-result-data')! as HTMLElement;
+  expect(data.closest('details')).toBeNull();
+  const table = within(data).getByRole('table', { name: 'Report data' });
   expect(within(table).getAllByRole('columnheader')).toHaveLength(dimensions.length + 2);
   const rows = within(table).getAllByRole('row').slice(1);
   expect(rows).toHaveLength(3);
@@ -515,7 +558,7 @@ it('uses whole count ticks without fractional requests', () => {
   expect(ticks[0]).toBeGreaterThanOrEqual(439);
 });
 
-it('searches all frozen rows before paging and resets only its own offset', () => {
+it('searches all frozen rows before paging and resets only its own offset', async () => {
   const result = fixture();
   result.rows = Array.from({ length: 61 }, (_, i) => ({ dimensions: { model: `model-${i}` }, values: { requests: i } }));
   const drill = vi.fn();
@@ -533,7 +576,9 @@ it('searches all frozen rows before paging and resets only its own offset', () =
   expect(params.get('tab')).toBe('runs');
   fireEvent.click(within(table).getByRole('button', { name: 'Explore model-60' }));
   expect(drill).toHaveBeenCalledWith('model', 'model-60');
-  expect(screen.getByRole('link', { name: /^CSV/ }).getAttribute('href')).toBe('/api/v1/reports/runs/r/download?format=csv');
+  expect((await screen.findByRole('link', { name: /^CSV/ })).getAttribute('href')).toBe(
+    '/api/v1/reports/runs/r/download?format=csv',
+  );
   expect(within(screen.getByRole('region', { name: 'Overview' })).getByText('3')).toBeTruthy();
 });
 
@@ -616,13 +661,13 @@ it('isolates run, section and multidimension-summary state and restores links af
   fireEvent.change(screen.getByRole('searchbox', { name: 'Search a.b' }), { target: { value: 'model-60' } });
   fireEvent.change(screen.getByRole('combobox', { name: 'a%2Eb rows per page' }), { target: { value: '10' } });
   fireEvent.click(screen.getByRole('button', { name: 'Next a%2Eb page' }));
-  fireEvent.change(screen.getByRole('searchbox', { name: 'Search Report data summary' }), { target: { value: 'model-59' } });
+  fireEvent.change(screen.getByRole('searchbox', { name: 'Search a.b summary' }), { target: { value: 'model-59' } });
   fireEvent.click(screen.getByRole('button', { name: 'Next Report data page' }));
   const saved = screen.getByTestId('location').textContent!;
   const params = new URLSearchParams(saved);
   expect(params.get('report.r.section.a%2Eb.q')).toBe('model-60');
   expect(params.get('report.r.section.a%252Eb.page')).toBe('10');
-  expect(params.get('report.r.data.summary.q')).toBe('model-59');
+  expect(params.get('report.r.section.a%2Eb.summary.q')).toBe('model-59');
   expect(params.get('report.r.data.page')).toBe('25');
   expect(within(screen.getByRole('table', { name: 'Report data' })).getAllByRole('row')).toHaveLength(26);
   fireEvent.click(screen.getByRole('button', { name: 'Other route' }));
@@ -731,7 +776,7 @@ function fixture(): ReportResult {
     source_rows: 4,
   };
 }
-it('shows frozen provenance, every warning, supplied totals and all full exports', () => {
+it('shows frozen provenance, every warning, supplied totals and all full exports', async () => {
   render(<ReportResultView result={fixture()} runID="run/a b" />);
   expect(screen.getByRole('heading', { name: 'Frozen usage' })).toBeTruthy();
   expect(screen.getByText('Groups overlap; totals are deduplicated.')).toBeTruthy();
@@ -742,8 +787,9 @@ it('shows frozen provenance, every warning, supplied totals and all full exports
   expect(screen.getByText('Sep 1 – Sep 9, 2026')).toBeTruthy();
   expect(screen.getByText('4 source rows')).toBeTruthy();
   expect(screen.getByText('Version 1')).toBeTruthy();
-  const exportMenu = screen.getByText('Export').closest('details')!;
+  const exportMenu = screen.getByText('Download').closest('details')!;
   expect(exportMenu.className).toBe('report-result-export');
+  await within(exportMenu).findByRole('link', { name: /^CSV/ });
   for (const [format, name] of [
     ['csv', 'CSV'],
     ['xlsx', 'Excel'],
@@ -758,7 +804,7 @@ it('shows frozen provenance, every warning, supplied totals and all full exports
   expect(document.body.textContent).not.toMatch(/Infinity|NaN/);
 });
 
-it('pages and sorts the measured rows without changing frozen totals or export scope', () => {
+it('pages and sorts the measured rows without changing frozen totals or export scope', async () => {
   const result = fixture();
   result.rows = Array.from({ length: 27 }, (_, i) => ({
     dimensions: { model: i === 0 ? '' : `model-${String(i).padStart(2, '0')}` },
@@ -774,7 +820,9 @@ it('pages and sorts the measured rows without changing frozen totals or export s
   expect(within(table).getByText('model-26')).toBeTruthy();
   fireEvent.click(within(table).getByRole('button', { name: 'Sort by Requests' }));
   expect(screen.getByText('Showing 25 of 27 · Rows 1–25')).toBeTruthy();
-  expect(screen.getByRole('link', { name: /^CSV/ }).getAttribute('href')).toBe('/api/v1/reports/runs/r/download?format=csv');
+  expect((await screen.findByRole('link', { name: /^CSV/ })).getAttribute('href')).toBe(
+    '/api/v1/reports/runs/r/download?format=csv',
+  );
 });
 it('renders every section with independent pagination and methodology, safe text and zero states', () => {
   const result = fixture();
@@ -796,4 +844,109 @@ it('renders every section with independent pagination and methodology, safe text
   fireEvent.click(screen.getByRole('button', { name: 'Next Coverage page' }));
   expect(screen.getByText('entry-25')).toBeTruthy();
   expect(screen.getByText('Showing 1 of 26 · Rows 26–26')).toBeTruthy();
+});
+
+// ---- Data through, estimated percentiles and the plan explanation ----
+function latencyFixture(): ReportResult {
+  const base = fixture();
+  return {
+    ...base,
+    definition: { ...base.definition, timezone: 'America/New_York', compare: false, precision: 'approximate' },
+    columns: [
+      { key: 'model', label: 'Model', unit: '' },
+      { key: 'requests', label: 'Requests', unit: 'count' },
+      { key: 'latency_p95_ms', label: '95th-percentile latency', unit: 'ms' },
+    ],
+    rows: [
+      {
+        dimensions: { model: 'alpha' },
+        values: { requests: 3, latency_p95_ms: 1234 },
+        approx: { latency_p95_ms: { low: 1100, high: 1600 } },
+      },
+      { dimensions: { model: 'beta' }, values: { requests: 2, latency_p95_ms: 480 } },
+    ],
+    totals: { requests: 5, latency_p95_ms: 1234 },
+    totals_approx: { latency_p95_ms: { low: 1100, high: 1600 } },
+    data_as_of: '2026-11-24T15:25:00Z',
+    plan: {
+      engine: 'planner',
+      precision: 'approximate',
+      periods: [{ period: 'current', start: '', end: '', cube_hours: 712, cube_rows: 9000, raw_ranges: 2, raw_rows: 3412 }],
+    },
+  };
+}
+it('stamps the data-through time in the report timezone with the zone shown', () => {
+  render(<ReportResultView result={latencyFixture()} runID="asof" />);
+  const stamp = document.querySelector('.report-result-asof')!;
+  expect(stamp.textContent).toMatch(/^Data through Nov 24(, 2026)?, 10:25 EST$/);
+  expect(stamp.querySelector('time')!.getAttribute('datetime')).toBe('2026-11-24T15:25:00Z');
+  expect(dataThroughText('2026-11-24T15:25:00Z', 'UTC')).toMatch(/^Nov 24(, 2026)?, 15:25 UTC$/);
+  expect(dataThroughText('2020-01-02T03:04:00Z', 'UTC')).toBe('Jan 2, 2020, 03:04 UTC');
+  expect(dataThroughText('not a date', 'UTC')).toBe('');
+});
+it('leaves the data-through line out when the server does not give it', () => {
+  render(<ReportResultView result={fixture()} runID="no-asof" />);
+  expect(document.querySelector('.report-result-asof')).toBeNull();
+  expect(screen.queryByText('How this was calculated')).toBeNull();
+});
+it('marks estimated percentiles with ≈ and their range, and leaves exact values alone', () => {
+  render(<ReportResultView result={latencyFixture()} runID="approx" />);
+  const table = screen.getByRole('table', { name: 'Report data' });
+  const estimated = within(table).getByText('≈ 1.2 s').closest('td')!;
+  expect(estimated.getAttribute('title')).toBe('Estimated: between 1.1 s and 1.6 s');
+  expect(estimated.textContent).toContain('Estimated: between 1.1 s and 1.6 s');
+  const exact = within(table).getByText('480 ms').closest('td')!;
+  expect(exact.getAttribute('title')).toBe('Exact value: 480 ms');
+  // Totals: the overview card shows the estimate and its range for phones too.
+  const card = screen.getByRole('heading', { name: '95th-percentile latency' }).closest('.report-result-card')!;
+  expect(card.querySelector('strong')!.textContent).toBe('≈ 1.2 s');
+  expect(card.querySelector('strong')!.getAttribute('title')).toBe('Estimated: between 1.1 s and 1.6 s');
+  expect(card.textContent).toContain('Estimated: between 1.1 s and 1.6 s');
+});
+it('explains how the figures were calculated in plain words', () => {
+  render(<ReportResultView result={latencyFixture()} runID="plan" />);
+  const plan = screen.getByText('How this was calculated').closest('details')!;
+  expect(plan.textContent).toContain('Read from hourly summaries for 712 hours and 3,412 individual requests.');
+  expect(plan.textContent).toMatch(/estimated from the summaries/);
+  expect(plan.textContent).not.toMatch(/cube|engine|planner|raw/i);
+  expect(
+    planSentences(
+      {
+        engine: 'raw',
+        precision: 'exact',
+        fallback: 'exact precision requested',
+        periods: [
+          { period: 'current', start: '', end: '', cube_hours: 0, cube_rows: 0, raw_ranges: 1, raw_rows: 1 },
+          { period: 'previous', start: '', end: '', cube_hours: 0, cube_rows: 0, raw_ranges: 1, raw_rows: 0 },
+        ],
+      },
+      false,
+    ),
+  ).toEqual([
+    'This period: read 1 request one by one.',
+    'Previous period: no matching requests were found.',
+    'Every request was read because exact percentiles were chosen.',
+    'Percentiles are exact.',
+  ]);
+  expect(
+    planSentences(
+      {
+        engine: 'raw',
+        precision: 'approximate',
+        fallback: 'reporting cube not initialized',
+        periods: [{ period: 'current', start: '', end: '', cube_hours: 0, cube_rows: 0, raw_ranges: 1, raw_rows: 20 }],
+      },
+      false,
+    ),
+  ).toEqual(['Read 20 requests one by one.', 'Every request was read because hourly summaries do not cover this period yet.']);
+  expect(
+    planSentences(
+      {
+        engine: 'planner',
+        precision: 'approximate',
+        periods: [{ period: 'current', start: '', end: '', cube_hours: 1, cube_rows: 3, raw_ranges: 0, raw_rows: 0 }],
+      },
+      false,
+    ),
+  ).toEqual(['Read from hourly summaries for 1 hour.']);
 });

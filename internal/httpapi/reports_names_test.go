@@ -23,8 +23,9 @@ func TestLocalOnlyReportNamesCatalogAndGeneratedResults(t *testing.T) {
 	wants := map[string]string{
 		"team_usage": "Team usage",
 		"executive":  "Executive overview", "usage": "Usage and allocation", "adoption": "Adoption and engagement", "portfolio": "Model portfolio", "quotas": "Quotas", "reliability": "Reliability and performance", "efficiency": "Efficiency and optimization", "integrations": "Applications and integrations", "governance": "Governance and security", "data_quality": "Data quality and reconciliation",
+		"security": "Security and safety", "provider_sla": "Provider reliability (SLA)", "migration": "Model migration impact", "credentials": "Unused credentials",
 	}
-	if len(catalog.Templates) != 11 {
+	if len(catalog.Templates) != 15 {
 		t.Fatalf("templates: %d", len(catalog.Templates))
 	}
 	seen := map[string]bool{}

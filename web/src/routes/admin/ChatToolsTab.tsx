@@ -220,11 +220,11 @@ export function ToolsTab({ doc }: { doc: ChatAdminDoc }): ReactNode {
       <section className="card stack" aria-labelledby="chat-assist-title">
         <div>
           <h2 id="chat-assist-title" style={{ margin: 0 }}>
-            Files, video, music and memory
+            Files, video, music, memory and past chats
           </h2>
           <p className="small secondary" style={{ margin: '4px 0 0', maxWidth: '62ch' }}>
             Janus runs these for any chat model that can call tools. Video and music are their own metered requests, billed like
-            images; files and memory cost nothing extra.
+            images; files, memory and past chats cost nothing extra.
           </p>
         </div>
         <ToggleRow
@@ -238,6 +238,12 @@ export function ToolsTab({ doc }: { doc: ChatAdminDoc }): ReactNode {
           hint="Models save what people ask them to remember and read it in later chats. Each person sees, edits and deletes their own memories; administrators cannot read them."
           checked={!off.includes('memory')}
           onChange={(v) => setOff('memory', v)}
+        />
+        <ToggleRow
+          label="Search past chats"
+          hint="Models find and read a person's own earlier chats, with their files and pictures, when the person refers to them. Only their own chats; temporary chats are never searched."
+          checked={!off.includes('chat_history')}
+          onChange={(v) => setOff('chat_history', v)}
         />
         <ToggleRow
           label="Create videos"

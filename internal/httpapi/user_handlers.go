@@ -91,6 +91,12 @@ func (s *Server) handleMe(w http.ResponseWriter, r *http.Request) {
 		// Whether the Subscriptions page (personal vendor plans) is offered:
 		// the administrator's switch, and never in offline mode.
 		"personal_subscriptions": personalSubs,
+		// Whether the inspecting proxy is on, so the SPA offers the
+		// "Connect a subscription tool" page.
+		"inspect_proxy": s.inspectProxyOn(),
+		// Whether coding tools sent Janus built-in checks in the last 30
+		// days, so the SPA offers the JANUS_API_KEY step of "Connect a tool".
+		"tool_checks": s.toolHooksInUse(r.Context()),
 		// License banner state for the shell (edition/status only; the full
 		// claims are admin-only under /admin/system/license).
 		"license": s.licenseSummary(),
@@ -713,6 +719,15 @@ func (s *Server) requestFilter(r *http.Request, user *store.User) store.RequestF
 		f.IncludeInternal = true
 	}
 	applyTokenSizeParams(r, &f)
+	// Admins arriving from a report narrow by the report's team and model
+	// keys (team_id: the team recorded on each request; model_id: the
+	// reports' model dimension).
+	if user.IsAdmin() {
+		if v := r.URL.Query().Get("team_id"); v != "" {
+			f.TeamIDs = []string{v}
+		}
+		f.ModelKey = r.URL.Query().Get("model_id")
+	}
 	// A user's own request log is human traffic by definition: service-token
 	// requests belong to no user, so they can never appear here.
 	//
@@ -1050,7 +1065,7 @@ func (s *Server) handleQuotaDashboard(w http.ResponseWriter, r *http.Request) {
 		// so the user-facing quota view omits them — a dormant dollar limit is
 		// a cost surface, not information. Admin/lead management lists keep
 		// showing them so the rules can still be deleted.
-		if s.Config.LocalOnly && st.Quota.Metric == store.MetricCostUSD {
+		if s.Config.LocalOnly && store.IsCostMetric(st.Quota.Metric) {
 			continue
 		}
 		out = append(out, quotaStatusPayload(st))
@@ -1069,11 +1084,18 @@ func quotaStatusPayload(st *quota.Status) map[string]any {
 		"alert_thresholds":        quota.EffectiveWarningThresholds(st.Quota),
 		"alert_thresholds_custom": len(st.Quota.AlertThresholds) > 0,
 	}
-	if st.Quota.Metric == store.MetricCostUSD {
-		payload["limit_display"] = usage.USD(st.Limit)
-		payload["current_display"] = usage.USD(st.Current)
+	payload["limit_display"] = quotaLimitForDisplay(st.Quota.Metric, st.Limit)
+	payload["current_display"] = quotaLimitForDisplay(st.Quota.Metric, st.Current)
+	if kind, _, ok := store.MediaMetric(st.Quota.Metric); ok {
+		payload["media_kind"] = kind
+	}
+	switch {
+	case store.IsCostMetric(st.Quota.Metric):
 		payload["unit"] = "usd"
-	} else {
+	case store.IsTimeMetric(st.Quota.Metric):
+		// limit_value / current_value stay in seconds; *_display in minutes.
+		payload["unit"] = "minutes"
+	default:
 		payload["limit_display"] = st.Limit
 		payload["current_display"] = st.Current
 		payload["unit"] = "count"
@@ -1222,7 +1244,7 @@ func (s *Server) handleGlobalDashboard(w http.ResponseWriter, r *http.Request) {
 		jobs = append(jobs, map[string]any{
 			"at":         ev.CreatedAt,
 			"tokens_out": ev.TokensOut,
-			"error":      ev.HTTPStatus >= 400,
+			"error":      store.IsErrorStatus(ev.HTTPStatus),
 		})
 	}
 	payload["recent_jobs"] = jobs

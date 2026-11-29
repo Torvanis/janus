@@ -1,0 +1,80 @@
+/* Install offer (InstallOffer.tsx): a small calm card at the top of the page
+   content. In the flow of the page, so it never covers the bottom tab bar or
+   a composer, and it scrolls away with the page. */
+.install-offer {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--janus-space-3);
+  margin: var(--janus-space-4) var(--janus-page-gutter) 0;
+  padding: var(--janus-space-3) var(--janus-space-4);
+  border: 1px solid var(--janus-color-border-default);
+  border-radius: var(--janus-radius-lg);
+  background: var(--janus-color-bg-surface-raised);
+  box-shadow: var(--janus-shadow-1);
+  animation: janus-install-offer-in var(--janus-duration-slow) var(--janus-ease-decelerate);
+}
+.install-offer-icon {
+  flex: none;
+  width: 40px;
+  height: 40px;
+  border-radius: var(--janus-radius-md);
+}
+.install-offer-text {
+  flex: 1 1 12rem;
+  min-width: 0;
+}
+.install-offer-text h2 {
+  margin: 0;
+  font-size: var(--janus-text-md);
+  font-weight: 600;
+  color: var(--janus-color-text-primary);
+}
+.install-offer-text p {
+  margin: 2px 0 0;
+  font-size: var(--janus-text-sm);
+  color: var(--janus-color-text-secondary);
+}
+.install-offer-share {
+  vertical-align: -3px;
+  color: var(--janus-color-text-link);
+}
+/* The buttons take the full width under the text on a phone and keep the
+   44 px touch target. */
+.install-offer-actions {
+  display: flex;
+  gap: var(--janus-space-2);
+  margin-left: auto;
+}
+.install-offer-actions .btn {
+  min-height: var(--janus-touch-target);
+}
+@media (max-width: 520px) {
+  .install-offer-actions {
+    flex: 1 1 100%;
+    justify-content: flex-end;
+  }
+}
+
+@keyframes janus-install-offer-in {
+  from {
+    opacity: 0;
+    transform: translateY(-4px);
+  }
+  to {
+    opacity: 1;
+    transform: none;
+  }
+}
+[data-motion='reduced'] .install-offer {
+  animation: none;
+}
+@media (prefers-reduced-motion: reduce) {
+  .install-offer {
+    animation: none;
+  }
+}
+
+.offline-screen {
+  min-height: 100dvh;
+}

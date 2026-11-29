@@ -76,6 +76,23 @@ type Metrics struct {
 	ClassificationsTotal  *prometheus.CounterVec
 	ClassificationLatency *prometheus.HistogramVec
 	ClassificationQueue   prometheus.Gauge
+	// Reports (P1-6). Runs by terminal status and cause, counted by the
+	// replica that commits the transition (never double counted). Queue
+	// depth and hourly-summary lag are cluster-wide values read from the
+	// database by every replica that runs report workers: aggregate them
+	// with max(), not sum().
+	ReportRunsTotal   *prometheus.CounterVec
+	ReportRunDuration *prometheus.HistogramVec
+	ReportQueueDepth  *prometheus.GaugeVec
+	ReportQueueWait   prometheus.Histogram
+	ReportRowsScanned *prometheus.CounterVec
+	ReportCubeLag     prometheus.Gauge
+	// Hourly-summary guards (cluster-wide DB reads; aggregate with max):
+	// hours of the last 30 days with a capped high-cardinality dimension,
+	// and hours re-summarized for late requests since the summaries began.
+	ReportCubeCappedHours prometheus.Gauge
+	ReportCubeLateRepairs prometheus.Gauge
+	ReportChunkRetries    prometheus.Counter
 }
 
 // New registers every instrument on a private registry.
@@ -150,6 +167,20 @@ func New(version, sha string) *Metrics {
 	m.ClassificationLatency = histogram("janus_classification_latency_seconds", "Time one prompt classification took at the classifier, excluding queue wait.", latencyBuckets, "mode", "protocol")
 	m.ClassificationQueue = gauge("janus_classification_queue", "Requests waiting for async classification on this replica.")
 
+	reportBuckets := []float64{0.1, 0.5, 1, 2.5, 5, 10, 30, 60, 120, 300, 600, 1800}
+	m.ReportRunsTotal = counter("janus_report_runs_total", "Report runs that reached a terminal status (complete, failed, cancelled), by failure cause.", "status", "cause")
+	m.ReportRunDuration = histogram("janus_report_run_duration_seconds", "Time a report run spent in each phase (planning, scanning, merging, saving) and in total, per claim.", reportBuckets, "phase")
+	m.ReportQueueDepth = prometheus.NewGaugeVec(prometheus.GaugeOpts{Name: "janus_report_queue_depth", Help: "Queued report runs by lane (cluster-wide; aggregate with max)."}, []string{"lane"})
+	reg.MustRegister(m.ReportQueueDepth)
+	m.ReportQueueWait = prometheus.NewHistogram(prometheus.HistogramOpts{Name: "janus_report_queue_wait_seconds", Help: "Time from request to first start of a report run.", Buckets: reportBuckets})
+	reg.MustRegister(m.ReportQueueWait)
+	m.ReportRowsScanned = counter("janus_report_rows_scanned_total", "Rows completed report runs read, by source (cube = hourly summaries, raw = request log).", "source")
+	m.ReportCubeLag = gauge("janus_report_cube_watermark_lag_seconds", "How far the newest complete hourly summary trails now (-1 until the summaries start; cluster-wide).")
+	m.ReportCubeLag.Set(-1)
+	m.ReportCubeCappedHours = gauge("janus_report_cube_capped_hours", "Hours of the last 30 days in which an hourly summary capped a high-cardinality dimension (endpoint, client app); reports grouping or filtering by it read those hours from the request log (cluster-wide).")
+	m.ReportCubeLateRepairs = gauge("janus_report_cube_late_repairs", "Hourly summaries rebuilt because requests arrived after the hour was summarized, since the summaries started (cluster-wide, monotonic).")
+	m.ReportChunkRetries = plainCounter("janus_report_chunk_retries_total", "Report run parts retried after a transient error.")
+
 	m.initZeroSeries()
 	return m
 }
@@ -174,13 +205,27 @@ func (m *Metrics) initZeroSeries() {
 			m.QuotaBreaches.WithLabelValues(metric, subject)
 		}
 	}
-	for _, table := range []string{"usage_event", "request_header_log", "audit_log", "docs_feedback", "web_session", "quota_alert_state", "oidc_state", "classification_result"} {
+	for _, table := range []string{"usage_event", "request_header_log", "inspect_proxy_event", "tool_hook_event", "audit_log", "docs_feedback", "web_session", "quota_alert_state", "oidc_state", "classification_result"} {
 		m.PurgeDeletedRows.WithLabelValues(table)
 	}
 	for _, status := range []string{"ok", "error", "timeout", "dropped"} {
 		for _, mode := range []string{"async", "inline"} {
 			m.ClassificationsTotal.WithLabelValues(status, mode)
 		}
+	}
+	for _, cause := range []string{"too_large", "timeout", "access_changed", "worker_lost", "invalid_definition", "internal"} {
+		m.ReportRunsTotal.WithLabelValues("failed", cause)
+	}
+	m.ReportRunsTotal.WithLabelValues("complete", "")
+	m.ReportRunsTotal.WithLabelValues("cancelled", "canceled")
+	for _, phase := range []string{"planning", "scanning", "merging", "saving", "total"} {
+		m.ReportRunDuration.WithLabelValues(phase)
+	}
+	for _, lane := range []string{"interactive", "schedule"} {
+		m.ReportQueueDepth.WithLabelValues(lane)
+	}
+	for _, source := range []string{"cube", "raw"} {
+		m.ReportRowsScanned.WithLabelValues(source)
 	}
 	for _, channel := range []string{"in_app", "email", "webhook"} {
 		for _, result := range []string{"ok", "error"} {
@@ -203,9 +248,13 @@ func (m *Metrics) ObserveGateway(endpoint, modality, upstream, method string, st
 	m.GatewayLatency.WithLabelValues(endpoint, modality).Observe(d.Seconds())
 }
 
-// StatusClass buckets a status code for low-cardinality labels.
+// StatusClass buckets a status code for low-cardinality labels. A request
+// the caller stopped (499) gets its own "stopped" class so 4xx error rates
+// do not count a person pressing Stop.
 func StatusClass(status int) string {
 	switch {
+	case status == 499:
+		return "stopped"
 	case status >= 500:
 		return "5xx"
 	case status >= 400:

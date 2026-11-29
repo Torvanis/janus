@@ -244,6 +244,10 @@
   --janus-sidebar-rail: 72px;
   --janus-topbar-height: 56px;
   --janus-bottom-nav-height: 62px;
+  /* What is on screen, kept current by lib/useKeyboardInset (the visual
+     viewport: with a phone keyboard up, the room above it). */
+  --janus-vvh: 100dvh;
+  --janus-keyboard-inset: 0px;
   --janus-touch-target: 44px;
   --janus-row-height: 48px;
 

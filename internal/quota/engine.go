@@ -18,6 +18,35 @@ type Delta struct {
 	TokensOut int64
 	CostNano  int64
 	Requests  int64
+	// Media is what the request made, for the media quotas.
+	Media Media
+}
+
+// Media is an amount of one media kind (store.MediaKind*): what a request
+// plans to make (the reservation) or made (the record).
+type Media struct {
+	Kind    string
+	Count   int64
+	Seconds int64
+	// CostNano is the kind's spend; for a plan, Janus's own price of the
+	// planned quantity (0 when it cannot price it up front).
+	CostNano int64
+}
+
+// For returns the media amount for a media quota metric of the same kind.
+func (m Media) For(metric string) int64 {
+	kind, measure, ok := store.MediaMetric(metric)
+	if !ok || kind != m.Kind || m.Kind == "" {
+		return 0
+	}
+	switch measure {
+	case store.MediaMeasureCount:
+		return m.Count
+	case store.MediaMeasureTime:
+		return m.Seconds
+	default:
+		return m.CostNano
+	}
 }
 
 // For returns the delta value for a given quota metric.
@@ -32,7 +61,7 @@ func (d Delta) For(metric string) int64 {
 	case store.MetricRequests:
 		return d.Requests
 	default:
-		return 0
+		return d.Media.For(metric)
 	}
 }
 
@@ -54,6 +83,9 @@ type Decision struct {
 	// HardKill means an in-flight stream must be cut the moment the limit is
 	// crossed rather than being allowed to finish.
 	HardKill bool
+	// Asked is what a media request planned to use of the breached quota
+	// (Reserve); 0 when the quota was already used up.
+	Asked int64
 }
 
 // ThresholdEvent is emitted once per quota, window, and threshold crossing.
@@ -208,7 +240,7 @@ func (e *Engine) Applicable(ctx context.Context, subject Subject, modelID string
 		if q.ModelID != "" && modelID != "" && q.ModelID != modelID && !containsID(also, q.ModelID) {
 			continue
 		}
-		if e.localOnly && q.Metric == store.MetricCostUSD {
+		if e.localOnly && store.IsCostMetric(q.Metric) {
 			// Local-only mode: cost accrues zero, and a USD quota breached
 			// before the mode was enabled must not keep blocking traffic.
 			continue
@@ -259,6 +291,11 @@ func (e *Engine) check(ctx context.Context, subject Subject, modelID string, pen
 		if ignore != "" && q.Metric == ignore {
 			continue
 		}
+		if store.IsMediaMetric(q.Metric) {
+			// Media quotas are checked by Reserve, on media requests only:
+			// a person who made today's images can still chat.
+			continue
+		}
 		status, err := e.status(ctx, q, now)
 		if err != nil {
 			// A quota that cannot be evaluated must not silently permit spend.
@@ -279,11 +316,77 @@ func (e *Engine) HardKillActive(ctx context.Context, subject Subject, modelID st
 		return false
 	}
 	for _, q := range quotas {
-		if q.BreachBehavior == store.BreachHardKill {
+		if q.BreachBehavior == store.BreachHardKill && !store.IsMediaMetric(q.Metric) {
 			return true
 		}
 	}
 	return false
+}
+
+// eventSourced reports a quota counted from the usage-event log on every
+// evaluation rather than from the calendar ledger: rolling windows, team
+// quotas, and media quotas (whose holds must be weighed against exactly
+// what is recorded).
+func eventSourced(q *store.Quota) bool {
+	return IsRolling(q.Window) || q.SubjectType == "team" || store.IsMediaMetric(q.Metric)
+}
+
+// Reserve checks a media request against the subject's media quotas for
+// its kind before the upstream is called, and holds what it plans to make
+// under ref until ttl passes. Either every quota fits and every hold is
+// made, or nothing is held and the decision names the first quota the
+// request did not fit (Asked = what it wanted of it). The holds are
+// released with Release once the request's usage event is written, or when
+// it made nothing. A quota that cannot be evaluated refuses (fail closed),
+// like Check.
+func (e *Engine) Reserve(ctx context.Context, subject Subject, modelID string, plan Media, ref string, ttl time.Duration, also ...string) (Decision, error) {
+	if plan.Kind == "" {
+		return Decision{Allowed: true}, nil
+	}
+	quotas, err := e.Applicable(ctx, subject, modelID, also...)
+	if err != nil {
+		return Decision{Allowed: false}, err
+	}
+	now := time.Now().UTC()
+	var items []store.QuotaHoldItem
+	resets := map[string]time.Time{}
+	for _, q := range quotas {
+		kind, _, ok := store.MediaMetric(q.Metric)
+		if !ok || kind != plan.Kind {
+			continue
+		}
+		start, resetAt, err := WindowBounds(q.Window, now)
+		if err != nil {
+			return Decision{Allowed: false}, err
+		}
+		resets[q.ID] = resetAt
+		items = append(items, store.QuotaHoldItem{Quota: q, Amount: plan.For(q.Metric), WindowStart: start})
+	}
+	if len(items) == 0 {
+		return Decision{Allowed: true}, nil
+	}
+	breach, err := e.store.ReserveQuotaHolds(ctx, ref, now.Add(ttl), items, func(tx *store.Store, it store.QuotaHoldItem) (int64, error) {
+		return sumEventsIn(ctx, tx, it.Quota, it.WindowStart)
+	})
+	if err != nil {
+		return Decision{Allowed: false}, err
+	}
+	if breach == nil {
+		return Decision{Allowed: true}, nil
+	}
+	q := breach.Quota
+	st := &Status{Quota: q, Current: breach.Used, Limit: q.Limit, ResetAt: resets[q.ID]}
+	if q.Limit > 0 {
+		st.Percent = float64(breach.Used) / float64(q.Limit) * 100
+	}
+	st.AtRisk = st.Percent >= 80
+	st.Breached = breach.Used >= q.Limit
+	return Decision{Allowed: false, Breached: st, Asked: breach.Amount}, nil
+}
+
+// Release drops the media quota holds made under ref.
+func (e *Engine) Release(ctx context.Context, ref string) error {
+	return e.store.ReleaseQuotaHolds(ctx, ref)
 }
 
 // Record applies a completed request's usage to every applicable quota and
@@ -304,9 +407,9 @@ func (e *Engine) Record(ctx context.Context, subject Subject, modelID string, d 
 			return err
 		}
 		var current int64
-		if IsRolling(q.Window) || q.SubjectType == "team" {
-			// Rolling and team counters use events already persisted before
-			// Record. Adding the delta again would double-count team usage.
+		if eventSourced(q) {
+			// Rolling, team and media counters use events already persisted
+			// before Record. Adding the delta again would double-count.
 			current, err = e.sumEvents(ctx, q, windowStart)
 			if err != nil {
 				return err
@@ -437,16 +540,22 @@ func (e *Engine) status(ctx context.Context, q *store.Quota, now time.Time) (*St
 // sumEvents keeps team enforcement based on attributed events, never today's
 // membership. Non-team quota accounting retains its existing semantics.
 func (e *Engine) sumEvents(ctx context.Context, q *store.Quota, start time.Time) (int64, error) {
+	return sumEventsIn(ctx, e.store, q, start)
+}
+
+// sumEventsIn sums a quota's metric through st (the engine's store, or a
+// transaction's for a reservation).
+func sumEventsIn(ctx context.Context, st *store.Store, q *store.Quota, start time.Time) (int64, error) {
 	if q.SubjectType == "team" {
-		return e.store.SumTeamMetricSince(ctx, q.SubjectID, q.ModelID, q.Metric, start)
+		return st.SumTeamMetricSince(ctx, q.SubjectID, q.ModelID, q.Metric, start)
 	}
-	return e.store.SumMetricSince(ctx, q.SubjectType, q.SubjectID, q.ModelID, q.Metric, start)
+	return st.SumMetricSince(ctx, q.SubjectType, q.SubjectID, q.ModelID, q.Metric, start)
 }
 
 // currentValue bypasses ledgers and caches for teams: explicit history moves
 // must affect both teams across replicas immediately, without reconciliation.
 func (e *Engine) currentValue(ctx context.Context, q *store.Quota, windowStart, now time.Time) (int64, error) {
-	if IsRolling(q.Window) || q.SubjectType == "team" {
+	if eventSourced(q) {
 		return e.sumEvents(ctx, q, windowStart)
 	}
 	e.mu.Lock()
@@ -489,8 +598,11 @@ func (e *Engine) Reconcile(ctx context.Context) error {
 		return err
 	}
 	now := time.Now().UTC()
+	if _, err := e.store.PurgeExpiredQuotaHolds(ctx); err != nil {
+		return err
+	}
 	for _, q := range quotas {
-		if IsRolling(q.Window) {
+		if IsRolling(q.Window) || store.IsMediaMetric(q.Metric) {
 			continue
 		}
 		windowStart, _, err := WindowBounds(q.Window, now)

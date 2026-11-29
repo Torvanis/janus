@@ -163,15 +163,18 @@ func helpTopic(topic, endpoint, token, model string) (map[string]any, bool) {
 	case "quotas":
 		return map[string]any{
 			"id": "quotas", "title": "Quotas", "docs_url": "/docs/guides/quotas",
-			"body": "Quotas cap input tokens, output tokens, spend, or request count over a window. Multiple " +
+			"body": "Quotas cap input tokens, output tokens, spend, or request count over a window. Media " +
+				"quotas cap what you make: images, video minutes, sound minutes and transcription minutes, or " +
+				"their spend; they never stop a text chat. Multiple " +
 				"quotas combine, and the most restrictive one wins. You are warned at 80% and 95% unless a rule " +
 				"sets its own thresholds. A team's quota counts only requests made while working under that " +
 				"team. On breach the " +
-				"next request is refused with HTTP 429 and a reset time. By default an in-flight request is " +
+				"next request is refused with HTTP 429 and a reset time; a media request that would go over is " +
+				"refused before anything is made. By default an in-flight request is " +
 				"allowed to finish; administrators can switch a quota to cut streams immediately instead. " +
-				"Prompt-cache writes (the 5-minute and 1-hour cache-write token counts some providers report) " +
-				"are metered separately from input tokens: they count toward spend quotas at the model's " +
-				"cache-write rates, but not toward an input-token quota.",
+				"Input tokens are the whole prompt, as providers bill them: fresh input plus cached tokens plus " +
+				"prompt-cache writes (the 5-minute and 1-hour cache-write token counts some providers report). " +
+				"Spend quotas count each part at its own rate.",
 			"snippets": []map[string]string{
 				{"language": "json", "label": "What a quota breach looks like",
 					"code": "{\n  \"error\": {\n    \"message\": \"Daily input-token quota exceeded.\",\n" +
@@ -194,6 +197,7 @@ func helpTopic(topic, endpoint, token, model string) (map[string]any, bool) {
 				{"code": "upstream.unavailable", "status": "503", "fix": "The provider could not be reached, or an administrator turned its upstream off (the message says which). Retry shortly, or pick a model /v1/models lists."},
 				{"code": "upstream.rate_limit", "status": "429", "fix": "The provider throttled the gateway. Back off and retry."},
 				{"code": "upstream.stream_interrupted", "status": "502 (in-band, after 200)", "fix": "The provider ended the stream early; the answer is incomplete. Retry."},
+				{"code": "request.stopped", "status": "499", "fix": "Stopped by the person or app before it finished. Not an error; send it again if you still want the answer."},
 				{"code": "policy.service_token_expired", "status": "401", "fix": "This service token passed its expiry date. Ask an administrator for a replacement."},
 				{"code": "policy.security_blocked", "status": "403", "fix": "A guardrail check refused the request. Remove the flagged material, or give the request_id to an administrator."},
 				{"code": "policy.subscription_reauth_required", "status": "403", "fix": "Your personal provider subscription needs to be reconnected on the Subscriptions page."},
@@ -220,6 +224,7 @@ func helpTopic(topic, endpoint, token, model string) (map[string]any, bool) {
 				{"term": "Context window", "definition": "The maximum number of tokens a model accepts as input, shown in the catalog (context_window). Seeded from the bundled reference data for well-known models and correctable by administrators; 0 renders as a dash meaning unknown."},
 				{"term": "Modality", "definition": "What kind of work a request performs: chat, embedding, image, audio, and so on."},
 				{"term": "Cached tokens", "definition": "Input tokens the provider served from its own prompt cache, billed at the cached rate. They are part of the input tokens for every provider."},
+				{"term": "Media quota", "definition": "A limit on what people make rather than on tokens: images, videos or video minutes, sound clips or minutes, transcription minutes, or the spend on each. It never stops a text chat."},
 				{"term": "Cache-write tokens", "definition": "Tokens written to the provider's prompt cache (5-minute or 1-hour TTL). Anthropic bills these above the input rate; providers that do not report them meter zero."},
 				{"term": "Quota window", "definition": "The period a limit is measured over: calendar day, week, month, or a rolling span."},
 				{"term": "TTFB", "definition": "Time to first byte — how long the provider took to start responding."},

@@ -110,6 +110,10 @@ func (b *chatHistoryBuild) generated(ctx context.Context, m *store.ChatMessage, 
 		name := b.s.chatDecrypt(a.FilenameEnc)
 		kind := chatFileKind(a)
 		if !chatTextAttachment(a) {
+			if h := b.refHandle(a); h != "" {
+				items = append(items, fmt.Sprintf(" %s %q (%s)", kind, name, h))
+				continue
+			}
 			items = append(items, fmt.Sprintf(" %s %q", kind, name))
 			continue
 		}
@@ -129,6 +133,14 @@ func (b *chatHistoryBuild) generated(ctx context.Context, m *store.ChatMessage, 
 	}
 	out := sb.String() + strings.Join(items, ";") + "]" + bodies.String()
 	return chatWireMessage{Role: store.ChatRoleAssistant, Content: out}
+}
+
+// refHandle is a picture's handle when edit_image is offered ("" otherwise).
+func (b *chatHistoryBuild) refHandle(a *store.ChatAttachment) string {
+	if b.refs == nil {
+		return ""
+	}
+	return b.refs.handleOf[a.ID]
 }
 
 func chatCountFiles(atts []*store.ChatAttachment) string {
@@ -164,10 +176,11 @@ func (b *chatToolbox) readFile(ctx context.Context, args string) string {
 	}
 	want := strings.TrimSpace(path.Base(strings.ReplaceAll(in.Filename, "\\", "/")))
 	b.live.extras.addActivity(chatActivity{Type: chatReadFileTool, Status: "searching", Query: want})
-	done := func(msg string) string {
-		b.live.extras.addActivity(chatActivity{Type: chatReadFileTool, Status: "done", Query: want})
+	fail := func(reason, msg string) string {
+		chatToolEnd(ctx, b.live, chatActivity{Type: chatReadFileTool, Query: want}, reason)
 		return msg
 	}
+	done := func(msg string) string { return fail("", msg) }
 	// The newest file with that name wins (a file a later reply replaced).
 	var hit *store.ChatAttachment
 	var names []string
@@ -184,21 +197,21 @@ func (b *chatToolbox) readFile(ctx context.Context, args string) string {
 		}
 	}
 	if hit == nil {
-		return done(fmt.Sprintf("There is no text file named %q in this conversation. Files you can read: %s.", want, strings.Join(names, ", ")))
+		return fail("there is no file with that name", fmt.Sprintf("There is no text file named %q in this conversation. Files you can read: %s.", want, strings.Join(names, ", ")))
 	}
 	name := b.s.chatDecrypt(hit.FilenameEnc)
 	data, err := b.s.chatReadBlob(ctx, chatFileRef(hit))
 	if err != nil {
 		b.s.Logger.Warn("chat read_file", "error", err.Error(), "attachment_id", hit.ID)
-		return done("The file could not be read from file storage. Tell the user.")
+		return fail("it could not be read from file storage", "The file could not be read from file storage. Tell the user.")
 	}
 	if !utf8.Valid(data) {
-		return done(name + " is not a text file, so it cannot be read.")
+		return fail("it is not a text file", name+" is not a text file, so it cannot be read.")
 	}
 	lines := strings.Split(strings.TrimSuffix(string(data), "\n"), "\n")
 	start := max(in.Offset, 1)
 	if start > len(lines) {
-		return done(fmt.Sprintf("%s has %d lines; offset %d is past the end.", name, len(lines), in.Offset))
+		return fail("it asked for lines past the end", fmt.Sprintf("%s has %d lines; offset %d is past the end.", name, len(lines), in.Offset))
 	}
 	end := len(lines)
 	if in.Limit > 0 {

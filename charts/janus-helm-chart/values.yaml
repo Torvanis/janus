@@ -5,7 +5,7 @@ nameOverride: ""
 fullnameOverride: ""
 image:
   repository: ghcr.io/torvanis/janus
-  tag: "2026.11.2"
+  tag: "2026.11.3"
   digest: sha256:ec74d8c442c564a04f9cb791458f7fe28bc5c73045a6bec5d35235d614bf4bba
   pullPolicy: IfNotPresent
 imagePullSecrets: []

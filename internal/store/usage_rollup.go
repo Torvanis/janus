@@ -98,7 +98,7 @@ const rollupSums = `request_count, error_count, tokens_in, tokens_out, tokens_ca
 const rollupHourExpr = `substr(created_at, 1, 13) || ':00:00.000000000Z'`
 
 const rollupSelect = rollupHourExpr + `, ` + rollupDims + `,
-	COUNT(*), COALESCE(SUM(CASE WHEN http_status >= 400 THEN 1 ELSE 0 END),0),
+	COUNT(*), COALESCE(SUM(CASE WHEN ` + ErrorStatusSQL + ` THEN 1 ELSE 0 END),0),
 	COALESCE(SUM(tokens_in),0), COALESCE(SUM(tokens_out),0), COALESCE(SUM(tokens_cached),0),
 	COALESCE(SUM(tokens_cache_write_5m),0), COALESCE(SUM(tokens_cache_write_1h),0), COALESCE(SUM(cost_nanousd),0)`
 
@@ -368,7 +368,7 @@ const srcCols = `user_id, service_token_id, token_id, team_ids, model_name, requ
 func (s *Store) usageSource(ctx context.Context, scope UsageScope, forceRaw bool) (string, []any, error) {
 	dim, dimArgs := scope.dimClause()
 	rawSel := `SELECT created_at AS t, ` + srcCols + `, 1 AS request_count,
-		CASE WHEN http_status >= 400 THEN 1 ELSE 0 END AS error_count FROM usage_event WHERE `
+		CASE WHEN ` + ErrorStatusSQL + ` THEN 1 ELSE 0 END AS error_count FROM usage_event WHERE `
 	rawOnly := func() (string, []any, error) {
 		where, args := dim, append([]any{}, dimArgs...)
 		if !scope.Start.IsZero() {

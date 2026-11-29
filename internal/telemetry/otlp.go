@@ -217,6 +217,23 @@ func (t *TraceContext) End(name string, start time.Time, httpStatus int, attrs .
 	})
 }
 
+// EndInternal records the trace's root span as an internal (background)
+// span, e.g. one report run. failed marks the span as an error.
+func (t *TraceContext) EndInternal(name string, start time.Time, failed bool, attrs ...Attr) {
+	if t == nil {
+		return
+	}
+	status := 1
+	if failed {
+		status = 2
+	}
+	t.o.record(span{
+		traceID: t.traceID, spanID: t.rootID,
+		name: name, kind: SpanKindInternal, start: start, end: time.Now(),
+		status: status, attrs: attrs,
+	})
+}
+
 // record queues a span without ever blocking the caller.
 func (o *OTLP) record(sp span) {
 	select {

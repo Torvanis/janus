@@ -101,4 +101,22 @@ describe('LookupInput', () => {
     await new Promise((r) => setTimeout(r, 10));
     expect(screen.queryByRole('option', { name: /Bob/ })).toBeNull();
   });
+
+  it('keeps the open menu (and does not search again) when the parent re-renders with a fresh empty value', async () => {
+    // Callers pass `filters[id] ?? []`, a new array on every render. An
+    // unrelated parent re-render must not clear the menu under the pointer.
+    const user = userEvent.setup();
+    const search = vi.fn(async (q: string) => PEOPLE.filter((p) => p.label.toLowerCase().includes(q)));
+    const onChange = vi.fn();
+    const view = () => <LookupInput label="People" value={[]} onChange={onChange} search={search} debounceMs={0} />;
+    const { rerender } = render(view());
+    await user.click(screen.getByRole('combobox', { name: 'People' }));
+    const opt = await screen.findByRole('option', { name: /Alice/ });
+    const calls = search.mock.calls.length;
+    rerender(view());
+    expect(opt.isConnected).toBe(true);
+    expect(search.mock.calls.length).toBe(calls);
+    await user.click(opt);
+    expect(onChange).toHaveBeenCalledWith(['u-alice']);
+  });
 });

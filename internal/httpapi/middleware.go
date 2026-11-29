@@ -146,6 +146,11 @@ func AccessLog(logger *slog.Logger) func(http.Handler) http.Handler {
 			if rec.status == 0 {
 				rec.status = http.StatusOK
 			}
+			if r.URL.Path == clientProbePath && rec.status == http.StatusOK {
+				// A coding tool's startup reachability probe: one per CLI
+				// launch, nothing worth a log line.
+				return
+			}
 			level := slog.LevelInfo
 			if rec.status >= 500 {
 				level = slog.LevelError

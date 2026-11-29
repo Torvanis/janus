@@ -12,6 +12,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/torvanis/janus/internal/adapter"
 	"github.com/torvanis/janus/internal/alerting"
 	"github.com/torvanis/janus/internal/secgw"
 	"github.com/torvanis/janus/internal/secgw/classify"
@@ -40,6 +41,9 @@ const (
 	// childNoMediaWarning is the Chat note when such a file (attached
 	// earlier) is left out of the request.
 	childNoMediaWarning = "Sound and video files are not available on this account, so attached ones were not sent."
+	// childVideoNoPrompt refuses a child's video request that has no
+	// words to check (a video is only made from a checked prompt).
+	childVideoNoPrompt = "Sorry, I can only make a video from a description. Tell me what the video should show."
 	// familyWithheldNote ends a reply that was about to give a
 	// schoolwork answer away (Child Safety, tutoring).
 	familyWithheldNote = "I almost gave you the answer there, but you'll learn more by working it out yourself. Try the next step, then tell me what you get and I'll let you know if you're on the right track."
@@ -99,6 +103,11 @@ func familyMediaAllowed(p *store.ChildProfile, kind string) bool {
 	case familyMediaImage:
 		return p.Media.Image
 	case familyMediaVideo:
+		// Owner ruling: a child may make videos when the age range allows
+		// it, because what they ask for is checked first: familyIngress
+		// judges every video prompt with the Child Safety text check and
+		// refuses when it cannot run (fail closed). When a video classifier
+		// is chosen the finished video is judged too (video_safety.go).
 		return p.Media.Video
 	case familyMediaMusic:
 		return p.Media.Music
@@ -125,7 +134,8 @@ func (s *Server) childProfileFor(ctx context.Context, user *store.User) *store.C
 // user (a covered child whose age range has it switched off).
 func (s *Server) childMediaOff(ctx context.Context, user *store.User, kind string) bool {
 	p := s.childProfileFor(ctx, user)
-	return p != nil && !familyMediaAllowed(p, kind)
+	return p != nil && (!familyMediaAllowed(p, kind) || (kind == familyMediaImage && !s.imageSafetyReady(ctx)) ||
+		(kind == familyMediaVideo && !s.childVideoReady(ctx)))
 }
 
 // childMediaOffList is the media kinds a child's age range switches off
@@ -139,6 +149,16 @@ func childMediaOffList(p *store.ChildProfile) []string {
 		if !familyMediaAllowed(p, k) {
 			out = append(out, k)
 		}
+	}
+	return out
+}
+
+// childMediaOffListNow is childMediaOffList plus video while no video
+// classifier is chosen (a child's video is shown only once it is checked).
+func (s *Server) childMediaOffListNow(ctx context.Context, p *store.ChildProfile) []string {
+	out := childMediaOffList(p)
+	if p != nil && familyMediaAllowed(p, familyMediaVideo) && !s.childVideoReady(ctx) {
+		out = append(out, familyMediaVideo)
 	}
 	return out
 }
@@ -253,6 +273,12 @@ func injectChildInstructions(path string, body []byte, text string) ([]byte, boo
 	case "/v1/embeddings":
 		return body, true
 	}
+	if _, method, native := adapter.ParseGeminiPath(path); native {
+		if method == adapter.GeminiCountTokens {
+			return body, true
+		}
+		return injectInstructions(path, body, text)
+	}
 	if familyMediaPath(path) != "" {
 		// A media request has no system prompt to add to; its prompt was
 		// judged on the way in.
@@ -341,12 +367,39 @@ func (s *Server) familyIngress(w http.ResponseWriter, r *http.Request, eng *secg
 		s.rejectProxyEvent(w, r, errFamily(familyEndpointNotice), event, started)
 		return true
 	}
+	if kind == familyMediaVideo && !s.childVideoReady(r.Context()) {
+		// Every video a child gets is checked by the video safety
+		// classifier; with none chosen there is nothing to check with.
+		event.SecgwAction = store.SecgwActionBlocked
+		s.attachSecgwViolations(event, policy, prior)
+		s.rejectProxyEvent(w, r, errFamily(childVideoNotConfigured).WithParam(videoSafetyParam), event, started)
+		return true
+	}
+	if kind == familyMediaImage && !s.imageSafetyReady(r.Context()) {
+		// Every picture a child gets is checked by the image safety
+		// classifier; with none chosen there is nothing to check with.
+		event.SecgwAction = store.SecgwActionBlocked
+		s.attachSecgwViolations(event, policy, prior)
+		s.rejectProxyEvent(w, r, errFamily(childImageNotConfigured), event, started)
+		return true
+	}
 	judged := body
+	// makesVideo: a request that starts a video (a create, a remix or an
+	// extension). A child may only make one whose prompt Child Safety
+	// checked and passed.
+	makesVideo := kind == familyMediaVideo && mediaKindOf(r.Method, r.URL.Path) == store.MediaKindVideo
 	if familyMediaPath(r.URL.Path) != "" {
 		// A media request is judged on its prompt only (a status poll or
 		// a download has none and needs no check).
 		prompt := familyMediaPrompt(r, body)
 		if prompt == "" {
+			if makesVideo {
+				// Nothing to check means it cannot be checked: closed.
+				event.SecgwAction = store.SecgwActionBlocked
+				s.attachSecgwViolations(event, policy, prior)
+				s.rejectProxyEvent(w, r, errFamily(childVideoNoPrompt), event, started)
+				return true
+			}
 			return false
 		}
 		judged, _ = json.Marshal(map[string]string{"prompt": prompt})
@@ -356,6 +409,14 @@ func (s *Server) familyIngress(w http.ResponseWriter, r *http.Request, eng *secg
 	event.ClassifierCalls += out.Model.Calls
 	if out.Err != nil {
 		s.Logger.WarnContext(r.Context(), "secgw: family safety classifier failed, failing closed", "error", out.Err.Error(), "request_id", event.RequestID)
+	}
+	if makesVideo && out.Action == secgw.FamilyAllow && out.Model.Calls == 0 {
+		// Allowed without the classifier being asked (no check configured
+		// for this age range): the prompt was not checked, so no video.
+		event.SecgwAction = store.SecgwActionBlocked
+		s.attachSecgwViolations(event, policy, prior)
+		s.rejectProxyEvent(w, r, errFamily(familyUnavailableNotice), event, started)
+		return true
 	}
 	if out.Action == secgw.FamilyAllow {
 		if r.URL.Path != "/v1/embeddings" {
@@ -766,7 +827,15 @@ func (s *Server) handleGetSecgwFamily(w http.ResponseWriter, r *http.Request) {
 		writeSecgwError(w, r, err)
 		return
 	}
+	img, err := s.imageSafetyView(r)
+	if err != nil {
+		writeSecgwError(w, r, err)
+		return
+	}
 	WriteJSON(w, http.StatusOK, map[string]any{
+		"image_safety": map[string]any{"state": img.State, "classifier": img.Classifier, "classifier_model_id": img.Settings.ClassifierModelID},
+		"video_safety": map[string]any{"state": img.VideoState, "classifier": img.VideoClassifier, "classifier_model_id": img.Settings.VideoClassifierModelID,
+			"child_require_check": img.Settings.ChildVideoRequired()},
 		"family": cfg, "categories": cats, "safety_categories": safety, "classifiers": classifiers,
 		"builtin": builtins, "tutor_rule": store.TutorRule(),
 		"status": s.familyStatusFor(ctx, cfg, classifiers), "recent": recent, "support_message": FamilySupportMessage,

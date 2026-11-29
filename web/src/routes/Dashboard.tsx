@@ -4,10 +4,11 @@ import { Link } from 'react-router-dom';
 import { useQuery } from '@tanstack/react-query';
 import { api, qs } from '../lib/api';
 import type { PersonalDashboard, QuotaStatus } from '../lib/types';
-import { formatDateTime, formatDuration, formatNumber, formatUSD, statusTone } from '../lib/format';
+import { formatDateTime, formatDuration, formatNumber, formatQuotaValue, formatUSD } from '../lib/format';
 import { cacheMeta } from '../lib/cache';
 import { AreaChart, BarList, DonutChart, QuotaRing } from '../components/charts';
-import { AsyncSection, Badge, EmptyState, SkeletonRows } from '../components/ui';
+import { AsyncSection, EmptyState, SkeletonRows } from '../components/ui';
+import { StatusBadge } from '../components/StatusBadge';
 import { ChargedTeam } from '../components/ChargedTeam';
 import { TimeCell } from '../components/TableText';
 import { useUrlState } from '../lib/hooks';
@@ -168,9 +169,8 @@ export function DashboardPage(): ReactNode {
                               percent={quota.percent}
                               label={`${quota.metric_label} ${quota.window_label}`}
                               caption={t('dashboard.quotaCaption', {
-                                current:
-                                  quota.unit === 'usd' ? formatUSD(quota.current_value) : formatNumber(quota.current_value),
-                                limit: quota.unit === 'usd' ? formatUSD(quota.limit_value) : formatNumber(quota.limit_value),
+                                current: formatQuotaValue(quota.unit, quota.current_value),
+                                limit: formatQuotaValue(quota.unit, quota.limit_value),
                                 time: formatDateTime(quota.reset_at),
                               })}
                             />
@@ -246,7 +246,7 @@ export function DashboardPage(): ReactNode {
                           </td>
                           <td className="small">{event.modality}</td>
                           <td>
-                            <Badge tone={statusTone(event.http_status)}>{event.http_status}</Badge>
+                            <StatusBadge status={event.http_status} />
                           </td>
                           <td className="num small">{formatDuration(event.latency_ms)}</td>
                           <td className="num small">

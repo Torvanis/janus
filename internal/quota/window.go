@@ -103,6 +103,26 @@ func MetricLabel(metric string) string {
 		return "spend"
 	case store.MetricRequests:
 		return "requests"
+	case store.MetricImageCount:
+		return "images"
+	case store.MetricImageCostUSD:
+		return "picture spend"
+	case store.MetricVideoCount:
+		return "videos"
+	case store.MetricVideoMinutes:
+		return "video minutes"
+	case store.MetricVideoCostUSD:
+		return "video spend"
+	case store.MetricSoundCount:
+		return "sound clips"
+	case store.MetricSoundMinutes:
+		return "sound minutes"
+	case store.MetricSoundCostUSD:
+		return "sound spend"
+	case store.MetricTranscriptionMinutes:
+		return "transcription minutes"
+	case store.MetricTranscriptionCostUSD:
+		return "transcription spend"
 	default:
 		return metric
 	}
@@ -114,7 +134,7 @@ func ValidMetric(metric string) bool {
 	case store.MetricTokensIn, store.MetricTokensOut, store.MetricCostUSD, store.MetricRequests:
 		return true
 	}
-	return false
+	return store.IsMediaMetric(metric)
 }
 
 // ValidWindow reports whether a window name is supported.

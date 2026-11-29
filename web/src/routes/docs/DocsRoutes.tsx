@@ -3,6 +3,7 @@ import { Link, NavLink, Route, Routes, useLocation, useNavigate, useParams, useS
 import { api } from '../../lib/api';
 import { useSession } from '../../app/session';
 import { Badge, CodeBlock, EmptyState, useToast } from '../../components/ui';
+import { statusTone } from '../../lib/format';
 import { ERROR_CATALOG, GLOSSARY, PAGES, pageBySlug, type DocPage, type PricingRow, type PricingTable } from './content';
 import './docs.css';
 
@@ -513,9 +514,7 @@ function ErrorCatalog(): ReactNode {
                 {entry.code}
               </h2>
               <div className="row">
-                <Badge tone={entry.status >= 500 ? 'danger' : entry.status >= 400 ? 'warning' : 'neutral'}>
-                  HTTP {entry.status}
-                </Badge>
+                <Badge tone={statusTone(entry.status)}>HTTP {entry.status}</Badge>
                 <Badge tone={entry.retryable ? 'success' : 'neutral'}>{entry.retryable ? 'Retryable' : 'Not retryable'}</Badge>
               </div>
             </div>

@@ -891,6 +891,31 @@ func TestClientAppIdentifiesTheAgentHarness(t *testing.T) {
 			"",
 		},
 		{
+			"Claude Code is named from its own User-Agent",
+			map[string]string{"User-Agent": "claude-cli/2.1.327 (external, sdk-cli)", "X-App": "cli"},
+			"claude-code",
+		},
+		{
+			"Codex is named from its own User-Agent",
+			map[string]string{"User-Agent": "codex_exec/0.170.0 (Debian 12.0.0; x86_64) unknown (codex_exec; 0.170.0)", "Originator": "codex_exec"},
+			"codex",
+		},
+		{
+			"Codex originator header alone",
+			map[string]string{"User-Agent": "reqwest/0.12", "Originator": "codex_cli_rs"},
+			"codex",
+		},
+		{
+			"Gemini CLI is named from its own User-Agent",
+			map[string]string{"User-Agent": "GeminiCLI-tui/0.68.0/gemini-3.1-pro-preview (linux; x64; terminal)"},
+			"gemini-cli",
+		},
+		{
+			"an explicit header still beats the User-Agent",
+			map[string]string{"X-Title": "my-wrapper", "User-Agent": "claude-cli/2.1.327 (external, cli)"},
+			"my-wrapper",
+		},
+		{
 			"whitespace-only header is treated as absent",
 			map[string]string{"X-Title": "   "},
 			"",

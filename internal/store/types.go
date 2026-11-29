@@ -75,6 +75,10 @@ type Group struct {
 	FromIDP     bool      `json:"from_idp"`
 	MemberCount int       `json:"member_count"`
 	CreatedAt   time.Time `json:"created_at"`
+	// SubscriptionTools is "allow" or "block": whether members may use AI
+	// tools signed in with a vendor subscription through the inspecting
+	// proxy (SubscriptionToolsAllow / SubscriptionToolsBlock).
+	SubscriptionTools string `json:"subscription_tools"`
 }
 
 type TeamMembershipSource struct {
@@ -749,6 +753,20 @@ type Quota struct {
 	ResetAt      time.Time `json:"reset_at"`
 }
 
+// HTTPStatusStopped is the status recorded for a request the caller stopped
+// before it finished (the conventional 499 "client closed request"): a Chat
+// reply the person stopped, or an API client that hung up. A stop is not an
+// error: it is left out of error counts, error rates and model health.
+const HTTPStatusStopped = 499
+
+// ErrorStatusSQL is the SQL predicate for an error status: any 4xx/5xx
+// except a stop. Every error count over usage_event and usage_rollup uses
+// it so the request log, dashboards and reports agree.
+const ErrorStatusSQL = "(http_status >= 400 AND http_status <> 499)"
+
+// IsErrorStatus is ErrorStatusSQL in Go.
+func IsErrorStatus(status int) bool { return status >= 400 && status != HTTPStatusStopped }
+
 // UsageEvent is the immutable per-request record. Prompt and response bodies are
 // never present here or anywhere else in the system.
 type UsageEvent struct {
@@ -790,11 +808,13 @@ type UsageEvent struct {
 	QuotedBy  string `json:"cost_quoted_by,omitempty"`
 	ModelID   string `json:"model_id"`
 	ModelName string `json:"model"`
-	// RequestedModelName records the managed-model alias the caller actually
-	// asked for, when the request was addressed to one. ModelName always
-	// carries the UNDERLYING model, so model reporting keeps reflecting real
-	// models; this field exists so admins can still see alias adoption.
-	// Empty for requests addressed directly to a real model.
+	// RequestedModelName records the model name the caller actually asked
+	// for: the managed-model alias when the request was addressed to one,
+	// otherwise the model id as sent. ModelName always carries the
+	// UNDERLYING model, so model reporting keeps reflecting real models;
+	// this field lets admins see alias adoption and what each client asked
+	// for. Rows written before every proxied request recorded it (and
+	// internal calls that name no model) leave it empty.
 	RequestedModelName string `json:"requested_model_name,omitempty"`
 	EndpointPath       string `json:"endpoint_path"`
 	HTTPMethod         string `json:"http_method"`
@@ -824,6 +844,22 @@ type UsageEvent struct {
 	BilledUnit     string  `json:"billed_unit,omitempty"`
 	BilledQuantity float64 `json:"billed_quantity,omitempty"`
 	BilledLine     string  `json:"billed_line,omitempty"`
+	// MediaKind, MediaCount and MediaSeconds are what the request made, for
+	// the media quotas (media_quota.go): "image" 4, "video" 1 / 8 s,
+	// "sound" 1 / 12 s, "transcription" 1 / 90 s of audio. A video Janus
+	// runs as a job records its kind with 0 here when it is started and the
+	// count and length on the event that bills it when it finishes.
+	MediaKind    string  `json:"media_kind,omitempty"`
+	MediaCount   int64   `json:"media_count,omitempty"`
+	MediaSeconds float64 `json:"media_seconds,omitempty"`
+	// QuotaHoldRef names the media quota holds this request made; they are
+	// released once the event is written. MediaJobStarted marks a video
+	// create Janus turned into its own job (counted when the job ends);
+	// SoundSeconds is the length of the sound a reply carried, when Janus
+	// could read it. None is stored.
+	QuotaHoldRef    string  `json:"-"`
+	MediaJobStarted bool    `json:"-"`
+	SoundSeconds    float64 `json:"-"`
 	// Measured is the measurement the proxy took, priced by applyUsage;
 	// StatusCheck marks a request that only asked how a provider job is
 	// going. Neither is stored.

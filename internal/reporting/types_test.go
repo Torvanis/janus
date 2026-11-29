@@ -166,6 +166,77 @@ func TestResolveCalendarPeriods(t *testing.T) {
 	}
 }
 
+func TestResolveCalendarPresets(t *testing.T) {
+	d := GetCatalog().Templates[0]
+	d.Timezone = "America/New_York"
+	// 2026-05-14 12:00 local (EDT).
+	now := time.Date(2026, 5, 14, 16, 0, 0, 0, time.UTC)
+	for _, c := range []struct{ period, start, end string }{
+		{"today", "2026-05-14T00:00:00-04:00", "2026-05-14T12:00:00-04:00"},
+		{"yesterday", "2026-05-13T00:00:00-04:00", "2026-05-14T00:00:00-04:00"},
+		{"last_90_days", "2026-02-13T12:00:00-05:00", "2026-05-14T12:00:00-04:00"},
+		{"this_month", "2026-05-01T00:00:00-04:00", "2026-05-14T12:00:00-04:00"},
+		{"this_quarter", "2026-04-01T00:00:00-04:00", "2026-05-14T12:00:00-04:00"},
+		{"previous_quarter", "2026-01-01T00:00:00-05:00", "2026-04-01T00:00:00-04:00"},
+		{"year_to_date", "2026-01-01T00:00:00-05:00", "2026-05-14T12:00:00-04:00"},
+	} {
+		d.Period = c.period
+		s, e, err := ResolvePeriod(d, now)
+		if err != nil {
+			t.Fatalf("%s: %v", c.period, err)
+		}
+		if s.Format(time.RFC3339) != c.start || e.Format(time.RFC3339) != c.end {
+			t.Fatalf("%s: got %v .. %v", c.period, s, e)
+		}
+		d.SourcePeriod = c.period
+		if err := Validate(d); err != nil {
+			t.Fatalf("%s as source period: %v", c.period, err)
+		}
+		d.SourcePeriod = ""
+	}
+	// Quarter boundaries: January, March and December belong to Q1, Q1 and Q4.
+	for _, c := range []struct {
+		month time.Month
+		start time.Month
+	}{{time.January, time.January}, {time.March, time.January}, {time.December, time.October}} {
+		d.Period = "this_quarter"
+		s, _, err := ResolvePeriod(d, time.Date(2026, c.month, 20, 18, 0, 0, 0, time.UTC))
+		if err != nil || s.Month() != c.start || s.Day() != 1 {
+			t.Fatalf("%v: %v %v", c.month, s, err)
+		}
+	}
+	d.Period = "previous_quarter"
+	s, e, err := ResolvePeriod(d, time.Date(2026, 2, 10, 18, 0, 0, 0, time.UTC))
+	if err != nil || s.Format("2006-01-02") != "2025-10-01" || e.Format("2006-01-02") != "2026-01-01" {
+		t.Fatalf("previous quarter across a year: %v %v %v", s, e, err)
+	}
+	// Asked at the first instant of the day, "today" stays a valid interval.
+	d.Period = "today"
+	s, e, err = ResolvePeriod(d, time.Date(2026, 5, 14, 4, 0, 0, 0, time.UTC))
+	if err != nil || !s.Before(e) {
+		t.Fatalf("empty today: %v %v %v", s, e, err)
+	}
+	// Exact precision: today and yesterday fit in 7 days; longer presets do not.
+	d.Precision = PrecisionExact
+	for _, p := range []string{"today", "yesterday"} {
+		d.Period = p
+		if err := Validate(d); err != nil {
+			t.Fatalf("exact %s: %v", p, err)
+		}
+	}
+	for _, p := range []string{"last_90_days", "this_month", "year_to_date"} {
+		d.Period = p
+		if err := Validate(d); err == nil {
+			t.Fatalf("exact %s accepted", p)
+		}
+	}
+	d.Precision = ""
+	d.Period = "last_week"
+	if err := Validate(d); err == nil {
+		t.Fatal("unknown period accepted")
+	}
+}
+
 func TestTeamUsageCatalog(t *testing.T) {
 	for _, d := range GetCatalog().Templates {
 		if d.Template != "team_usage" {
@@ -197,7 +268,7 @@ func TestTeamUsageCatalog(t *testing.T) {
 
 func TestCatalogTemplatesAreUsable(t *testing.T) {
 	c := GetCatalog()
-	if c.Version != 1 || len(c.Templates) != 11 || len(c.Dimensions) != 21 || len(c.Metrics) < 17 {
+	if c.Version != 1 || len(c.Templates) != 17 || len(c.Dimensions) != 21 || len(c.Metrics) < 17 {
 		t.Fatalf("incomplete catalog: %+v", c)
 	}
 	for _, d := range c.Templates {

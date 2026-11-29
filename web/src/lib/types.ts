@@ -84,6 +84,10 @@ export interface Me {
   /** Why Chat is unavailable, when it is (instance off, not in the allowed groups). */
   chat_unavailable_reason?: string;
   personal_subscriptions?: boolean;
+  /** The inspecting proxy is on, so the "Connect a subscription tool" page is offered. */
+  inspect_proxy?: boolean;
+  /** Coding tools sent built-in checks in the last 30 days, so "Connect a tool" explains JANUS_API_KEY. */
+  tool_checks?: boolean;
   /**
    * License banner state. edition community|business|enterprise; status
    * valid|expiring|grace|expired|invalid; restricted true when creating
@@ -633,6 +637,17 @@ export interface RateLimitRule {
   created_at: string;
 }
 
+export type QuotaUnit = 'usd' | 'count' | 'minutes';
+
+/** A metric a quota can measure, as the quota APIs offer it. */
+export interface QuotaMetricOption {
+  value: string;
+  label: string;
+  /** Heading the option is listed under (Pictures, Video, Sound, ...). */
+  group?: string;
+  unit?: QuotaUnit;
+}
+
 export interface QuotaStatus {
   id: string;
   metric: string;
@@ -647,7 +662,10 @@ export interface QuotaStatus {
   current_value: number;
   limit_display: number;
   current_display: number;
-  unit: 'usd' | 'count';
+  /** usd: values in nano-USD; minutes: values in seconds (display in minutes). */
+  unit: QuotaUnit;
+  /** Set on media quotas: image, video, sound or transcription. */
+  media_kind?: string;
   percent: number;
   at_risk: boolean;
   breached: boolean;
@@ -935,6 +953,8 @@ export interface Group {
   name: string;
   from_idp: boolean;
   member_count: number;
+  /** AI tools signed in with a vendor plan, through the inspecting proxy. */
+  subscription_tools?: 'allow' | 'block';
 }
 
 export interface RuleClause {
@@ -1325,7 +1345,44 @@ export interface TroubleshootingPut {
 
 /* --- Security gateway (admin) ------------------------------------------- */
 
-export type SecgwCheckKind = 'shape' | 'secrets' | 'pii' | 'terms' | 'prompt_injection' | 'content_safety';
+export type SecgwCheckKind =
+  'shape' | 'secrets' | 'pii' | 'terms' | 'prompt_injection' | 'content_safety' | 'image_safety' | 'video_safety';
+
+/** One image safety category (GET /admin/image-safety). */
+export interface ImageSafetyCategory {
+  slug: string;
+  name: string;
+  description: string;
+  always_blocks?: boolean;
+  adult_default?: boolean;
+}
+
+/** GET/PUT /api/v1/admin/image-safety. */
+export interface ImageSafetyDoc {
+  settings: {
+    classifier_model_id: string;
+    timeout_ms?: number;
+    max_dimension?: number;
+    max_images?: number;
+    video_classifier_model_id?: string;
+    video_timeout_ms?: number;
+    max_video_bytes?: number;
+    max_video_seconds?: number;
+    child_video_require_check?: boolean;
+  };
+  classifiers: Array<{ id: string; name: string; upstream_name: string; model_name: string }>;
+  categories: ImageSafetyCategory[];
+  classifier: string;
+  state: 'ready' | 'not_configured' | 'unavailable';
+  child_defaults: string[];
+  adult_defaults: string[];
+  /** Video safety: models whose Video input capability is on. */
+  video_classifiers?: Array<{ id: string; name: string; upstream_name: string; model_name: string }>;
+  video_classifier?: string;
+  video_state?: 'ready' | 'not_configured' | 'unavailable';
+  child_video_require_check?: boolean;
+  video_limits?: { timeout_ms: number; max_bytes: number; max_seconds: number };
+}
 export type ClassifierRole = 'text_classification' | 'generative_guard' | 'decision';
 
 /** One MLCommons hazard category as Llama Guard emits it. Served by the API; never hardcoded here. */
@@ -1494,6 +1551,13 @@ export interface SecgwViolation {
   classifier_score?: number;
   classifier_model?: string;
   created_at: string;
+  /**
+   * Which path found it: absent for the /v1 gateway, 'inspect_proxy' for the
+   * inspecting proxy (request_id is then an inspecting-proxy call, not a
+   * request-log entry), 'tool_hook' for a tool's built-in check (request_id
+   * is then a built-in check).
+   */
+  source?: string;
   /** Display names resolved at read time; absent when the referent was deleted. */
   user_label?: string;
   service_token_name?: string;
@@ -1623,6 +1687,15 @@ export interface FamilyDoc {
   recent: SecgwViolation[];
   support_message: string;
   withheld_note: string;
+  /** Image safety status (always on for children). */
+  image_safety?: { state: 'ready' | 'not_configured' | 'unavailable'; classifier: string; classifier_model_id: string };
+  /** Video safety status (children's videos need it). */
+  video_safety?: {
+    state: 'ready' | 'not_configured' | 'unavailable';
+    classifier: string;
+    classifier_model_id: string;
+    child_require_check: boolean;
+  };
 }
 
 export interface SecgwEffective {
@@ -2078,4 +2151,168 @@ export interface PriceAccuracyReport {
   models: PriceAccuracyGroup[];
   providers: PriceAccuracyGroup[];
   worst: PriceAccuracyCall[];
+}
+
+/* --- Inspecting proxy (AI subscription tools) ------------------------------ */
+
+/** The certificate people install, as the status and connect pages see it. */
+export interface InspectProxyCA {
+  kind: 'root' | 'intermediate';
+  subject: string;
+  issuer: string;
+  not_after: string;
+  sha256: string;
+  days_left: number;
+  download_url: string;
+  /** Admin view only. */
+  root_configured?: boolean;
+  root_signs_intermediate?: boolean;
+  intermediate?: { subject: string; issuer: string; not_after: string; sha256: string };
+  warnings?: string[];
+}
+
+export interface InspectProxyStatus {
+  enabled: boolean;
+  listen_addr?: string;
+  public_addr?: string;
+  /** JANUS_PUBLIC_URL: its host goes in NO_PROXY so tool checks reach Janus directly. */
+  public_url?: string;
+  decrypted_hosts?: string[];
+  unknown_hosts?: 'tunnel' | 'deny';
+  fail_mode?: 'closed' | 'open';
+  expiry_warning_days?: number;
+  ca_download_path?: string;
+  ca?: InspectProxyCA;
+  ca_error?: string;
+}
+
+/** Counts and token totals; token sums cover only the usage_reported calls. */
+export interface InspectProxyTally {
+  requests: number;
+  blocked: number;
+  errors: number;
+  usage_reported: number;
+  tokens_in: number;
+  tokens_out: number;
+  tokens_cached: number;
+  tokens_cache_write: number;
+  last_seen: string;
+}
+
+export interface InspectProxyGroup extends InspectProxyTally {
+  key: string;
+  name?: string;
+  email?: string;
+  service_token?: string;
+}
+
+export interface InspectProxySummary {
+  since: string;
+  totals: InspectProxyTally;
+  people: number;
+  by_person: InspectProxyGroup[];
+  by_provider: InspectProxyGroup[];
+  by_client_app: InspectProxyGroup[];
+  blocked_by_reason: { reason: string; count: number }[];
+}
+
+export interface InspectProxyEvent {
+  id: string;
+  created_at: string;
+  user_id: string;
+  service_token_id?: string;
+  host: string;
+  path: string;
+  provider: string;
+  client_app: string;
+  requested_model: string;
+  http_status: number;
+  tokens_in: number;
+  tokens_out: number;
+  tokens_cached: number;
+  tokens_cache_write_5m: number;
+  tokens_cache_write_1h: number;
+  usage_reported: boolean;
+  decision?: string;
+  policy_reason?: string;
+  user_name: string;
+  user_email: string;
+  service_token_name?: string;
+}
+
+export interface InspectProxyEventsPage {
+  events: InspectProxyEvent[];
+  total: number;
+  limit: number;
+  offset: number;
+}
+
+/** GET /api/v1/me/inspect-proxy. */
+export interface MyInspectProxy {
+  enabled: boolean;
+  public_addr?: string;
+  /** JANUS_PUBLIC_URL: its host goes in NO_PROXY so tool checks reach Janus directly. */
+  public_url?: string;
+  proxy_user?: string;
+  access?: 'allowed' | 'subscription_tools_blocked' | 'child_safety';
+  recent?: InspectProxyEvent[];
+  ca?: InspectProxyCA;
+}
+
+/* --- Built-in tool checks (prompt and tool hooks) --------------------------- */
+
+/** One built-in check a coding tool asked Janus for. No prompt or tool content. */
+export interface ToolHookEvent {
+  id: string;
+  created_at: string;
+  user_id: string;
+  service_token_id?: string;
+  /** claude-code | codex */
+  tool: string;
+  /** UserPromptSubmit | PreToolUse | PostToolUse */
+  event: string;
+  session_id: string;
+  cwd: string;
+  /** The tool call checked (Bash, Write, an MCP tool); empty for a prompt. */
+  tool_name: string;
+  decision: 'allow' | 'block' | 'error' | string;
+  policy_reason?: string;
+  latency_ms: number;
+  client_user_agent: string;
+  user_name: string;
+  user_email: string;
+  service_token_name?: string;
+}
+
+export interface ToolHookEventsPage {
+  events: ToolHookEvent[];
+  total: number;
+  limit: number;
+  offset: number;
+}
+
+export interface ToolHookToolTally {
+  tool: string;
+  calls: number;
+  blocked: number;
+  errors: number;
+  people: number;
+  last_seen: string;
+}
+
+/** GET /api/v1/admin/tool-hooks/status. */
+export interface ToolHooksStatus {
+  endpoints: Record<string, string>;
+  public_url: string;
+  fail_mode: 'closed' | 'open';
+  since: string;
+  tools: ToolHookToolTally[];
+}
+
+/** GET /api/v1/me/tool-checks. */
+export interface MyToolChecks {
+  in_use: boolean;
+  public_url: string;
+  endpoints: Record<string, string>;
+  recent: ToolHookEvent[];
 }

@@ -32,11 +32,14 @@ import (
 	"github.com/torvanis/janus/internal/discovery"
 	"github.com/torvanis/janus/internal/fipsmode"
 	"github.com/torvanis/janus/internal/httpapi"
+	"github.com/torvanis/janus/internal/inspectproxy"
 	"github.com/torvanis/janus/internal/jobs"
 	"github.com/torvanis/janus/internal/license"
 	"github.com/torvanis/janus/internal/listenertls"
+	"github.com/torvanis/janus/internal/memlimit"
 	"github.com/torvanis/janus/internal/pricecatalog"
 	"github.com/torvanis/janus/internal/quota"
+	"github.com/torvanis/janus/internal/reportdelivery"
 	"github.com/torvanis/janus/internal/revocation"
 	"github.com/torvanis/janus/internal/stigprofile"
 	"github.com/torvanis/janus/internal/store"
@@ -322,6 +325,11 @@ func run() error {
 			"usage_retention_days", cfg.UsageRetentionDays)
 	}
 
+	// Soft memory limit from the container limit (unless GOMEMLIMIT is set),
+	// so a heavy report makes the GC work harder instead of the process
+	// being OOM-killed with live proxy streams in it.
+	memlimit.Apply(logger, "/")
+
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer stop()
 
@@ -598,7 +606,48 @@ func run() error {
 	jobs.StartSecgwRetention(ctx, &wg, db, jobs.SecgwRetentionInterval, logger)
 	jobs.StartInstanceHeartbeat(ctx, &wg, db, server.RateLimits, jobs.NewInstanceID(), logger, jobs.WithLicensedNodes(func() int { return licenseMgr.State().Nodes }))
 	server.StartSubscriptionChecks(ctx, &wg)
-	jobs.NewReportWorker(db, cfg.LocalOnly, logger).Start(ctx, &wg)
+	// The worker hands a running report back to the queue on shutdown, so
+	// another replica starts it at once.
+	// JANUS_REPORT_WORKERS=0 keeps this process out of report execution (a
+	// separate reports Deployment runs them); the cluster-wide cap and the
+	// schedule lane are enforced in the claim, across replicas.
+	store.ReportRunTimeout = cfg.ReportRunTimeout
+	store.ReportMaxConcurrent = cfg.ReportMaxConcurrent
+	if cfg.ReportScheduleSlots == 0 {
+		store.ReportScheduleSlots = -1 // no slot prefers schedules
+	} else {
+		store.ReportScheduleSlots = cfg.ReportScheduleSlots
+	}
+	reportWorker := jobs.NewReportWorker(db, cfg.LocalOnly, logger)
+	reportWorker.RunTimeout = cfg.ReportRunTimeout
+	reportWorker.Workers = cfg.ReportWorkers
+	// Chunked planner execution by default; JANUS_REPORT_EXECUTOR=single
+	// restores one query per run.
+	if reportWorker.Executor, err = jobs.NewReportExecutor(cfg.ReportExecutor, db); err != nil {
+		logger.Error("report executor", "error", err)
+		os.Exit(1)
+	}
+	// Report telemetry (internal/jobs/report_telemetry.go): run counts come
+	// from every process (the replica that commits the transition counts
+	// it); the cluster-wide queue/summary gauges only from worker replicas.
+	reportWorker.Metrics, reportWorker.Trace = metrics, otlp
+	jobs.InstallReportRunMetrics(metrics)
+	if cfg.ReportWorkers > 0 {
+		jobs.StartReportGauges(ctx, &wg, db, metrics, jobs.ReportGaugeEvery, logger)
+	}
+	reportWorker.Start(ctx, &wg)
+	// Saved report exports: generated where reports run, stored in file
+	// storage (database or S3), expired after JANUS_REPORT_EXPORT_TTL.
+	store.ReportExportTTL = cfg.ReportExportTTL
+	if cfg.ReportWorkers > 0 {
+		jobs.NewReportExportWorker(db, server.Blobs, cfg.LocalOnly, logger).Start(ctx, &wg)
+	}
+	// Scheduled report delivery (email, approved webhooks, in-app), sent
+	// where reports run; each person's access is checked at send time.
+	server.ReportDelivery = &reportdelivery.Sender{Store: db, Cipher: cipher, SMTP: alerts.SMTP, PublicURL: cfg.PublicURL, LocalOnly: cfg.LocalOnly}
+	if cfg.ReportWorkers > 0 {
+		jobs.NewReportDeliveryWorker(db, server.ReportDelivery, logger).Start(ctx, &wg)
+	}
 	// Pricing accuracy: Janus's own price for older provider-quoted calls,
 	// from the price history (one pass per start; nothing billed changes).
 	jobs.StartQuotedEstimateBackfill(ctx, &wg, db, cfg.LocalOnly, jobs.QuotedEstimateBackfillDelay, logger)
@@ -622,8 +671,10 @@ func run() error {
 	}()
 	startActiveUserGauge(ctx, &wg, db, metrics, logger)
 	startUsageRollup(ctx, &wg, db, logger)
+	startReportCube(ctx, &wg, db, logger)
 	// Batch and fine-tuning jobs are metered when the provider finishes them.
 	server.StartJobSettlement(ctx, &wg)
+	server.StartMediaJobs(ctx, &wg)
 	otlp.Start(ctx, &wg)
 
 	httpServer := &http.Server{
@@ -692,6 +743,10 @@ func run() error {
 	} else {
 		logger.Info("metrics listener is off (JANUS_METRICS_ADDR=off)")
 	}
+	inspect, err := startInspectProxy(cfg, server, db, logger, serveErr)
+	if err != nil {
+		return err
+	}
 	go func() {
 		info := listenerTLS.Info()
 		logger.Info("janus listening",
@@ -724,6 +779,11 @@ func run() error {
 	if metricsServer != nil {
 		_ = metricsServer.Close()
 	}
+	if inspect != nil {
+		if err := inspect.Shutdown(shutdownCtx); err != nil {
+			logger.Error("inspecting proxy shutdown incomplete", "error", err.Error())
+		}
+	}
 	// The listener has drained its handlers, but usage-event and quota-ledger
 	// writes run in post-response goroutines; wait for them too so the final
 	// requests before a deploy are never lost from metering.
@@ -749,6 +809,55 @@ func run() error {
 	wg.Wait()
 	logger.Info("janus stopped")
 	return nil
+}
+
+// startInspectProxy starts the inspecting forward proxy when
+// JANUS_INSPECT_PROXY_ADDR is set: allow-listed AI API hosts are decrypted,
+// judged by the Security Gateway policy and their usage recorded; everything
+// else is tunnelled or refused. It returns nil when the proxy is off.
+func startInspectProxy(cfg *config.Config, server *httpapi.Server, db *store.Store, logger *slog.Logger, serveErr chan<- error) (*inspectproxy.Proxy, error) {
+	addr := cfg.InspectProxyAddr
+	if addr == "" {
+		return nil, nil
+	}
+	if addr == cfg.ListenAddr || addr == cfg.MetricsAddr {
+		return nil, fmt.Errorf("JANUS_INSPECT_PROXY_ADDR (%s) must differ from JANUS_LISTEN_ADDR and JANUS_METRICS_ADDR", addr)
+	}
+	ca, err := inspectproxy.LoadAuthority(cfg.InspectProxyCACert, cfg.InspectProxyCAKey)
+	if err != nil {
+		return nil, err
+	}
+	// The certificate people install: a root that does not sign the
+	// intermediate (or no root at all) is worth a warning, never a refusal
+	// to start, because the proxy itself still works.
+	if public, err := inspectproxy.LoadPublicCA(cfg.InspectProxyCACert, cfg.InspectProxyCARoot); err == nil {
+		for _, w := range public.Warnings {
+			logger.Warn("inspecting proxy certificate", "problem", w)
+		}
+		logger.Info("inspecting proxy certificate to install", "kind", public.Kind, "subject", public.Cert.Subject,
+			"sha256", public.Cert.SHA256, "expires", public.Cert.NotAfter.Format(time.RFC3339))
+	}
+	proxy, err := inspectproxy.New(inspectproxy.Options{
+		Authority:    ca,
+		Hosts:        cfg.InspectProxyHosts,
+		DenyUnknown:  cfg.InspectProxyUnknownHosts == "deny",
+		Authenticate: server.AuthenticateProxyCredential,
+		Recorder:     db,
+		Logger:       logger,
+		Policy:       server.InspectProxyPolicy(),
+		FailOpen:     cfg.InspectProxyFailMode == "open",
+	})
+	if err != nil {
+		return nil, err
+	}
+	go func() {
+		logger.Info("inspecting proxy listening", "addr", addr, "public_addr", cfg.InspectProxyPublicAddr, "decrypted_hosts", cfg.InspectProxyHosts, "unknown_hosts", cfg.InspectProxyUnknownHosts,
+			"fail_mode", cfg.InspectProxyFailMode)
+		if err := proxy.ListenAndServe(addr); err != nil && !errors.Is(err, http.ErrServerClosed) {
+			serveErr <- fmt.Errorf("inspecting proxy listener on %s: %w", addr, err)
+		}
+	}()
+	return proxy, nil
 }
 
 // quotaNotifier turns a threshold crossing into an alert with copy that tells
@@ -822,6 +931,87 @@ func startUsageRollup(ctx context.Context, wg *sync.WaitGroup, db *store.Store, 
 					}
 				} else if n > 0 {
 					logger.WarnContext(ctx, "usage rollup reconcile rebuilt hours that disagreed with the request log", "hours", n)
+				}
+			}
+			select {
+			case <-ctx.Done():
+				return
+			case <-ticker.C:
+			}
+		}
+	}()
+}
+
+// startReportCube keeps the reporting cube (report_cube_hourly) current: once
+// a minute it rolls settled whole hours forward, then spends a bounded slice
+// of time backfilling history newest-first, and every ten minutes re-checks
+// the hours behind the watermark against the raw log. It runs in the
+// background, so a long first backfill never delays startup; on SQLite each
+// backfill step is one hour in its own short transaction, with a pause
+// between steps so metering writes keep the single connection most of the
+// time. On PostgreSQL a step is at most 24 hours and fewer when they hold
+// more than the store's per-transaction row budget, and runs with JIT and
+// parallel workers off and a fixed work_mem (store.cubeTx), so a dense day
+// cannot exhaust a small database's memory. Every replica runs it; an
+// advisory lock lets one write at a time.
+func startReportCube(ctx context.Context, wg *sync.WaitGroup, db *store.Store, logger *slog.Logger) {
+	const backfillBudget = 20 * time.Second
+	step, pause := 24, time.Duration(0)
+	if db.Dialect() != store.DialectPostgres {
+		step, pause = 1, 200*time.Millisecond
+	}
+	wg.Add(1)
+	go func() {
+		defer wg.Done()
+		ticker := time.NewTicker(time.Minute)
+		defer ticker.Stop()
+		lastReconcile := time.Now()
+		warn := func(msg string, err error) {
+			if ctx.Err() == nil {
+				logger.WarnContext(ctx, msg, "error", err.Error())
+			}
+		}
+		for {
+			for ctx.Err() == nil {
+				done, err := db.RollReportCube(ctx, time.Now())
+				if err != nil {
+					warn("report cube roll", err)
+					break
+				}
+				if done {
+					break
+				}
+			}
+			deadline := time.Now().Add(backfillBudget)
+			for ctx.Err() == nil && time.Now().Before(deadline) {
+				done, err := db.BackfillReportCube(ctx, step)
+				if err != nil {
+					warn("report cube backfill", err)
+					break
+				}
+				if done {
+					break
+				}
+				if pause > 0 {
+					select {
+					case <-ctx.Done():
+					case <-time.After(pause):
+					}
+				}
+			}
+			if time.Since(lastReconcile) >= 10*time.Minute {
+				lastReconcile = time.Now()
+				if n, err := db.ReconcileRecentReportCube(ctx); err != nil {
+					warn("report cube reconcile", err)
+				} else if n > 0 {
+					logger.WarnContext(ctx, "report cube reconcile rebuilt hours that disagreed with the request log", "hours", n)
+				}
+				// Late requests below the reconcile window: one bounded
+				// slice of the lookback per tick.
+				if sw, err := db.SweepLateReportCube(ctx, time.Now()); err != nil {
+					warn("report cube late-request check", err)
+				} else if sw.Repaired > 0 || sw.Mismatched > sw.Repaired {
+					logger.WarnContext(ctx, "report cube rebuilt hours that received late requests", "hours", sw.Repaired, "pending", sw.Mismatched-sw.Repaired)
 				}
 			}
 			select {

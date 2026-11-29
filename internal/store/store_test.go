@@ -933,6 +933,31 @@ func TestFeatureFlagsDefaultOff(t *testing.T) {
 	}
 }
 
+// The install offer ships ON (owner decision) and an admin can turn it off.
+func TestFeatureFlagOfferInstallAppSetting(t *testing.T) {
+	s := newTestStore(t)
+	ctx := context.Background()
+	flags, err := s.FeatureFlags(ctx)
+	if err != nil {
+		t.Fatalf("read flags: %v", err)
+	}
+	if on, ok := flags["offer_install_app"]; !ok || !on {
+		t.Fatalf("offer_install_app must ship registered and on, got %v (present=%v)", on, ok)
+	}
+	for _, want := range []bool{false, true} {
+		if err := s.SetFeatureFlag(ctx, "offer_install_app", want); err != nil {
+			t.Fatalf("set offer_install_app=%v: %v", want, err)
+		}
+		flags, err = s.FeatureFlags(ctx)
+		if err != nil {
+			t.Fatalf("re-read flags: %v", err)
+		}
+		if flags["offer_install_app"] != want {
+			t.Fatalf("offer_install_app = %v after setting %v", flags["offer_install_app"], want)
+		}
+	}
+}
+
 // spend_emphasis picks the default dashboard metric: off = usage emphasis
 // (graphs open on Tokens), on = spend emphasis (graphs open on Spend). The
 // shipped default is usage emphasis, matching the repo convention that flags

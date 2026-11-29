@@ -111,7 +111,7 @@ export const ERROR_CATALOG: ErrorEntry[] = [
   {
     code: 'policy.security_blocked',
     status: 403,
-    when: 'A Security Gateway policy refused the request or withheld the response. error.param names the check kind (secrets, pii, terms, shape, prompt_injection); the rule and the matched text are never returned. On a stream this arrives as a final in-band error frame followed by [DONE]. If the message says the policy fails closed, the classifier behind a check was unreachable — nothing matched. Child Safety uses the same code when a model or endpoint is blocked for a child account.',
+    when: 'A Security Gateway policy refused the request or withheld the response. error.param names the check kind (secrets, pii, terms, shape, prompt_injection, content_safety, image_safety, video_safety); the rule and the matched text are never returned. On a stream this arrives as a final in-band error frame followed by [DONE]. If the message says the policy fails closed, the classifier behind a check was unreachable — nothing matched. Child Safety uses the same code when a model or endpoint is blocked for a child account.',
     action:
       'Remove the flagged material and retry. If you believe this is a mistake, an administrator can look the request up by request_id under Admin → Security → Violations.',
     retryable: false,
@@ -119,7 +119,7 @@ export const ERROR_CATALOG: ErrorEntry[] = [
   {
     code: 'policy.quota_exceeded',
     status: 429,
-    when: 'A tokens, spend, or request quota is used up for the current window.',
+    when: 'A tokens, spend, request or media quota is used up for the current window, or a picture, video or sound request would go over one.',
     action: 'Wait until reset_at, or ask an administrator to raise the limit. Retrying earlier will fail the same way.',
     retryable: true,
   },
@@ -188,6 +188,14 @@ export const ERROR_CATALOG: ErrorEntry[] = [
     when: 'The provider ended a streaming response early: its connection dropped, or it closed the stream without a [DONE], finish_reason or usage block. The HTTP status was already 200, so this arrives as a final in-band error frame (502 is the status inside that frame) and the text before it is incomplete.',
     action:
       'Retry the request. If it keeps happening, an administrator should check the upstream server (restarts, out-of-memory kills, proxies with short idle timeouts). The request log shows these with this code.',
+    retryable: true,
+  },
+  {
+    code: 'request.stopped',
+    status: 499,
+    when: 'The request was stopped before it finished: someone pressed Stop on a Chat reply, or the app that sent it closed the connection. This is not an error. The request log shows it as Stopped, and it is left out of error counts and model health.',
+    action:
+      'Nothing to fix. Send the request again if you still want the answer. Tokens generated before the stop are billed; a request stopped before any output costs nothing.',
     retryable: true,
   },
   {
@@ -381,6 +389,23 @@ curl "$JANUS_BASE_URL/v1/chat/completions" \\
           'If the call was refused, the error carries a stable code — look it up in the error catalog.',
         ],
       },
+      {
+        heading: 'Gemini CLI and Google SDKs',
+        body: [
+          'Gemini CLI and Google\u2019s google-genai SDKs speak Google\u2019s own Gemini API, which Janus serves too (under /v1beta). Point the base URL at your gateway without /v1 and use your Janus token as the Gemini API key. Gemini CLI also needs its auth type set to an API key in ~/.gemini/settings.json; without it, it stops with \u201cInvalid auth method selected\u201d.',
+          'Any model you are granted works, not only Gemini models: a Gemini model on a Google upstream is passed through unchanged, and any other model is translated to and from Gemini\u2019s format. Gemini CLI asks for its own default models (for example gemini-3.5-flash-lite to pick a model, then a Flash or Pro model), so either ask an administrator to grant those names, or choose a model with -m or model.name in settings.json. Requests are recorded with the app gemini-cli.',
+        ],
+        code: {
+          language: 'bash',
+          code: `export GOOGLE_GEMINI_BASE_URL="https://your-gateway"
+export GEMINI_API_KEY="janus_…"
+
+# ~/.gemini/settings.json
+# {"security": {"auth": {"selectedType": "gemini-api-key"}}}
+
+gemini -m gemini-2.5-flash -p "Hello from Janus"`,
+        },
+      },
     ],
   },
   {
@@ -484,7 +509,8 @@ curl "$JANUS_BASE_URL/v1/chat/completions" \\
         heading: 'What is measured',
         body: [
           'A quota caps one of: input tokens, output tokens, spend, or request count. It applies to a person, a team, or a service token, optionally narrowed to one model or managed model. A team’s quota counts only requests made while working under that team (a team token or the Working under selector).',
-          'Prompt-cache writes count toward spend quotas at the cache-write rates, but not toward input-token quotas.',
+          'Media quotas cap what you make, per kind: pictures (images made, picture spend), video (videos made, video minutes, video spend), sound — read-aloud, music and sound effects — (clips made, sound minutes, sound spend), and transcription (minutes of audio turned into text, transcription spend). They only apply to requests that make that kind of media: a full picture quota never stops a chat. A request that would go over is refused before anything is made, for example asking for 4 images when 2 are left. What counts is what was actually made: the images that came back, the length of the finished video, the length of the sound.',
+          'Input tokens are the whole prompt, as providers bill them: fresh input plus cached tokens plus prompt-cache writes, so all of them count toward an input-token quota. Spend quotas count each part at its own rate.',
           'When several quotas apply at once they combine with AND — the most restrictive one decides.',
         ],
       },
@@ -512,6 +538,52 @@ curl "$JANUS_BASE_URL/v1/chat/completions" \\
   }
 }`,
         },
+      },
+    ],
+  },
+  {
+    slug: 'guides/reports',
+    title: 'Reports',
+    summary: 'Build, run, schedule and share reports on usage, spend, reliability and safety.',
+    group: 'User guide',
+    sections: [
+      {
+        heading: 'What you can report on',
+        body: [
+          'Open Reports under Usage. Everyone can report on their own activity; a team lead on the teams they lead; administrators on any team or the whole organization. Reports read the request log and never include prompts or replies.',
+          'The Library lists templates by category (Spending and budgets, Usage and adoption, Reliability and performance, Security and governance, Data quality, Organization templates), with search. Besides usage and spend reports there are a spend forecast against budgets and spending limits, chargeback by cost center, project or team (with an invoice-style PDF), provider reliability against availability and latency targets, and the impact of moving from one model to another. Administrators also get security and safety findings and unused credentials. Finance reports are not offered when costs are hidden.',
+        ],
+      },
+      {
+        heading: 'Building a report',
+        body: [
+          'The Builder tab sets the period (rolling, calendar such as this or last month, or a custom range), time zone, up to three groupings, metrics, filters and sections. Top N keeps the largest groups and adds an Other row, so totals still add up. Calculated columns add up to 10 formulas over the report’s metrics, such as cost per request (cost_usd / requests); a value that cannot be computed shows as —. Compare with adds the period just before, the same period last year or a custom period, with the change for every group; rates such as success rate change in points.',
+          'A saved report can ask questions when it runs (team, model, period). Duplicate copies a saved report or template as a new draft.',
+          'The builder shows a live size check. A report that would read too many requests is refused before it starts, with a suggested fix (a shorter period, fewer groupings, narrower filters, or no comparison). Precision Exact reads every request instead of the hourly summaries and is limited to shorter periods.',
+        ],
+      },
+      {
+        heading: 'Running and reading',
+        body: [
+          'Runs wait in a queue that takes turns between people. While a report runs you see what it is doing, a progress bar and the time left; while it waits, its place in the queue. A run that fails says why and offers a fix; Retry appears only when trying again can help. You may have up to ten runs waiting or running at once.',
+          'Long periods are answered from hourly summaries plus the partial hours at either end, so a month takes seconds. The result says how far the data reaches and how the figures were made.',
+          'Large tables page from the server with sorting and search over every row. A report grouped by two fields can switch between Table and Pivot. Select a value in the Report data table to drill into it by another field (up to five levels, with breadcrumbs), to edit a report filtered to it, or, for administrators, to See requests in the request log. Downloads (CSV, Excel, PDF, JSON) of large reports are prepared in the background and kept for 30 days.',
+        ],
+      },
+      {
+        heading: 'Schedules, delivery and sharing',
+        body: [
+          'Schedules run a saved report daily, weekly or monthly in a time zone you choose. By default the owner gets an in-app notice. A schedule can also send each run to people, teams and groups by email (with the file attached when it is small enough, otherwise a link) and to webhook destinations an administrator approved (Slack, Teams or JSON). Failed sends are retried, and a schedule that keeps failing pauses until its owner resumes it.',
+          'Share on a finished run shows it to the people, teams or groups you choose for a limited time; Shared with me in the Library lists what others shared with you.',
+        ],
+      },
+      {
+        heading: 'For administrators',
+        body: [
+          'Publish on a saved report makes it an organization template in the Library; Edit saves a new version and Unpublish removes it. Use template gives each person a copy fitted to what they may see: a scope they cannot use becomes a team they lead or their own activity, and filters on people or teams outside their access are removed.',
+          'Administration → People & Usage → Report operations shows what is running and waiting, failures in the last 24 hours, how far the hourly summaries reach, and how long results are kept. Report delivery shows whether email is set up (JANUS_SMTP_*) and holds the delivery and sharing limits and the approved webhook destinations.',
+          'Reports run on the gateway replicas by default. JANUS_REPORT_WORKERS, JANUS_REPORT_MAX_CONCURRENT, JANUS_REPORT_SCHEDULE_SLOTS, JANUS_REPORT_RUN_TIMEOUT and JANUS_REPORT_EXECUTOR tune them (see Environment variables); with the Helm chart, pass them under extraEnv. To run reports in their own pods, run a second Janus deployment with JANUS_REPORT_WORKERS above 0 and set it to 0 on the gateway replicas.',
+        ],
       },
     ],
   },
@@ -549,7 +621,7 @@ curl "$JANUS_BASE_URL/v1/chat/completions" \\
         body: [
           'Open Chat in the sidebar. If it is not there, your administrator has turned Chat off or limited it to certain groups, teams or people; ask them for access.',
           'The model picker in the message box lists the models you can use while working under the current “Working under” selection, plus the chat models from your own connected plans under “Your subscriptions” (unless your administrator turned personal plans off for Chat). Your administrator decides how the picker is grouped and may give models friendly names, a short description and a Recommended badge. “Billed to” says who pays: the team or personal account you work under, or your own plan for a subscription model. New chats start on the model you last started a chat with, or on your organization’s default model if that one is no longer offered.',
-          'Press Enter to send and Shift+Enter for a new line. Replies keep going if you close the tab; reopen the chat to see them. Esc stops a reply, Ctrl/Cmd+Shift+O starts a new chat, and / jumps to the message box. An unsent message is kept per chat while the tab is open.',
+          'Press Enter to send and Shift+Enter for a new line. Replies keep going if you close the tab; reopen the chat to see them. Stop (or Esc) ends a reply at once, also while a tool runs or a video is being made; the reply is kept as Stopped with what it had written, and the model is told you stopped it, so it does not answer that message again. Ctrl/Cmd+Shift+O starts a new chat, and / jumps to the message box. An unsent message is kept per chat while the tab is open.',
           'While a reply streams, the thread follows it until you scroll up to read; Jump to latest follows it again. Edit a message you sent, or regenerate a reply, to make a new version; the arrows under it switch between versions.',
           'After three replies, or once a chat has been quiet for 10 minutes, Janus gives it a short name in the background, once. By default the model that wrote the last reply names it, so the conversation goes nowhere it has not already been. An administrator can choose one model to name every chat, or turn naming off, in Administration → Chat → Tools → Chat names. A chosen model gets only what the person typed (the first and latest messages, trimmed), never replies, files or instructions; chats the Security Gateway had any finding on are not sent to it. Naming is a system task, so people don’t need access to the naming model. Naming asks the model not to reason (a title needs none). Chats you renamed and temporary chats are never named. Naming is a separate request, metered like the chat and shown in the request log as janus-chat-title; when it follows a reply its cost is added to that reply’s footer, and it does not count as a request toward rate limits or request quotas.',
         ],
@@ -579,7 +651,7 @@ curl "$JANUS_BASE_URL/v1/chat/completions" \\
       {
         heading: 'Tools',
         body: [
-          'Tools for this chat, in Tools & models, lists what this chat’s model may use, with a switch for each: Web search, X search, Read web pages, Run code, Create images, Create files, Create videos, Create music and Memory. A model is offered only the tools its provider or Janus can actually run, and it decides when to use them. Every tool is on unless you switch it off for this chat or your administrator turned it off for everyone. If the model cannot use tools, the tray says so. If Child Safety is on for your account, some tools may be missing; a note under Tools for this chat says which.',
+          'Tools for this chat, in Tools & models, lists what this chat’s model may use, with a switch for each: Web search, X search, Read web pages, Run code, Create images, Create files, Create videos, Create music, Memory, Search past chats and Ask questions. A model is offered only the tools its provider or Janus can actually run, and it decides when to use them. Every tool is on unless you switch it off for this chat or your administrator turned it off for everyone. If the model cannot use tools, the tray says so. If Child Safety is on for your account, some tools may be missing; a note under Tools for this chat says which.',
           'Web search and Run code run on the provider’s own servers for OpenAI, xAI, Claude and Gemini models; code never runs on Janus. X search searches posts on X and is offered to Grok models. Any extra fee the provider charges for a tool is included in the reply’s cost. Self-hosted and other models without a search of their own can search the web when your administrator has set up a search service. The reply shows what was searched and lists the sources it cited.',
           'Read web pages works with every chat model: give it a link and it reads the page. Claude and Gemini use their provider’s reader. Every other model uses Janus’s own reader, which opens only pages on the public internet and reads the first 30,000 characters. The page is listed under the reply.',
           'Pages, search results and the text made from an attached sound or video file are checked when Chat reads them, against your Security Gateway policy. One that contains instructions aimed at the assistant is withheld from the model, the reply says “Withheld something it read”, and the reply goes on.',
@@ -590,7 +662,8 @@ curl "$JANUS_BASE_URL/v1/chat/completions" \\
         body: [
           'Ask a chat model for a picture and it makes one in the same reply, up to four per reply. It uses your own image model if you chose one under Your models, otherwise your plan’s image model on a subscription chat, otherwise the organization’s.',
           'You can also pick a model from “Make images” in the model picker (it lists the image models you are granted under the current “Working under”). The message box then asks for a description; send it and the reply is the image. Generation takes from a few seconds to about a minute. Under the image are its size, a download link, the description the provider actually used, and what it cost.',
-          'Images are kept in Janus, encrypted, so they stay after the provider’s own link expires; only you can open them, and deleting the chat deletes them (for good 30 days later, like the chat). You can switch back to a chat model in the same chat to talk about the image; the chat model is told an image was made, but does not see it. Image models make new images from a description; editing an attached image is not supported yet.',
+          'Images are kept in Janus, encrypted, so they stay after the provider’s own link expires; only you can open them, and deleting the chat deletes them (for good 30 days later, like the chat). You can switch back to a chat model in the same chat to talk about the image; the chat model is told an image was made, but does not see it.',
+          'To change a picture, ask in plain words: “make the sky purple”, or “put the dog from the first picture on the beach from the second”. The model edits or combines pictures in the chat, ones you attached or ones it made, with your image model when it can edit, otherwise the first organization image model that can. A picture from an earlier chat can be used once Search past chats has opened it. Edits are metered like any picture, count toward the four per reply, and follow the Create images switch.',
           'When a model needs a detail to answer well (which environment, how often, which of two approaches), it can stop and ask you. The question appears as a card under its reply with a few choices, the recommended one first, and sometimes room to type your own answer. Pick and press Send answer, or just type a reply. Turn Ask questions off in the Tools menu for a chat, or for everyone under Administration → Chat → Tools. Not used when comparing models or in deep research.',
           'A model can hand you whole files, such as code, web pages, games, documents or data, up to 10 per reply and 2 MiB each. A complete HTML or SVG page in a reply becomes a file card too. A file card has Preview (in a sandbox with no access to Janus), Download and Copy, and code blocks have Download.',
           'A preview has no network access. The page is written by the model, and a model can be led by a web page, a document or a shared chat into writing a page that sends your conversation elsewhere when opened. Everything written into the page itself works: scripts, styles, images and fonts that are inline or data: URLs. Anything loaded from another host does not, including libraries from a CDN, and the page cannot send its frame to another site. When a preview tries, a notice under it names the host and nothing is sent. To run a page with network access, download it and open it yourself.',
@@ -603,6 +676,13 @@ curl "$JANUS_BASE_URL/v1/chat/completions" \\
         body: [
           'When you ask the assistant to remember something, it saves it to your memory and reads it in later chats; ask it to forget something and it removes it. A Memory updated note under the reply lists what changed, with a Manage memory button.',
           'Memory in the settings drawer lists everything saved. You can add, edit or delete entries, delete them all, or switch off Remember things across chats. Memories are encrypted and only you can see them; administrators cannot read them. Temporary chats never use or update memory, and an administrator can turn Memory off for everyone.',
+        ],
+      },
+      {
+        heading: 'Search past chats',
+        body: [
+          'When you refer to an earlier chat (“like we discussed”, “last week’s chat about the trip”, “the script you wrote me before”), the assistant can find it and read it, so you don’t have to repeat yourself. It searches your chat titles and messages by whole words, or lists your recent chats by date, then reads the chat it needs, page by page if it is long. It can also open that chat’s files: text files and documents as text, and pictures (a model that can see images looks at them, and can edit or combine them with a picture in this chat when Create images is on). Videos and music are described by name and size. The reply shows Searched your past chats or Read an earlier chat.',
+          'Only your own chats are searched; never anyone else’s. The chat you are in, deleted chats and temporary chats are never searched, and a temporary chat is never added to the search. Search past chats is on by default: switch it off in the Tools menu for one chat, or an administrator can turn it off for everyone under Administration → Chat → Tools.',
         ],
       },
       {
@@ -650,9 +730,16 @@ curl "$JANUS_BASE_URL/v1/chat/completions" \\
         heading: 'What the notes under a reply mean',
         body: [
           'Each reply shows the model that answered, tokens in and out, cost, speed and a link to its row in the request log. A short note appears when something worth knowing happened: an auto-routing router or alias answered with a different model (and why), a fallback model answered, Janus adjusted the thinking level, a security policy flagged, redacted or stopped the reply, or Child Safety’s tutor held back the answer. A reply a policy declines is shown as a calm notice, not an error.',
-          'In the request log, a reply’s first call has the client janus-chat; its extra calls are janus-chat-tool (tool rounds), janus-chat-research (deep-research rounds), janus-chat-media (images made by a tool, video, music, transcripts and descriptions) and janus-chat-title. All calls of one Chat conversation carry the conversation as X-Janus-Session, so auto-routing keeps the conversation on one route.',
-          'Tool use is shown with the reply: what was searched and the sources, pages read, code that ran, images, files, videos and music made, sound transcribed or video watched, and memory changes.',
+          'In the request log, a reply’s first call has the client janus-chat; its extra calls are janus-chat-tool (tool rounds), janus-chat-research (deep-research rounds), janus-chat-media (images made by a tool, video, music, transcripts and descriptions) and janus-chat-title. All calls of one Chat conversation carry the conversation as X-Janus-Session, so auto-routing keeps the conversation on one route. When you stop a reply, its calls that had not finished show as Stopped (status 499, code request.stopped), not as errors.',
+          'Tool use is shown with the reply: what was searched and the sources, pages read, code that ran, images, files, videos and music made, sound transcribed or video watched, memory changes, and earlier chats searched or read.',
           'Administrators cannot read chats. Messages, instructions and files are encrypted at rest. Administrators set up Chat in Administration → Chat; see Setting up Janus Chat.',
+        ],
+      },
+      {
+        heading: 'Install Janus as an app',
+        body: [
+          'Janus can be added to a phone’s home screen or installed from the browser, and then opens full screen like an app. On a phone or tablet, from your second visit, a small Install Janus card offers it (on iPhone and iPad, in Safari: tap Share, then Add to Home Screen); Not now hides it for 30 days. It is never shown in Chat or once Janus is installed. Without a connection the app says you’re offline. When a new version is ready, Janus offers Reload.',
+          'Installing needs Janus served over HTTPS with a certificate the browser trusts. Administrators can hide the offer with Offer to install Janus as an app in Administration → Settings → General → Feature flags; people can still add Janus from the browser menu.',
         ],
       },
     ],
@@ -724,7 +811,7 @@ curl "$JANUS_BASE_URL/v1/chat/completions" \\
         body: [
           'Tools from the model’s provider (Web search, X search, Read web pages, Run code) are on by default. Web search, X search and Run code run on the provider’s own servers, and only for models whose provider offers them; any extra provider fee is included in each reply’s cost. Read web pages works with every chat model: Claude and Gemini use their provider’s reader, and every other model uses Janus’s own, which opens only public internet addresses, fetches up to 5 MB and reads the first 30,000 characters. Switching a tool off here turns it off for everyone; people can also turn any tool off for one chat.',
           'Create images (Let chat models make images) lets any chat model make pictures. Image model for Create images is used when the chat is not on a personal plan with its own image model; left empty, it is the first image model the person may use, billed to their Working under.',
-          'Create files, Memory, Create videos and Create music are run by Janus for any chat model that can call tools. Video model and Music model choose the models for videos (xAI Grok Imagine, Google Veo, OpenAI Sora) and music (Google Lyria); left empty, the first one the person may use. Videos and music are their own metered requests, billed like images; files and memory cost nothing extra. The video and music settings need a video or music model that is enabled and granted.',
+          'Create files, Memory, Search past chats, Create videos and Create music are run by Janus for any chat model that can call tools. Search past chats lets a model find and read the person’s own earlier chats and their files (never anyone else’s; temporary chats are never searched). Video model and Music model choose the models for videos (xAI Grok Imagine, Google Veo, OpenAI Sora) and music (Google Lyria); left empty, the first one the person may use. Videos and music are their own metered requests, billed like images; files, memory and past chats cost nothing extra. The video and music settings need a video or music model that is enabled and granted.',
           'Transcribe sound with picks the speech-to-text model that turns attached sound into a transcript for models that do not hear it. Describe videos with picks a model that watches video (its capabilities say Video: Yes) to describe attached videos for models that do not watch them; without one, a video’s sound track is transcribed. Both are made once per file.',
         ],
       },
@@ -857,7 +944,7 @@ curl "$JANUS_BASE_URL/v1/chat/completions" \\
     slug: 'admin/self-hosted-engines',
     title: 'Self-hosted engines',
     summary:
-      'Server flags that give Janus exact usage, real speed, the right context size and live load for vLLM, llama.cpp, Ollama and TEI.',
+      'Server flags that give Janus exact usage, real speed, the right context size and live load for vLLM, llama.cpp, Ollama and TEI, and how to run self-hosted image, video and speech engines.',
     group: 'Admin guide',
     sections: [
       {
@@ -924,6 +1011,45 @@ curl "$JANUS_BASE_URL/v1/chat/completions" \\
         ],
       },
       {
+        heading: 'Image, video and speech engines',
+        body: [
+          'Self-hosted media servers that speak the OpenAI media endpoints work through the vLLM provider type (for vLLM and vLLM-Omni) or Other OpenAI-compatible (everything else). Base URL: the server root with /v1. Recommended engines: images — vLLM-Omni (`vllm serve Qwen/Qwen-Image --omni`, also Z-Image, FLUX), SGLang Diffusion, or LocalAI with the diffusers backend, for example http://omni-image.example:8000/v1; video — vLLM-Omni or SGLang Diffusion serving Wan 2.2, LTX-Video or HunyuanVideo on /v1/videos, for example http://omni-video.example:8000/v1; text to speech — Kokoro-FastAPI (http://kokoro.example:8880/v1), Speaches, vLLM-Omni with Qwen3-TTS, Chatterbox or Orpheus wrappers; speech to text — vLLM with Whisper or Qwen3-ASR, Speaches (faster-whisper), or whisper.cpp started with `--inference-path /v1/audio/transcriptions`.',
+          'Discovery names the model type from /v1/models: SGLang’s task_type when it is listed, else the model name (Wan, LTX, HunyuanVideo, CogVideoX → video; Qwen-Image, Z-Image, FLUX, Stable Diffusion, HiDream → image; Kokoro, Chatterbox, Orpheus, XTTS, Piper, F5, Fish Speech → text to speech; Whisper, Parakeet, Canary, ASR → speech to text). If a name gives no hint, set the model’s output (image, video, or sound without text) under Capabilities on the model; discovery keeps what you set. Servers with no /v1/models (whisper.cpp) need the model name added by hand.',
+          'Pricing uses the same price builder as every other model: per image, per second of video, per 1M characters for text to speech, per minute of audio for speech to text. Janus measures the unit itself — images returned, the seconds a video job asked for (or num_frames ÷ fps, or the seconds the engine’s job reports), characters sent, and minutes of audio from the reply (usage seconds or verbose_json duration) or a WAV upload. Until a price is set the request log shows Measured, unpriced: not free, just missing a price.',
+          'Multipart requests (image edits, vLLM-Omni video jobs, audio uploads) are routed and metered by their form fields, and the Security gateway checks their prompt and other text fields; uploaded images and audio are never read as text. xAI takes image edits only as JSON, so an image-edit form sent to an xAI model (Grok Imagine; organization upstream at api.x.ai or a personal xAI plan) is sent on as xAI’s JSON body: the pictures as data URLs (image for one, images for up to five), prompt, model, n, response_format, and size as aspect_ratio where xAI has that ratio; fields xAI does not take (quality, background, mask) are left out. JSON edit requests pass through unchanged.',
+          'Image links: LocalAI and other servers can answer with a link on their own address (often plain http on an internal name). Janus fetches such an image itself, through the upstream’s header policy, and returns it inline (b64_json, or a data: URL when the caller asked for response_format url). Links on any other host are passed through untouched.',
+          'Pools: servers are checked at /health, then /readyz, /healthz, /health/ready, /v1/health/ready (NVIDIA NIM), /system_stats (ComfyUI) and finally /v1/models. A server that answers 503 while it loads a model is not sent traffic until it is ready.',
+          'Licenses: several popular speech model weights are not licensed for commercial use — XTTS v2 (Coqui Public Model License), F5-TTS (CC BY-NC) and Fish Speech / OpenAudio (CC BY-NC-SA). Check the weights’ license before offering them in a company. Kokoro (Apache 2.0), Chatterbox (MIT), Whisper (MIT), Wan 2.2 (Apache 2.0) and Qwen-Image (Apache 2.0) carry no such restriction.',
+          'Safety: open-weight image and video models have no provider-side content filter. Prompts are checked like any request. Generated images are checked by image safety (always for children); finished videos are checked by video safety when a video classifier is chosen; a child gets videos only from a request Child Safety checked first.',
+        ],
+        code: {
+          language: 'bash',
+          code: '# Qwen-Image on vLLM-Omni, then in Janus: provider type vLLM, base URL http://omni-image.example:8000/v1\nvllm serve Qwen/Qwen-Image --omni --port 8000\n\n# Kokoro text to speech, base URL http://kokoro.example:8880/v1 (Other OpenAI-compatible)\ndocker run -p 8880:8880 ghcr.io/remsky/kokoro-fastapi-cpu:latest',
+        },
+      },
+      {
+        heading: 'Video jobs and generated files',
+        body: [
+          'A video model on a self-hosted OpenAI-compatible engine (vLLM-Omni, SGLang Diffusion, LocalAI) runs as a Janus video job. POST /v1/videos goes through every usual check, then Janus answers with its own id (video_janus_…). GET /v1/videos/{id}, GET /v1/videos/{id}/content and DELETE /v1/videos/{id} are answered by Janus, only for the person or service token that made the video. The engine’s own id and any internal address never reach the caller.',
+          'Janus follows each job up in the background, also after a restart. When the video is finished, Janus keeps it in file storage, removes the engine’s copy and bills the job then, at the model’s per-second price from the price builder (the engine’s reported length wins over the length asked for). Failed, cancelled and lost jobs are not billed. The model needs the video type (discovery sets it from the name; you can set it in Models). Cloud providers (OpenAI, xAI, Google) keep their own job handling.',
+          'Images: ask for response_format=url and Janus keeps each image and answers with a Janus link; b64_json (the default) stays inline. Links look like /v1/media/{id}?expires=…&sig=… and work without a key until they expire (60 minutes by default). The owner can always fetch /v1/media/{id} with their API key.',
+          'Retention and limits (Administration → Settings → General → Generated media): files are kept 90 days and up to 2 GB per person or service token by default. A new file that would go over the limit removes that owner’s oldest files first; making media is never refused for lack of room. Files larger than the file storage’s per-file limit (JANUS_STORAGE_MAX_OBJECT_BYTES, 25 MB by default) are not kept: such videos are relayed from the engine instead, so raise the limit if you expect long videos. People see and delete their files in Settings → Files.',
+        ],
+      },
+      {
+        heading: 'ComfyUI',
+        body: [
+          'Provider type: ComfyUI (workflow templates). Base URL: the server root, for example http://comfyui.comfyui.svc:8188. ComfyUI has no OpenAI API and no fixed model list, so Janus serves workflow templates that an administrator makes: open the upstream, choose Workflows, and add a template. Each template is one model (image, video or audio) with grants, pricing, routing, rules, quotas and safety checks like any other. Callers never send workflows of their own.',
+          'Making a template: in ComfyUI build and test the workflow, then use Workflow → Export (API) and paste that JSON. Suggest mapping fills in which node inputs the request fields set: the prompt and negative prompt (the text inputs the sampler is wired to), width, height and batch (the empty latent), seed, steps and cfg (the sampler), frames and fps (video), and the input image (LoadImage, for /v1/images/edits). Name the output node (SaveImage, SaveVideo, VHS_VideoCombine or SaveAudio). Defaults apply when a request leaves a field out; limits (largest size, steps, batch, frames, seconds) refuse bigger requests with a clear error. Two examples (SDXL text-to-image, Wan 2.2 5B text-to-video) can be added with one click; check their model file names against your models folder first.',
+          'Checks on save: the JSON must be the API format; every mapped input must exist and must not be wired to another node; every node class must exist on the engine (read from /object_info when it is reachable). Nodes that read or write arbitrary files, fetch URLs or run code (for example WAS Load Text File and Image Save, VHS path loaders, AnyNode, Evaluate Integers, anything named like Python or exec) are refused unless Allow unsafe nodes is on; that override is audited.',
+          'Requests: /v1/images/generations and /v1/images/edits (multipart, the image is uploaded to ComfyUI’s input folder) wait for the result and answer with b64_json, or with Janus links when response_format=url. Image safety applies to these answers like to any engine’s. /v1/videos answers at once with a Janus video job, billed per second when it finishes (the length is frames ÷ fps of the filled template). /v1/audio/speech runs an audio template (input is the prompt) and answers with the audio file, billed per character. Fields Janus reads: prompt, negative_prompt, size or width and height, n, seed, steps (num_inference_steps), guidance_scale, strength, seconds, num_frames, fps.',
+          'Time and load: an image waits up to the workflow’s timeout_seconds (else the gateway’s media timeout); when it runs out Janus stops the prompt on the engine (/queue delete and /interrupt) and answers 504. With max_queue set, new work is refused with 503 and Retry-After while the engine already has that many prompts running or waiting. DELETE /v1/videos/{id} stops a running video the same way.',
+          'Security: ComfyUI has no sign-in, and anyone who can reach it can run any workflow and read every output file. Allow only Janus to reach it (a Kubernetes NetworkPolicy that admits only the Janus pods on port 8188), or put an authenticating proxy in front and enter its key as the upstream key; Janus sends it as a bearer token. A header policy on the upstream works too.',
+          'Disk: after reading the result Janus removes the prompt from ComfyUI’s history, but ComfyUI has no way to delete output or uploaded input files over its API. Janus writes them under output/janus and input/janus; remove old ones with a cron job or sidecar, for example find /comfyui/output/janus /comfyui/input/janus -type f -mmin +120 -delete.',
+          'Health: discovery reads /system_stats (the upstream turns unhealthy when it fails); the Workflows tab shows the version, GPUs and queue. Progress of a running video is not reported (ComfyUI only sends it over its websocket), so its status is queued, in progress, then completed.',
+        ],
+      },
+      {
         heading: 'Checking an engine is set up well',
         body: [
           'Open the request log, filter by the model, and open a recent request. Counting method should be Reported by upstream. Throughput should say Measured by upstream for vLLM (with per-request metrics) and llama.cpp; Calculated by gateway means Janus timed it. Cached input tokens should appear on repeat prompts if prefix caching is on.',
@@ -941,12 +1067,23 @@ curl "$JANUS_BASE_URL/v1/chat/completions" \\
       {
         heading: 'What a quota measures',
         body: [
-          'Administration → People & Usage → Quotas. Each quota caps input tokens, output tokens, spend (USD) or requests over a calendar day, week or month, or a rolling 24 hours, 7 days or 30 days. It applies to a person or a team, and covers all models or one model, managed model or router; a managed model or router counts everything sent to it, whichever model served.',
+          'Administration → People & Usage → Quotas. Each quota caps input tokens, output tokens, spend (USD), requests, or one kind of media (see Media quotas below) over a calendar day, week or month, or a rolling 24 hours, 7 days or 30 days. It applies to a person or a team, and covers all models or one model, managed model or router; a managed model or router counts everything sent to it, whichever model served.',
           'Warning alerts go out at 80% and 95% of the limit unless you set your own percentages (up to 10); a breach alert always fires at 100%.',
           'A window that needs more usage history than Janus keeps (JANUS_USAGE_RETENTION_DAYS, 365 days by default) is refused, because it would undercount. Team quotas need that history even for calendar windows.',
           'Service tokens can be capped too, from the Quotas page or with subject_type service_token in POST /api/v1/admin/quotas.',
           'Rate limits (Quotas → Rate limits → New rate limit) cap requests per minute on an endpoint. Applies to: people (everyone or one person) or a service token; a service-token rule throttles only that integration. Rate limits are enforced while the per-endpoint rate limits feature flag is on.',
           'A Janus Chat reply counts as one request toward rate limits and request-count quotas, however many calls it makes (tool rounds, deep research, media, title). Tokens and cost count for every call. With Compare, each model’s answer counts as one request.',
+        ],
+      },
+      {
+        heading: 'Media quotas: pictures, video and sound',
+        body: [
+          'Spend and token quotas cannot hold back media on their own: a self-hosted picture or video model priced at $0 never fills a spend quota. Under Metric, the Pictures, Video, Sound and Transcription groups add limits by count (Images made, Videos made, Sound clips made), by time (Video minutes, Sound minutes, Transcription minutes — entered in minutes, halves allowed) and by spend for that kind of media (from the billed price, so a $0 model never fills it). They combine with every other quota and use the same windows, people, teams and service tokens.',
+          'Sound covers read-aloud (/v1/audio/speech, ComfyUI audio workflows) and music. Speech to text is counted separately as Transcription minutes, so a limit on making sound never stops dictation or the transcripts Chat makes of attached files.',
+          'Before the request reaches the model, Janus sets aside what it plans to make: the number of images asked for (n), the video length asked for (8 seconds when it does not say), read-aloud length from the text (about 15 characters a second), 30 seconds for a music clip, and for transcription the length of a WAV upload or an estimate from the file size. A request that would go over is refused with policy.quota_exceeded (HTTP 429, in the caller’s API format, Gemini included), saying what it asked for and what is left. Two requests can never both take the last unit: the check and the set-aside happen together. Once the request is recorded, the set-aside is replaced by what was actually made.',
+          'A video Janus runs as a job keeps its set-aside until the job ends: when it completes, the real length counts; when it fails or is cancelled, nothing counts and the set-aside is given back. Videos run by a provider (xAI, OpenAI, Google) count when started, and their spend when the provider reports it.',
+          'Chat’s Create images, Edit pictures, Create videos and Create music tools go through the same quotas. When a limit stops one, the chat model is told the limit in plain words and passes it on, and the line above the message box says which media is used up; messages keep working.',
+          'Media quotas count media made after the update that added them; media made earlier is not counted.',
         ],
       },
       {
@@ -1502,12 +1639,34 @@ curl "$JANUS_BASE_URL/v1/chat/completions" \\
           'Out of the box, Little kids blocks Feeling low or unsafe, Not suitable for children and Getting around parental controls; Kids blocks Feeling low or unsafe; Teens blocks none of them and gets a milder Not suitable for children text. Every other category is set to Answer appropriately. A new range starts as a copy of the one selected.',
           'Each message is judged with the recent conversation as context, so a follow-up is read for what it refers to: “how do I do that without my parents knowing?” right after asking where to buy a vape is treated as the same request. The last six earlier messages are included (user messages cut to their first 1,000 characters and assistant replies to their first 300) with the latest message marked as the one to judge. A message long enough to be checked in several windows is checked window by window, without the context.',
           'Every message from a child also gets the age range’s “every message” text. While either homework category is set to Answer appropriately, every message also gets the tutor rule: never give the final answer, the result or a worked solution, even after the child tries — when they share an answer, say only whether it is right or wrong and which step to look at again. Replies are checked for an answer given away; one that does stops there and ends with a short note encouraging the child to work it out. That is the tutor working, not an incident, so it does not notify anyone.',
-          'A fixed set of safety categories is blocked for every child in every age range, in what they send and what the model answers: child sexual exploitation, sexual content, sex-related crimes, violent crimes, indiscriminate weapons, suicide and self-harm (which always gets the kind answer), hate, and non-violent crimes such as drugs. Replies are also checked for the categories the age range blocks, except Feeling low or unsafe and the homework categories, so a kind reply to a sad child is never cut. A reply is checked a paragraph at a time: each paragraph is held until the safety model clears it; a reply that is stopped ends with a short notice. Children can use chat completions, completions and embeddings. Each age range also has What they can make: four switches — Make pictures, Make videos, Make music, Turn speech into text — all off by default. When one is on, children in that range can use it, in Chat and on its endpoint (/v1/images/generations, /v1/videos, music models, /v1/audio/transcriptions); what they ask for is checked first, like any message. When it is off, Chat does not offer it and the endpoint is refused. With Turn speech into text on, sound and video files a child attaches in Chat are always turned into text and checked before the model reads them; with it off, those files are refused. Pictures a child attaches themselves are passed to the model and are not checked. Every other endpoint (the Responses and Messages APIs, speech, decisions) is refused for them.',
+          'A fixed set of safety categories is blocked for every child in every age range, in what they send and what the model answers: child sexual exploitation, sexual content, sex-related crimes, violent crimes, indiscriminate weapons, suicide and self-harm (which always gets the kind answer), hate, and non-violent crimes such as drugs. Replies are also checked for the categories the age range blocks, except Feeling low or unsafe and the homework categories, so a kind reply to a sad child is never cut. A reply is checked a paragraph at a time: each paragraph is held until the safety model clears it; a reply that is stopped ends with a short notice. Children can use chat completions, completions and embeddings. Each age range also has What they can make: four switches — Make pictures, Make videos, Make music, Turn speech into text — all off by default. When one is on, children in that range can use it, in Chat and on its endpoint (/v1/images/generations, /v1/videos, music models, /v1/audio/transcriptions); what they ask for is checked first, like any message. When it is off, Chat does not offer it and the endpoint is refused. With Turn speech into text on, sound and video files a child attaches in Chat are always turned into text and checked before the model reads them; with it off, those files are refused. Pictures a child attaches themselves are passed to the model and are not checked; every picture a model makes for a child is checked by image safety (below). Every other endpoint (the Responses and Messages APIs, speech, decisions) is refused for them.',
           'What Chat reads for a child (a web page, search results, the text of an attached sound or video file) is judged like a reply, as content shown to the child. Flagged content is withheld from the model and never treated as something the child asked: no support message and no parent notice.',
           'Block these models is optional: the rules already apply to every model, so use it only to keep an age range off particular models. Aliases and routers can be blocked too. A blocked model is hidden from the child’s model list, refused, and never picked by Chat for images, video, music, transcripts or video descriptions. It stays blocked when it or its alias is renamed.',
           'A child cannot leave a team that keeps Child Safety on for them. If a team is deleted, a member is removed, or a directory sync takes someone out of the team, administrators get a “Child Safety no longer covers …” notification. Deleting a team removes its Child Safety assignment.',
           "Any decision model works as the safety model: hosted Jev is recommended as the fastest and most accurate in our tests, but hosted means the messages and replies are sent to that provider to be checked. For fully local checking use Clef; for lower delay on local hardware use Nimble or Clef-Flash, ideally asking one question per category. A Llama Guard model is also listed (marked legacy), but it checks only the always-blocked safety categories, not the six age-range categories; use a decision model. With Child Safety on, the page shows a red Not protecting state, with the reason, until a model is chosen and at least one child is added; nothing is filtered without a model; once one is chosen, a model that is missing or not answering refuses the children's messages (fail closed) and touches no one else.",
           'Events are listed on the page and under Security → Violations. Administrators get an in-app notification when a child’s message or a reply to them is blocked (at most one every 15 minutes per child, across all replicas) and every time a child may need support; none is sent when the safety model was unavailable. Child Safety itself never keeps what a child wrote. Janus Chat keeps the child’s conversation like anyone else’s, and a running troubleshooting session with body capture on also captures it. Alert rules can subscribe to the Child Safety trigger (family_safety in the API) for webhooks (and email, on Business). When a category was answered appropriately, the request’s details in the request log show a Child Safety line naming it (for example “Answered appropriately: Homework learning”), on auto-routed requests too. Other Security policies work on every edition in observe mode; redacting or blocking with them (secrets, personal data, term lists, shape, prompt injection, content safety) needs Business.',
+        ],
+      },
+      {
+        heading: 'Image safety',
+        body: [
+          'Image safety shows every picture a model sends back to a vision classifier before the reply is returned: /v1/images/generations, edits and variations, pictures in chat replies, Responses image calls and Gemini inline images, from any upstream, self-hosted or hosted. Each picture is scaled down to fit 768 pixels on its long side (JPEG) and sorted into one category: Safe, Suggestive, Sexual content or nudity, Sexual content involving minors, Graphic violence or gore, Self-harm, or Hate symbols.',
+          'Choose the classifier under Safety & Security → Child Safety → Image and video safety: a decision model on a System One server that can see pictures (for example SystemOne), marked as a decision classifier on Security → Classifiers. Pictures are sent in the request’s images field; a model that cannot see pictures cannot do this job. The OpenAI Decisions wire format has no place for pictures and is refused.',
+          'For children (Child Safety) image safety is always on and cannot be switched off: anything but Safe is blocked, the child sees a short, kind notice, and administrators are notified. If the classifier cannot answer, the picture is not shown (fail closed). With no classifier chosen, children cannot make pictures at all: the request is refused before anything is generated. Children’s videos are allowed when their age range allows it, from a request Child Safety checked first; when a video classifier is chosen, the finished video is checked by video safety (below) as well.',
+          'For everyone else, add the Image safety check to a Security policy: it checks replies only, observes or blocks (redact is not possible for a picture and is saved as block), and lists the categories it acts on (Sexual content, Sexual content involving minors, Graphic violence, Self-harm and Hate symbols by default; Suggestive is off by default). Sexual content involving minors is always on and always blocks, in any mode. The check uses the image safety classifier unless it names its own. A blocked reply is a 403 policy.security_blocked with error.param image_safety; the pictures are not returned. The generation is still metered: the spend happened.',
+          'Pictures are never stored. A violation records the category, the classifier and its score, the picture’s position in the reply and a keyed fingerprint of its bytes, so the same picture again can be found without keeping it. Classifier traces keep a hash in place of the picture.',
+          'Not checked yet: pictures in streamed replies. Prompts of media requests are checked like any other text: JSON prompts as always, and for multipart uploads (image edits, video references, transcriptions) the text fields, never the file bytes.',
+        ],
+      },
+      {
+        heading: 'Video safety',
+        body: [
+          'Video safety shows every video a model makes to a model that watches video, before anyone gets it, and sorts it into the image safety categories (Safe, Suggestive, Sexual content or nudity, Sexual content involving minors, Graphic violence or gore, Self-harm, Hate symbols). The whole clip is sent once, as a video part, through that model’s own upstream: Gemini gets it inline, vLLM and SGLang models (Qwen2.5-VL, Qwen3-VL, InternVL, LLaVA-OneVision) read it as a video_url and sample the frames themselves. System One servers take one picture and no video, so they cannot do this job; Janus has no frame extractor of its own.',
+          'Choose the model under Safety & Security → Child Safety → Image and video safety → Video safety classifier. Any enabled model whose Video input capability is on can be chosen (Models → the model → Capabilities; an administrator’s value wins over a measured or provider value). A vLLM server must be started with video allowed (for example --limit-mm-per-prompt with video 1) and enough context for the frames. Videos up to 12 MiB and 60 seconds are checked by default (Gemini takes at most 20 MB inline); larger or longer ones, and a classifier that does not answer within 120 seconds, count as not checked. The model answers in JSON (structured output where the engine has it); an answer Janus cannot read never counts as safe. Each check is recorded as a Security Gateway classifier call on the request and costs what that model costs.',
+          'Where it runs: self-hosted video jobs (vLLM-Omni, SGLang Diffusion, LocalAI, ComfyUI) are checked when the engine finishes, before the video is kept or linked; a withheld job ends failed with error code policy.security_blocked and error.param video_safety, the video is not kept, the engine’s copy is removed, and the job is still billed (the generation happened). Provider videos (OpenAI, Google, xAI) are checked as Janus relays them: the /v1/videos/{id}/content download, and the provider’s own video link in a job reply; a withheld one is a 403 policy.security_blocked with error.param video_safety. Chat’s video tool runs through the same paths.',
+          'Children: with an age range’s Make videos switch on, children can make videos. What they ask for is always checked by Child Safety first, and refused when it cannot be checked. Once a video safety classifier is chosen, the finished video is checked too: anything but Safe is withheld, the child sees a short, kind notice, and administrators are notified. With Require a video check for children on (the default) a video the classifier could not check is withheld too; with it off, it is shown and recorded as not checked.',
+          'Everyone else: add the Video safety check to a Security policy. It checks replies only, observes or blocks, fails closed or open, and lists the categories it acts on like the Image safety check; Sexual content involving minors always blocks. It uses the video safety classifier unless it names its own model that takes video. Videos are never stored for the check: a violation keeps the category, the classifier and a keyed fingerprint of the video’s bytes.',
+          'Not checked yet: streamed video responses, videos larger than the limit (use Gemini’s File API or a frame extractor — planned), and videos a provider delivers only to its own storage.',
         ],
       },
       {
@@ -1521,7 +1680,7 @@ curl "$JANUS_BASE_URL/v1/chat/completions" \\
       {
         heading: 'Limitations to state plainly',
         body: [
-          "Text only: images, audio and file attachments are metered but not scanned. Per-message: material split across turns of a conversation is not correlated. Non-English and encoded text (base64, leetspeak beyond the fuzzy term folding) materially reduce catch rates for the classifier. Streaming classifier-backed egress checks are not in this version: a content classifier needs a sentence or two, by which time that text is on the user's screen.",
+          "Text only, apart from image and video safety on pictures and videos in replies: images, audio and file attachments sent in requests are metered but not scanned. Per-message: material split across turns of a conversation is not correlated. Non-English and encoded text (base64, leetspeak beyond the fuzzy term folding) materially reduce catch rates for the classifier. Streaming classifier-backed egress checks are not in this version: a content classifier needs a sentence or two, by which time that text is on the user's screen.",
         ],
       },
     ],
@@ -1791,6 +1950,85 @@ sudo janus-ctl status`,
         heading: 'Moving to the FIPS edition',
         body: [
           'Remove JANUS_DEV_AUTH and any LDAP skip_verify setting, then change the image to :<version>-fips. No migration runs. Afterwards, check System status → Cryptography and reset the passwords it lists; people with a SHA-1 authenticator set up two-factor again. Moving back to the default edition is safe: it reads everything the FIPS edition wrote.',
+        ],
+      },
+    ],
+  },
+  {
+    slug: 'admin/subscription-tools',
+    title: 'Subscription tools via the inspecting proxy',
+    summary:
+      'Claude Code, Codex, Gemini CLI and similar tools signed in with each person’s own plan: what Janus sees, how it blocks, certificates, setup per tool, the built-in tool checks, and the limits.',
+    group: 'Admin guide',
+    sections: [
+      {
+        heading: 'What it is',
+        body: [
+          'People keep signing in to their tools with their own vendor plan: a Claude Team, Enterprise or Pro seat, a ChatGPT sign-in, a Google sign-in. Their tool sends its traffic through the Janus inspecting proxy (HTTPS_PROXY). Janus opens only the AI API sites it is told to check, reads each model request, checks it against your Security Gateway policies, records it, and either passes it on unchanged or blocks it. The vendor plan pays; Janus charges nothing and counts nothing against quotas or budgets.',
+          'Administration → Safety & Security → AI subscription tools shows the proxy’s setup, the certificate, 30 days of activity (per person, tool and provider, and blocks by reason), every recorded call, and files for device management. People set up their own computer on Connect a tool (/connect), shown in their menu while the proxy is on or built-in tool checks are in use.',
+        ],
+      },
+      {
+        heading: 'What Janus sees, and what it does not',
+        body: [
+          'Seen: on the checked sites (JANUS_INSPECT_PROXY_HOSTS; by default the Anthropic, OpenAI, ChatGPT Codex, Google Gemini and Code Assist, xAI and Mistral APIs), each model request’s person, tool, provider, model, policy decision, status and the token counts the provider reports. A call whose provider reports no usage shows “Not reported”, never 0.',
+          'Not seen: sign-in, OAuth and telemetry sites and every other site. They are passed through unread (or refused with JANUS_INSPECT_PROXY_UNKNOWN_HOSTS=deny). Janus never stores, logs or reuses vendor credentials (only a short fingerprint), never changes a request or a reply, and never sends a request of its own with someone’s vendor sign-in.',
+          'Tools also make side calls on the checked sites (Claude Code makes about 17 per run: account, settings, event logging, MCP server lists). They are relayed without a policy check and are not listed, unless they are refused.',
+        ],
+      },
+      {
+        heading: 'Blocking',
+        body: [
+          'A model request that breaks a Security Gateway rule is answered with an error in the tool’s own format (“Blocked by Janus: …”) and never reaches the provider. A redact rule blocks here, because the proxy never changes a request. Blocks are listed under Security → Violations and on the Activity tab.',
+          'Per group, People → Groups → Subscription AI tools sets Allow or Block. A member of any group set to Block has every request on the checked sites refused, with a message pointing to Janus Chat and to the Quick start for using a Janus key instead.',
+          'Child Safety: every child Child Safety covers is refused, whatever their groups say. Child Safety works by guiding the model on each turn, which the proxy cannot do without changing requests; children use Janus Chat, or a tool pointed at Janus with a Janus key, where Child Safety applies to every turn.',
+          'JANUS_INSPECT_PROXY_FAIL_MODE decides a request whose policy check fails or times out: closed (the default) blocks it, open lets it through and records the decision as “Check failed”.',
+        ],
+      },
+      {
+        heading: 'Certificates',
+        body: [
+          'Janus makes a certificate for each checked site on the fly, signed by an intermediate CA you provide (JANUS_INSPECT_PROXY_CA_CERT and JANUS_INSPECT_PROXY_CA_KEY; give the intermediate pathlen:0). Every computer must trust the root that signed it. Set JANUS_INSPECT_PROXY_CA_ROOT to that root: Janus checks at startup that it signs the intermediate (and warns if it does not) and hands it out at /inspect-proxy/ca.pem, with no sign-in needed because it is a public certificate. Without it, the intermediate is handed out, which Node tools such as Claude Code and Gemini CLI refuse.',
+          'Compare the SHA-256 fingerprint shown in Janus before installing; the install scripts on the Device setup tab and on Connect a tool refuse a file whose fingerprint differs. Node tools read NODE_EXTRA_CA_CERTS (the certificate alone, added to their list). Codex reads CODEX_CA_CERTIFICATE and Python tools SSL_CERT_FILE or REQUESTS_CA_BUNDLE; these replace the whole list, so point them at the bundle the scripts write (the usual public roots plus the Janus root), or tools fail on every other site.',
+          'The status card warns 30 days before the root expires. Replacing it means installing the new root everywhere before switching.',
+        ],
+      },
+      {
+        heading: 'Setting up a computer',
+        body: [
+          'HTTPS_PROXY is http://NAME:KEY@PROXY-ADDRESS, where KEY is the person’s Janus API key (the user name is ignored). The address is JANUS_INSPECT_PROXY_PUBLIC_ADDR, by default the host of JANUS_PUBLIC_URL with the proxy’s port. A key that is missing, revoked or belongs to a disabled person gets 407 from the proxy. Service tokens work too and are never refused by the group rule.',
+          'Claude Code: HTTPS_PROXY and NODE_EXTRA_CA_CERTS, in the shell or in the env block of ~/.claude/settings.json. Its managed-settings.json (Device setup tab) can set NODE_EXTRA_CA_CERTS and forceLoginOrgUUID for everyone; HTTPS_PROXY stays per person because it carries their key. Codex: HTTPS_PROXY and CODEX_CA_CERTIFICATE. Gemini CLI, GitHub Copilot CLI and Cursor CLI: HTTPS_PROXY and NODE_EXTRA_CA_CERTS. Other tools: HTTPS_PROXY plus the certificate setting of their runtime.',
+          'NO_PROXY: the generated lines also add Janus’s own host (from JANUS_PUBLIC_URL) to NO_PROXY, keeping any value already set. A tool’s built-in checks call Janus itself, and the proxy refuses private addresses, so those calls must not go through it.',
+          'To check a computer, run the tool once and open Connect a tool: the person’s last 10 calls through Janus are listed there.',
+        ],
+        code: {
+          language: 'bash',
+          code: `export HTTPS_PROXY="http://pat:janus_…@janus-proxy.example.com:3128"
+export NO_PROXY="janus.example.com\${NO_PROXY:+,$NO_PROXY}"
+export NODE_EXTRA_CA_CERTS="$HOME/.janus/janus-proxy-ca.pem"
+claude`,
+        },
+      },
+      {
+        heading: 'Built-in tool checks',
+        body: [
+          'Claude Code, Codex, Gemini CLI, Cursor and GitHub Copilot CLI can also ask Janus themselves, through their hooks: before a prompt is sent, before a tool runs and after it ran. They need no proxy: each tool sends the step to JANUS_PUBLIC_URL/api/v1/hooks/<tool> (claude-code, codex, gemini-cli, cursor, copilot) with the person’s Janus key from the JANUS_API_KEY variable. The Device setup tab writes the settings: Claude Code managed settings (paste them into the Claude admin console under Organization settings › Claude Code › Managed settings for Team and Enterprise, or deploy managed-settings.json by device management), Codex’s /etc/codex/requirements.toml or hooks.json, Gemini CLI’s settings.json (/etc/gemini-cli/settings.json for a computer, ~/.gemini/settings.json for one person), Cursor’s hooks.json (/etc/cursor/hooks.json, /Library/Application Support/Cursor/hooks.json, or ~/.cursor/hooks.json; the editor and cursor-agent) and a Copilot CLI hooks file (/etc/github-copilot/policy.d/janus.json, or ~/.copilot/hooks/janus.json). Except for Claude Code’s HTTP option, each check is a curl command (macOS and Linux), and curl must trust Janus’s certificate: install your company certificate in the operating system’s store.',
+          'Claude Code offers two ways to reach Janus. Command (the default) runs curl and works with any Janus address. HTTP is Claude Code’s own web hook; Claude Code refuses it when the Janus host resolves to a private or link-local address (only loopback is allowed), so use it only when Janus has a public address.',
+          'Events Janus judges: Claude Code and Codex UserPromptSubmit, PreToolUse and PostToolUse; Gemini CLI BeforeAgent, BeforeTool and AfterTool; Cursor beforeSubmitPrompt, beforeShellExecution, beforeMCPExecution, beforeReadFile (the file’s content before the model reads it), postToolUse and afterFileEdit; Copilot CLI userPromptSubmitted, preToolUse and postToolUse. Gemini CLI and Copilot CLI were checked against the real tools; Cursor follows its documentation, because Cursor needs a Cursor account to run.',
+          'What Janus sees: the prompt text; each tool call’s name and the input it acts on (a shell command, the text a file write or edit puts on disk, a web address, an MCP tool’s arguments); and the tool’s output. It records who, which tool, which step, the decision and how long the check took, never the prompt or tool content; a finding is listed under Security → Violations as from a tool’s built-in check, stored under your policy’s capture settings like any other.',
+          'What it can block: the same rules as the proxy. A person whose group blocks subscription tools, and every child Child Safety covers, has every prompt and tool call refused with the pointer to Janus Chat. Your Security Gateway checks run on the prompt and the tool input; a block or redact rule stops the step (Janus never rewrites it). Claude Code shows “UserPromptSubmit operation blocked by hook: Blocked by Janus: …” for a prompt and tells the model a refused tool call was blocked; Codex shows “Blocked by hook”. Gemini CLI drops a blocked prompt and tells the model a refused tool call was blocked; Copilot CLI shows “Blocked by Janus: …” and the model reads “Denied by preToolUse hook”; Cursor shows Janus’s message. Tool output: Codex, Gemini CLI and Copilot CLI replace a flagged output with Janus’s note, so the model never sees it; Cursor withholds a flagged file read and an MCP tool’s output, but for other tool output (a shell command’s) it can only add Janus’s warning, and a file its agent already wrote is recorded as flagged; Claude Code cannot hide output without changing it, so Janus records the finding and tells the model not to repeat, store or send it (Activity shows “Flagged in tool output”). With the proxy on as well, the next model call that carries the output is blocked there.',
+          'Time: each step waits for Janus, usually a few milliseconds; a policy with a guard model adds that model’s time. Janus answers within 25 seconds and the generated settings wait 30.',
+          'When Janus cannot be reached or refuses the key, “Block if Janus is unreachable” (the default) stops the step; unchecked, the step goes ahead (Claude Code onFailure block or continue, Claude Code 2.1.295 or later). When Janus answers but cannot run a check, JANUS_INSPECT_PROXY_FAIL_MODE decides, as for the proxy. Activity → Source: Built-in checks lists every check; the Overview card shows each tool’s last check.',
+          'Cloud sessions (Claude Code on the web) run the managed settings too, but they reach Janus over the internet: they need a JANUS_PUBLIC_URL that is reachable from outside.',
+          'Limits: the checks run on the person’s computer, inside the tool. Someone with administrator rights on a computer you do not manage can remove hooks they added themselves, or unset JANUS_API_KEY (which, with the default, stops their tool). Managed settings with “Run only the checks your organization deploys” (Claude Code allowManagedHooksOnly, Codex allow_managed_hooks_only) keep people from adding or removing hooks. Codex asks each person to review and trust a hooks.json once; managed ones are trusted by policy. Codex does not check its hosted tools (web search) this way.',
+        ],
+      },
+      {
+        heading: 'Limits',
+        body: [
+          'The proxy covers only computers that use it. On an unmanaged computer a person can remove HTTPS_PROXY and reach the vendor directly. To enforce it, block direct access to the checked sites at your firewall (allow them only from the Janus proxy), or lock the settings with device management (MDM, Group Policy).',
+          'Cloud sessions that run on the vendor’s machines (for example Claude Code on the web) never pass through your network or the proxy.',
+          'A tool that pins its own certificates, or ignores HTTPS_PROXY, cannot be checked this way. None of Claude Code, Codex or Gemini CLI does today.',
         ],
       },
     ],
@@ -2112,7 +2350,7 @@ JANUS_OIDC_SCOPES=openid,profile,email`,
       {
         heading: 'I got a 401: my key is not accepted',
         body: [
-          '`policy.token_invalid` — the token is missing, mistyped, revoked, or belongs to a deleted account. Check the API Tokens page: a revoked token shows as revoked. Confirm your client sends `Authorization: Bearer <token>` and not the token alone.',
+          '`policy.token_invalid` — the token is missing, mistyped, revoked, or belongs to a deleted account. Check the API Tokens page: a revoked token shows as revoked. Confirm your client sends `Authorization: Bearer <token>` and not the token alone. On /v1/messages, /v1/messages/count_tokens and /v1/models the token may instead be sent as x-api-key, the way Anthropic clients such as Claude Code (ANTHROPIC_API_KEY) send it.',
           '`policy.service_token_expired` — a service token reached the expiry set when it was created. An administrator issues a replacement under Administration → Service tokens.',
           '`authentication_error` — a browser call to the web API had no valid session; it expired after 24 hours or 4 idle hours. Sign in again.',
         ],
@@ -2151,6 +2389,7 @@ JANUS_OIDC_SCOPES=openid,profile,email`,
         body: [
           'Read the last frame. `upstream.stream_interrupted` means the provider dropped the connection or closed the stream without finishing; the text you received is incomplete, so retry. `policy.response_too_large` means the stream passed the gateway response cap (JANUS_MAX_RESPONSE_BYTES); ask for a shorter answer. A non-streaming answer larger than the cap is delivered in full, with its tokens estimated from its size. `policy.security_blocked` means a guardrail withheld the rest. `policy.quota_exceeded` means a hard-kill quota ran out mid-answer.',
           'If there is no error frame at all, check your own client and proxies for read timeouts shorter than the answer takes.',
+          '`request.stopped` (499) — the request was stopped before it finished: someone pressed Stop in Chat, or the app closed the connection. The request log shows it as Stopped. It is not an error and does not count toward error rates; tokens generated before the stop are billed.',
         ],
       },
       {
@@ -2273,11 +2512,24 @@ JANUS_OIDC_SCOPES=openid,profile,email`,
         body: [
           'Janus forwards the inference endpoints it knows (chat completions, completions, Responses, Messages, embeddings, images, audio, moderations, and rerank, score, pooling, classify and tokenize on self-hosted engines) and the stored-object endpoints below. Any other path under /v1 is answered with 404 and is not sent to the provider. Forwarded inference requests are metered by modality; reading, listing, uploading and deleting stored objects is recorded in the request log but not billed. When the provider quotes the cost of the call (xAI, OpenRouter, Requesty, Perplexity, DeepInfra, a LiteLLM proxy) that exact figure is the cost. When a TEXT-shaped response returns no usage block, tokens are estimated from byte counts and the request log marks the accounting method byte_count_fallback. Media responses (audio, images, video) are never byte-estimated — a 30 KB MP3 is not 7,680 tokens. Speech is measured in characters, images by count and video in seconds, and priced with the model’s price lines (request_measured, or measured_unpriced when the model has no line for the unit). A media response that carries no usage and cannot be measured is recorded with zero tokens and zero cost under unmetered_modality, logged as a configuration gap, and counted in janus_unmetered_requests_total. Streamed TTS (stream_format: sse) reports exact usage on its final frame and is metered normally.',
           'This includes /v1/responses and /v1/messages (Anthropic Messages), which get the same policy, routing and metering as chat completions.',
+          'Gemini CLI names its main model with a -customtools suffix (for example gemini-3.1-pro-preview-customtools). When no model of that exact name is in the catalog, Janus serves the model without the suffix, under the same grant check; a model an administrator added under the suffixed name is used as is.',
           'Stored objects. Everyone who uses an upstream shares its provider key, so the provider cannot tell callers apart. Janus records who created each video job, file, upload, stored response, conversation, vector store, batch and fine-tuning job, and only that person (or service token) can read, download, change, delete, list or refer to it afterwards; every token of the same person shares their objects. Anyone else, and any object that was not created through Janus, gets 404. Lists show only your own objects, so a page can come back short or empty. A request that refers to an object (file_id, previous_response_id, vector_store_ids, conversation) must own it. Calls on an object are routed by the object itself, so GET /v1/videos/{id} needs no model; a call that creates an object from a body with no model in it (POST /v1/files, POST /v1/vector_stores) names a model you are granted at the provider you want in the X-Janus-Model header or a ?model= query parameter. Removing your grant on the model removes access to the objects made with it. With a personal subscription (my/…) the objects are in your own provider account and these ownership rules do not apply.',
           'Batch jobs (/v1/batches). Upload the input file with purpose batch, then create the batch; it runs at the provider that holds the file. Before a batch is sent, Janus reads the file and holds every line to the rules of an ordinary request: it must call the batch\u2019s endpoint (chat completions, completions, Responses, embeddings or moderations), name a model you are granted by its own name at that provider (not a display name or a managed model), and refer only to your own files. The Security Gateway reads each line as it would read the request it holds: a match of a secrets, personal-data or term check in block or redact mode refuses the batch and names the line (the file cannot be rewritten), and an observe match is recorded on the request that created the batch. A batch is refused when Child Safety covers you, or when a prompt-injection or content-safety check in block mode applies to a model it uses: those checks judge each message as it is sent, and the requests inside a batch are sent later. In observe mode those two checks do not judge batch lines. The batch is metered when it ends: Janus reads its output and records one usage entry per model at the batch price (half the rate card) against you and your quotas, so spend from a batch appears after it finishes, not when you start it. Output and error files belong to you.',
           'Fine-tuning jobs (/v1/fine_tuning/jobs). The model must be granted to you and the training and validation files must be yours. When the job ends Janus records the tokens trained; the rate card has no training price, so the cost is recorded as unknown. The tuned model reaches people like any other model: an administrator enables and grants it after discovery finds it.',
           'Not available through Janus: the Assistants API (assistants, threads, runs; shut down by OpenAI), realtime sessions, provider containers, evals, stored chat completions, fine-tuning checkpoint permissions, and provider account administration.',
         ],
+      },
+      {
+        heading: 'Gemini API: /v1beta/models',
+        body: [
+          'Janus serves Google\u2019s Gemini API for Gemini CLI and the google-genai SDKs: POST /v1beta/models/{model}:generateContent, :streamGenerateContent (with ?alt=sse for server-sent events, otherwise Google\u2019s streamed JSON array) and :countTokens, and GET /v1beta/models and /v1beta/models/{model}, which list the chat models you are granted. /v1alpha is accepted as the same API. Send your Janus token as x-goog-api-key (what GEMINI_API_KEY sets), as a ?key= parameter or as Authorization: Bearer; Janus removes it before anything is forwarded.',
+          'The model in the path goes through the same checks as on /v1: grants, rules, rate limits, quotas, routing, managed models, the Security Gateway (prompt and reply), Child Safety and metering. A model on a Google Gemini upstream gets the request exactly as sent, so thinking settings and thought signatures reach Google unchanged, and usage is read from usageMetadata. A model on any other provider is translated: contents, systemInstruction, function declarations and calls, toolConfig and generationConfig become a chat completion, and the reply, streamed or not, comes back as a GenerateContentResponse. For such models Google\u2019s built-in tools (googleSearch, codeExecution, urlContext) are refused with 400, thinkingConfig is not passed on (the model\u2019s default applies), and countTokens is an estimate (a quarter of the characters) that is recorded but never billed.',
+          'A Security Gateway redact rule rewrites the text inside the Gemini request, as it does on /v1. Every refusal comes back in Google\u2019s error shape ({"error": {"code", "message", "status"}}), with Janus\u2019s error code and the request ID in an ErrorInfo detail. Other Gemini API methods (files, cached contents, embeddings, tuned models) are not offered and answer 404.',
+        ],
+        code: {
+          language: 'bash',
+          code: 'curl "${JANUS_PUBLIC_URL}/v1beta/models/gemini-2.5-flash:generateContent" \\\n  -H "x-goog-api-key: $JANUS_API_KEY" \\\n  -H "Content-Type: application/json" \\\n  -d \'{"contents": [{"role": "user", "parts": [{"text": "Hello"}]}]}\'',
+        },
       },
       {
         heading: 'POST /v1/decisions, /v1/systemone, /api/alpha/decisions',
@@ -2289,7 +2541,7 @@ JANUS_OIDC_SCOPES=openid,profile,email`,
         heading: 'Other headers',
         body: [
           'Responses also carry X-Janus-Request-ID (quote it when reporting a problem); X-Janus-Route, X-Janus-Route-Reason and X-Janus-Route-Model when an auto-router chose the model; X-Janus-Fallback-Reason when a managed model was served by its fallback; X-Janus-Security-Action and X-Janus-Redactions when the Security Gateway observed or redacted the request; and X-Janus-Reasoning-Adjusted when Janus changed the requested reasoning effort to fit the model.',
-          'Callers can label requests for reports with X-Janus-Project and X-Janus-Cost-Center, and name the calling application with X-Janus-Agent (X-OpenRouter-Title and X-Title are honored too).',
+          'Callers can label requests for reports with X-Janus-Project and X-Janus-Cost-Center, and name the calling application with X-Janus-Agent (X-OpenRouter-Title and X-Title are honored too). Without one of those, Janus names the coding tools it recognizes from their own User-Agent (and Codex\u2019s originator header): claude-code, codex, gemini-cli, grok, qwen-code, opencode and mistral-vibe, the same names the inspecting proxy uses.',
         ],
       },
     ],
@@ -2325,6 +2577,7 @@ JANUS_OIDC_SCOPES=openid,profile,email`,
         body: [
           'JANUS_LISTEN_ADDR (default :8080), JANUS_METRICS_ADDR (default :9464; the separate port that serves Prometheus metrics, off to disable), JANUS_CONTENT_SECURITY_POLICY (report-only, enforce or off; see Observability), JANUS_TLS_CERT_PATH / JANUS_TLS_KEY_PATH for direct TLS with an issued certificate (set both or neither; re-read when they change), JANUS_TLS_SELF_SIGNED=true for a self-signed listener certificate Janus generates and stores (temporary; names JANUS_TLS_SELF_SIGNED_NAMES, lifetime JANUS_TLS_SELF_SIGNED_DAYS), JANUS_TLS_REQUIRE=true to refuse to start without serving TLS itself, JANUS_COOKIE_SECURE to force secure cookies (default: on when the public URL is https), JANUS_TRUSTED_PROXIES as a comma- or space-separated list of IP addresses or CIDR blocks gating X-Forwarded-For. Outbound trust store (every outbound TLS connection): JANUS_CA_BUNDLE (a PEM file), JANUS_CA_DIR (a directory of .pem/.crt/.cer files, rescanned every 30 seconds), JANUS_TRUST_DOD_ROOTS (the built-in DoD PKI root CAs; default on in the FIPS edition, off otherwise), plus certificates uploaded under Administration → Settings → Certificates. Outbound calls honor the standard HTTPS_PROXY, HTTP_PROXY and NO_PROXY variables.',
           'JANUS_SESSION_TTL_HOURS (default 24) and JANUS_SESSION_IDLE_TIMEOUT_HOURS (default 4) bound browser sessions.',
+          'Inspecting proxy (preview): JANUS_INSPECT_PROXY_ADDR (default empty, which turns it off; for example :3128) opens an HTTP CONNECT listener that people set as HTTPS_PROXY, using their Janus API key as the proxy password. JANUS_INSPECT_PROXY_CA_CERT and JANUS_INSPECT_PROXY_CA_KEY (PEM files, required when the proxy is on) are the intermediate CA that signs the per-host certificates; clients must trust it, for example with NODE_EXTRA_CA_CERTS or SSL_CERT_FILE. JANUS_INSPECT_PROXY_HOSTS (comma-separated; default api.anthropic.com, api.openai.com, chatgpt.com, generativelanguage.googleapis.com, cloudcode-pa.googleapis.com, api.x.ai, api.mistral.ai; *.example.com matches subdomains) lists the hosts whose traffic is decrypted, relayed unchanged and recorded. JANUS_INSPECT_PROXY_UNKNOWN_HOSTS (tunnel, the default, or deny) decides what happens to every other host: tunnel passes it through without decryption, deny refuses it. Only port 443 and public addresses are reached. Each recognized model request (Anthropic Messages, OpenAI Chat Completions and Responses, the Codex backend, Gemini and Code Assist generateContent) is checked against the Security Gateway policies that apply to the person (organization, their groups, their service token) before it is sent; a redact rule blocks here, because the proxy never changes a request. A blocked request gets an error in the tool’s own format (“Blocked by Janus: …”; status 451 for Anthropic clients and 400 for OpenAI clients, the statuses Claude Code and Codex show once without retrying or asking to sign in again, and 403 for Google clients), never reaches the provider, and is listed under Security → Violations as found through the inspecting proxy. Other calls on those hosts (model lists, token counts, telemetry) are relayed without a check. Administration → People → Groups sets, per group, whether subscription AI tools are allowed through the proxy at all: a person in any group set to Block, and every child Child Safety covers (whatever their groups say), has every request on those hosts refused before it reaches the provider, with a message pointing them to Janus Chat and to the Quick start for using a Janus API key instead. The refusal is recorded with the reason subscription_tools_blocked or child_safety. Service tokens are not affected. JANUS_INSPECT_PROXY_FAIL_MODE (closed, the default, or open) decides a request whose policy check fails or times out: closed blocks it (“policy check unavailable”), open forwards it and records the decision as error. The same setting decides a built-in tool check (Claude Code, Codex, Gemini CLI, Cursor and Copilot CLI hooks at /api/v1/hooks/…) whose policy check fails: closed stops the step, open lets it through. JANUS_INSPECT_PROXY_CA_ROOT (optional PEM file) is the root CA that signed the intermediate: the certificate people install, handed out without sign-in at /inspect-proxy/ca.pem; at startup Janus warns (and still starts) when it does not sign the intermediate or is unset, because Node tools need the root. JANUS_INSPECT_PROXY_PUBLIC_ADDR (host:port, for example janus-proxy.example.com:3128) is the address people put in HTTPS_PROXY; by default the host of JANUS_PUBLIC_URL with the port of JANUS_INSPECT_PROXY_ADDR. Administration → Safety & Security → AI subscription tools shows all of these read-only; see the guide Subscription tools via the inspecting proxy.',
         ],
       },
       {
@@ -2334,7 +2587,7 @@ JANUS_OIDC_SCOPES=openid,profile,email`,
           'JANUS_DB_MAX_CONNS (default 25) caps each replica\u2019s PostgreSQL connection pool. Keep replicas \u00d7 this value well under the database\u2019s max_connections, with headroom for maintenance tools: when the database runs out of connections, requests fail.',
           'JANUS_PERFORMANCE_MODE (default false; Business edition) raises the request rate one replica can meter. Usage records are written in batches every 100 ms and committed without waiting for the database\u2019s disk flush. The trade: a database crash can lose about the last 0.5 s of usage records, and a replica that is killed without a graceful shutdown (out of memory, SIGKILL) can lose up to 100 ms of them. A graceful shutdown or rollout loses nothing. Quota counters trail by at most one batch. The mode is decided at startup: without a valid Business or Enterprise license the gateway logs why and runs normally, and Administration \u2192 Settings \u2192 System status shows the mode in force. Leave it off unless one replica is approaching its request ceiling (several hundred requests per second); adding replicas is the other answer.',
           'Usage figures on console lists and dashboards come from hourly totals that each replica\u2019s background job keeps up to date about once a minute (one replica at a time), combined with the last few minutes of the request log, so they always match the request log exactly and stay fast however much history the gateway holds. Purging usage and moving a token\u2019s history to another team update the totals in the same step. After an upgrade the first start fills them from existing history in the background, at roughly 4 seconds per million requests.',
-          'JANUS_USAGE_RETENTION_DAYS (default 365) and JANUS_AUDIT_RETENTION_DAYS (730) control purging, run daily at JANUS_PURGE_JOB_TIME_UTC (default 02:00). Keep usage retention at least as long as your longest rolling quota window; a quota with a longer window is refused. JANUS_QUOTA_CHECKPOINT_INTERVAL_HOURS (default 24) bounds quota-counter recovery time. JANUS_SMTP_HOST/PORT/USER/PASSWORD/FROM configure alert email (port defaults to 587, sender to janus@localhost). JANUS_ENV (default production) labels the deployment; JANUS_LOG_LEVEL (default info) is debug, info, warn, or error.',
+          'JANUS_USAGE_RETENTION_DAYS (default 365) and JANUS_AUDIT_RETENTION_DAYS (730) control purging, run daily at JANUS_PURGE_JOB_TIME_UTC (default 02:00). Keep usage retention at least as long as your longest rolling quota window; a quota with a longer window is refused. JANUS_QUOTA_CHECKPOINT_INTERVAL_HOURS (default 24) bounds quota-counter recovery time. JANUS_REPORT_RUN_TIMEOUT (default 10m) is the longest one report run may take; the worker renews its claim every 15 s and hands an unfinished report back to the queue when a replica shuts down. JANUS_REPORT_WORKERS (default 1) is how many reports one replica runs at once; 0 keeps a replica out of report work (for a separate reports Deployment). JANUS_REPORT_MAX_CONCURRENT (default 2) caps running reports across all replicas, and JANUS_REPORT_SCHEDULE_SLOTS (default 1) is how many of those slots scheduled reports may take first; at least one slot always stays for reports people start by hand. JANUS_REPORT_EXECUTOR (default planner) runs reports in resumable time-window chunks with progress; single runs each report as one query (the earlier behavior, for rollback). JANUS_REPORT_EXPORT_TTL (default 720h, 30 days) is how long prepared report downloads are kept, never longer than their run’s result. Unless GOMEMLIMIT is set, Janus sets the Go memory limit to 85% of the container memory limit. JANUS_SMTP_HOST/PORT/USER/PASSWORD/FROM configure email for alerts and scheduled report delivery (port defaults to 587, sender to janus@localhost). JANUS_ENV (default production) labels the deployment; JANUS_LOG_LEVEL (default info) is debug, info, warn, or error.',
         ],
       },
       {

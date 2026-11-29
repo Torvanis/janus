@@ -42,11 +42,14 @@ const (
 	// ChatToolAsk lets the model stop and ask the person a question with
 	// choices (ask_user); the answer is their next message.
 	ChatToolAsk = "ask_user"
+	// ChatToolHistory lets the model search and read the person's own
+	// earlier chats (search_chats / read_chat), run by Janus.
+	ChatToolHistory = "chat_history"
 )
 
 // ChatTools is every tool Chat knows, in display order.
 var ChatTools = []string{ChatToolWebSearch, ChatToolXSearch, ChatToolWebFetch, ChatToolCode, ChatToolImage,
-	ChatToolFile, ChatToolVideo, ChatToolMusic, ChatToolMemory, ChatToolAsk}
+	ChatToolFile, ChatToolVideo, ChatToolMusic, ChatToolMemory, ChatToolHistory, ChatToolAsk}
 
 // ValidChatTool reports a known tool id.
 func ValidChatTool(id string) bool { return slices.Contains(ChatTools, id) }

@@ -68,6 +68,7 @@ export const CAPABILITY_GROUPS: { id: string; label: string; keys: string[] }[] 
       'limits.max_output_tokens',
     ],
   },
+  { id: 'image', label: 'Image editing', keys: ['image.edit', 'image.edit_max_images'] },
 ];
 
 const LABELS: Record<string, string> = {
@@ -93,6 +94,8 @@ const LABELS: Record<string, string> = {
   'request.tools_endpoint': 'Tools work through',
   'request.structured_output': 'JSON schema output',
   'limits.max_output_tokens': 'Most output tokens',
+  'image.edit': 'Edits and combines pictures',
+  'image.edit_max_images': 'Most pictures per edit',
 };
 
 const VALUE_LABELS: Record<string, string> = {

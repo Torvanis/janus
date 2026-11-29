@@ -1,0 +1,90 @@
+/* Admin → Report operations. Phones (390 px): stats stack two per row, the
+   retention fields stack, and wide tables scroll inside .table-wrap. */
+.report-ops-stats {
+  display: grid;
+  grid-template-columns: repeat(4, minmax(0, 1fr));
+  gap: var(--janus-space-3);
+}
+.report-ops-stats > * {
+  min-width: 0;
+}
+.report-ops-stat {
+  display: flex;
+  flex-direction: column;
+  gap: var(--janus-space-1);
+}
+.report-ops-stat-value {
+  font-size: 1.35rem;
+  overflow-wrap: anywhere;
+}
+.report-ops-ok {
+  background: var(--janus-color-success-bg);
+  border-color: var(--janus-color-success-border);
+  color: var(--janus-color-success-fg);
+}
+.report-ops-reasons {
+  margin: var(--janus-space-1) 0 0;
+  padding-left: 1.2em;
+}
+.report-ops-name {
+  font-weight: 600;
+  overflow-wrap: anywhere;
+}
+.report-ops-worker {
+  overflow-wrap: anywhere;
+  max-width: 14rem;
+}
+.report-ops-blocker {
+  max-width: 28rem;
+  margin-top: var(--janus-space-1);
+}
+.report-ops-stale td {
+  background: var(--janus-color-warning-bg);
+}
+.report-ops-actions {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--janus-space-2);
+}
+.report-ops-error {
+  color: var(--janus-color-danger-fg);
+}
+.report-ops-fields {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: var(--janus-space-3);
+}
+.report-ops-fields > * {
+  min-width: 0;
+}
+.report-ops-check {
+  align-items: flex-start;
+  gap: var(--janus-space-2);
+}
+.report-ops-kv {
+  display: grid;
+  grid-template-columns: max-content 1fr;
+  gap: var(--janus-space-2) var(--janus-space-4);
+  margin: 0;
+}
+.report-ops-kv dd {
+  margin: 0;
+  min-width: 0;
+}
+@media (max-width: 900px) {
+  .report-ops-stats {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+  .report-ops-fields {
+    grid-template-columns: minmax(0, 1fr);
+  }
+}
+@media (max-width: 480px) {
+  .report-ops-kv {
+    grid-template-columns: minmax(0, 1fr);
+  }
+  .report-ops-blocker {
+    max-width: 16rem;
+  }
+}

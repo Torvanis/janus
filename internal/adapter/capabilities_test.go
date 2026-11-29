@@ -222,3 +222,38 @@ func TestDiscoveryReadsCapabilities(t *testing.T) {
 		}
 	})
 }
+
+// OpenAI documents image editing per model family; its model list says
+// nothing, so the family (on OpenAI's own host only) decides.
+func TestRowCapabilitiesOpenAIImageEditing(t *testing.T) {
+	row := func(id string) map[string]json.RawMessage {
+		return map[string]json.RawMessage{"id": json.RawMessage(`"` + id + `"`)}
+	}
+	if c := rowCapabilities("openai", row("gpt-image-1")); c[CapImageEdit] != true || c[CapImageEditMax] != int64(16) {
+		t.Fatalf("gpt-image-1 = %v", c)
+	}
+	if c := rowCapabilities("openai", row("dall-e-2")); c[CapImageEdit] != true || c[CapImageEditMax] != int64(1) {
+		t.Fatalf("dall-e-2 = %v", c)
+	}
+	if c := rowCapabilities("openai", row("dall-e-3")); c[CapImageEdit] != false {
+		t.Fatalf("dall-e-3 = %v", c)
+	}
+	if c := rowCapabilities("", row("gpt-image-1")); c[CapImageEdit] != nil {
+		t.Fatalf("an unknown host decided editing from the name: %v", c)
+	}
+	// xAI: the Grok Imagine image family edits, up to five pictures; other
+	// xAI models, and the same name elsewhere, say nothing.
+	for _, id := range []string{"grok-imagine-image", "grok-imagine-image-2.0"} {
+		if c := rowCapabilities("xai", row(id)); c[CapImageEdit] != true || c[CapImageEditMax] != int64(5) {
+			t.Fatalf("%s = %v", id, c)
+		}
+	}
+	for _, id := range []string{"grok-2-image", "grok-imagine-video", "grok-4.7"} {
+		if c := rowCapabilities("xai", row(id)); c[CapImageEdit] != nil {
+			t.Fatalf("%s decided editing: %v", id, c)
+		}
+	}
+	if c := rowCapabilities("openai", row("grok-imagine-image")); c[CapImageEdit] != nil {
+		t.Fatalf("a non-xAI host decided editing from an xAI name: %v", c)
+	}
+}

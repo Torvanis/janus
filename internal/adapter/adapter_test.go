@@ -157,11 +157,79 @@ func TestGuessModalities(t *testing.T) {
 		"gpt-realtime-2.1":          ModalityAudio,
 		"gpt-4o-realtime-preview":   ModalityAudio,
 		"gpt-audio-mini":            ModalityChat, // chat completions with audio parts
+		// Self-hosted media engines (vLLM-Omni, SGLang Diffusion, Speaches,
+		// Kokoro-FastAPI, NIM): these were all guessed as chat.
+		"Wan-AI/Wan2.2-TI2V-5B-Diffusers":         ModalityVideo,
+		"Wan-AI/Wan2.1-T2V-1.3B":                  ModalityVideo,
+		"Lightricks/LTX-Video":                    ModalityVideo,
+		"Lightricks/LTX-2":                        ModalityVideo,
+		"tencent/HunyuanVideo-1.5":                ModalityVideo,
+		"THUDM/CogVideoX-5b":                      ModalityVideo,
+		"genmo/mochi-1-preview":                   ModalityVideo,
+		"tencent/Hunyuan-A13B-Instruct":           ModalityChat, // the chat family
+		"hexgrad/Kokoro-82M":                      ModalityTTS,
+		"speaches-ai/Kokoro-82M-v1.0-ONNX":        ModalityTTS,
+		"kokoro":                                  ModalityTTS,
+		"ResembleAI/chatterbox":                   ModalityTTS,
+		"canopylabs/orpheus-3b-0.1-ft":            ModalityTTS,
+		"coqui/XTTS-v2":                           ModalityTTS,
+		"rhasspy/piper-voices":                    ModalityTTS,
+		"piper":                                   ModalityTTS,
+		"SWivid/F5-TTS":                           ModalityTTS,
+		"f5":                                      ModalityTTS,
+		"fishaudio/fish-speech-1.5":               ModalityTTS,
+		"fishaudio/openaudio-s1-mini":             ModalityTTS,
+		"bosonai/higgs-audio-v2-generation-3B":    ModalityTTS,
+		"Qwen/Qwen3-TTS-12Hz-1.7B-CustomVoice":    ModalityTTS,
+		"nvidia/parakeet-tdt-0.6b-v3":             ModalitySTT,
+		"nvidia/canary-1b-flash":                  ModalitySTT,
+		"Qwen/Qwen3-ASR-1.7B":                     ModalitySTT,
+		"Systran/faster-whisper-large-v3":         ModalitySTT,
+		"ggml-large-v3-turbo":                     ModalityChat, // whisper.cpp file names carry no hint
+		"Qwen/Qwen-Image":                         ModalityImage,
+		"Qwen/Qwen-Image-2.1-Turbo":               ModalityImage,
+		"Qwen/Qwen-Image-Edit-2509":               ModalityImage,
+		"Tongyi-MAI/Z-Image-Turbo":                ModalityImage,
+		"black-forest-labs/FLUX.1-schnell":        ModalityImage,
+		"stabilityai/stable-diffusion-3.5-medium": ModalityImage,
+		"stabilityai/sdxl-turbo":                  ModalityImage,
+		"stabilityai/sd-turbo":                    ModalityImage,
+		"sd3.5-large":                             ModalityImage,
+		"HiDream-ai/HiDream-I1-Full":              ModalityImage,
+		"Kwai-Kolors/Kolors-diffusers":            ModalityImage,
+		"Qwen/Qwen3-32B":                          ModalityChat,
+		"swan-chat":                               ModalityChat, // "wan" only as a whole name part
 	}
 	for name, want := range cases {
 		got := guessModalities(name)
 		if len(got) != 1 || got[0] != want {
 			t.Fatalf("guessModalities(%q) = %v, want [%s]", name, got, want)
+		}
+	}
+}
+
+// SGLang Diffusion states each model's task on /v1/models; that beats the
+// name, which may be a bare --served-model-name.
+func TestListedModalitiesReadsSGLangTaskType(t *testing.T) {
+	row := func(task string) map[string]json.RawMessage {
+		return map[string]json.RawMessage{"task_type": json.RawMessage(`"` + task + `"`)}
+	}
+	cases := []struct {
+		row  map[string]json.RawMessage
+		name string
+		want string
+	}{
+		{row("T2V"), "my-model", ModalityVideo},
+		{row("TI2V"), "my-model", ModalityVideo},
+		{row("I2V"), "my-model", ModalityVideo},
+		{row("T2I"), "my-model", ModalityImage},
+		{row("I2I"), "edit", ModalityImage},
+		{row("weird"), "kokoro", ModalityTTS},
+		{nil, "my-model", ModalityChat},
+	}
+	for _, c := range cases {
+		if got := listedModalities(c.row, c.name); len(got) != 1 || got[0] != c.want {
+			t.Errorf("listedModalities(%v, %q) = %v, want %s", c.row, c.name, got, c.want)
 		}
 	}
 }

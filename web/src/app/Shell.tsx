@@ -14,6 +14,9 @@ import type { GlobalDashboard, Notification } from '../lib/types';
 import { t } from '../lib/i18n';
 import './shell.css';
 import { ActiveTeamSelector } from './ActiveTeamSelector';
+import { AppUpdateNotice, InstallOffer } from './InstallOffer';
+import { clearAppCaches } from '../lib/pwa';
+import { useKeyboardInset } from '../lib/useKeyboardInset';
 
 interface NavItem {
   to: string;
@@ -57,6 +60,7 @@ const PRIMARY_SECTIONS: NavSection[] = [
       { to: '/models', label: () => t('shell.navModels'), glyph: '◇' },
       { to: '/tokens', label: () => t('shell.navTokens'), glyph: '⚿' },
       { to: '/subscriptions', label: () => t('shell.navSubscriptions'), glyph: '⚯' },
+      { to: '/connect', label: () => 'Connect a tool', glyph: '⇄' },
       { to: '/teams', label: () => t('shell.navTeam'), glyph: '⧉' },
       { to: '/help', label: () => t('shell.navHelp'), glyph: '?' },
     ],
@@ -98,6 +102,8 @@ const ADMIN_SECTIONS: NavSection[] = [
       { to: '/admin/quotas', label: () => t('shell.navQuotas'), glyph: '◑', admin: true },
       { to: '/admin/insights', label: () => t('shell.navInsights'), glyph: '◭', admin: true },
       { to: '/admin/requests', label: () => t('shell.navRequests'), glyph: '≡', admin: true },
+      { to: '/admin/report-operations', label: () => 'Report operations', glyph: '◷', admin: true },
+      { to: '/admin/report-delivery', label: () => 'Report delivery', glyph: '✉', admin: true },
     ],
   },
   {
@@ -106,6 +112,7 @@ const ADMIN_SECTIONS: NavSection[] = [
     items: [
       { to: '/admin/security', label: () => t('shell.navSecurity'), glyph: '⛉', admin: true },
       { to: '/admin/child-safety', label: () => 'Child Safety', glyph: '☂', admin: true },
+      { to: '/admin/subscription-tools', label: () => 'AI subscription tools', glyph: '⇄', admin: true },
       { to: '/admin/rules', label: () => t('shell.navPolicyRules'), glyph: '⛨', admin: true },
       { to: '/admin/alerts', label: () => t('shell.navAlerts'), glyph: '◉', admin: true },
       { to: '/admin/audit', label: () => t('shell.navAuditLog'), glyph: '❑', admin: true },
@@ -135,8 +142,12 @@ export function Shell({ children }: { children: ReactNode }): ReactNode {
   const { me, config, refresh } = useSession();
   // The Subscriptions page exists only while the administrator has the
   // feature on (and never on an offline install).
+  // "Connect a tool" exists while the inspecting proxy is on or the
+  // organization uses built-in tool checks.
   const navVisible = (item: NavItem) =>
-    (item.to !== '/subscriptions' || me?.personal_subscriptions === true) && (item.to !== '/chat' || me?.chat_available === true);
+    (item.to !== '/subscriptions' || me?.personal_subscriptions === true) &&
+    (item.to !== '/chat' || me?.chat_available === true) &&
+    (item.to !== '/connect' || me?.inspect_proxy === true || me?.tool_checks === true);
   const primarySections = PRIMARY_SECTIONS.map((section) => ({ ...section, items: section.items.filter(navVisible) })).filter(
     (section) => section.items.length > 0,
   );
@@ -150,6 +161,9 @@ export function Shell({ children }: { children: ReactNode }): ReactNode {
   const [drawerOpen, setDrawerOpen] = useState(false);
   const [menuOpen, setMenuOpen] = useState(false);
   const menuRef = useRef<HTMLDivElement>(null);
+  // --janus-vvh / data-keyboard on <html>: full-height screens fit above the
+  // phone keyboard and the bottom nav steps aside while it is up.
+  useKeyboardInset();
 
   useEffect(() => {
     setDrawerOpen(false);
@@ -198,6 +212,7 @@ export function Shell({ children }: { children: ReactNode }): ReactNode {
       await api.post('/auth/logout');
     } finally {
       queryClient.clear();
+      void clearAppCaches();
       navigate('/auth/signed-out?reason=manual', { replace: true });
     }
   };
@@ -211,6 +226,7 @@ export function Shell({ children }: { children: ReactNode }): ReactNode {
         {t('shell.skipToContent')}
       </a>
       <IdleWatcher idleSeconds={me?.session?.idle_timeout_seconds} />
+      <AppUpdateNotice />
 
       {!isMobile ? (
         <nav className="sidebar" aria-label={t('shell.primaryNav')}>
@@ -327,6 +343,7 @@ export function Shell({ children }: { children: ReactNode }): ReactNode {
 
         <main id="main" className="shell-content">
           <LicenseBanner />
+          <InstallOffer />
           <PageErrorBoundary>{children}</PageErrorBoundary>
         </main>
 

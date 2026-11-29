@@ -23,9 +23,14 @@ func chatHarness(t *testing.T) (*harness, *auth.Session) {
 // chatEvents reads a run's SSE stream to its done frame.
 func chatEvents(t *testing.T, h *harness, sess *auth.Session, runID, query string) (deltas []map[string]any, done map[string]any) {
 	t.Helper()
-	// Generous: a deep-research run is several model rounds, and the race
-	// detector on a shared CI runner is slow. A finished run returns at once.
-	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+	// A harness budget, not a product contract: the stream returns as soon
+	// as the done frame is sent, so it can be generous. A deep-research run
+	// is several model rounds, and a video reply polls its job on real
+	// timers (1, 2, 4, 8 s apart). On a loaded CI runner every SQLite commit
+	// waits on fsync behind the store's single writer connection, so a
+	// one-row update can take seconds; 30 s once ran out after the reply's
+	// text was already streamed.
+	ctx, cancel := context.WithTimeout(context.Background(), 90*time.Second)
 	defer cancel()
 	req := httptest.NewRequest(http.MethodGet, "/api/v1/chat/runs/"+runID+"/events"+query, nil).WithContext(ctx)
 	req.AddCookie(&http.Cookie{Name: auth.SessionCookie, Value: sess.ID})

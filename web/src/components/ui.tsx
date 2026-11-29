@@ -166,8 +166,22 @@ export function Chevron({ open, className }: { open: boolean; className?: string
   );
 }
 
-export function Badge({ tone = 'neutral', children, dot }: { tone?: Tone; children: ReactNode; dot?: boolean }): ReactNode {
-  return <span className={`badge badge-${tone}${dot ? ' badge-dot' : ''}`}>{children}</span>;
+export function Badge({
+  tone = 'neutral',
+  children,
+  dot,
+  title,
+}: {
+  tone?: Tone;
+  children: ReactNode;
+  dot?: boolean;
+  title?: string;
+}): ReactNode {
+  return (
+    <span className={`badge badge-${tone}${dot ? ' badge-dot' : ''}`} title={title}>
+      {children}
+    </span>
+  );
 }
 
 /* --- Modal & drawer ------------------------------------------------------- */

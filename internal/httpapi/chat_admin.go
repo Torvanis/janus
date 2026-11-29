@@ -216,6 +216,9 @@ func (s *Server) handleChatCatalog(w http.ResponseWriter, r *http.Request) {
 		if assist.Memory {
 			t = append(t, store.ChatToolMemory)
 		}
+		if assist.History {
+			t = append(t, store.ChatToolHistory)
+		}
 		// Janus reads pages for models whose provider does not.
 		if assist.ReadPage && !s.chatModelTools(ctx, name)[store.ChatToolWebFetch] {
 			t = append(t, store.ChatToolWebFetch)
@@ -286,7 +289,7 @@ func (s *Server) handleChatCatalog(w http.ResponseWriter, r *http.Request) {
 		"temporary_ttl_hours": cfg.TemporaryTTLHours,
 		// The media tools Child Safety keeps from this person (image,
 		// video, music, transcription), so Chat can say why they are gone.
-		"child_media_off": childMediaOffList(child),
+		"child_media_off": s.childMediaOffListNow(ctx, child),
 	})
 }
 

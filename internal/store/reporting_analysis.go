@@ -6,53 +6,31 @@ import (
 	"github.com/torvanis/janus/internal/reporting"
 	"math"
 	"sort"
+	"strconv"
 	"strings"
 	"time"
 )
 
+// reportPrevious is the comparison (baseline) period of [start, end): see
+// reporting.ResolveBaseline.
 func reportPrevious(d reporting.Definition, start, end time.Time) (time.Time, time.Time) {
-	loc, _ := time.LoadLocation(d.Timezone)
-	s := start.In(loc)
-	period := d.Period
-	if d.SourcePeriod != "" {
-		period = d.SourcePeriod
-	}
-	switch period {
-	case "previous_month":
-		return s.AddDate(0, -1, 0), start
-	case "last_7_days":
-		return s.AddDate(0, 0, -7), start
-	case "last_30_days":
-		return s.AddDate(0, 0, -30), start
-	}
-	// Explicit intervals compare equal elapsed time; calendar presets use local calendar arithmetic.
-	return start.Add(-end.Sub(start)), start
+	return reporting.ResolveBaseline(d, start, end)
 }
-func (s *Store) reportAnalysis(ctx context.Context, r *reporting.Result, facts []*reportFact, scope reporting.Scope) error {
+
+func (s *Store) reportAnalysis(ctx context.Context, r *reporting.Result, src reportSource, scope reporting.Scope, cmp *reportRowComparer) error {
 	d := r.Definition
-	counts := map[string]*float64{"priced_requests": reportNumber(0), "known_free_requests": reportNumber(0), "unpriced_requests": reportNumber(0), "disabled_cost_requests": reportNumber(0), "unknown_cost_requests": reportNumber(0)}
-	for _, f := range facts {
-		key := "unknown_cost_requests"
-		switch f.costStatus {
-		case "priced":
-			key = "priced_requests"
-		case "known_free":
-			key = "known_free_requests"
-		case "unpriced":
-			key = "unpriced_requests"
-		case "disabled":
-			key = "disabled_cost_requests"
-		}
-		*counts[key]++
+	q, err := src.quality(ctx)
+	if err != nil {
+		return err
 	}
+	counts := map[string]*float64{"priced_requests": reportNumber(q.priced), "known_free_requests": reportNumber(q.knownFree), "unpriced_requests": reportNumber(q.unpriced), "disabled_cost_requests": reportNumber(q.disabled), "unknown_cost_requests": reportNumber(q.costUnknown)}
 	r.Sections = append(r.Sections, reportStatSection("cost_coverage", "Recorded cost confidence", counts, "Cost totals sum original integer nanodollar records, including legacy history. Missing price confidence does not erase recorded spend; zero recorded cost is not evidence that a request was free."))
-	loc, _ := time.LoadLocation(d.Timezone)
 	families := d.Sections
 	if len(families) == 0 && d.Template != "" {
 		families = []string{d.Template}
 	}
 	add := func(id, title string, dims, metrics []string, notes ...string) error {
-		rows, err := reportAggregate(facts, dims, metrics, loc)
+		rows, top, err := reportGroupRows(ctx, src, d, id, dims, metrics)
 		if err != nil {
 			return err
 		}
@@ -62,14 +40,28 @@ func (s *Store) reportAnalysis(ctx context.Context, r *reporting.Result, facts [
 		if len(rows) == 0 {
 			notes = append(notes, "No matching recorded requests in this interval.")
 		}
-		r.Sections = append(r.Sections, reporting.Section{ID: id, Title: title, Columns: reportColumns(dims, metrics), Rows: rows, Notes: notes})
+		if note := top.Note(); note != "" {
+			notes = append(notes, note)
+		}
+		cols := reportColumns(dims, metrics)
+		if cmp != nil && len(dims) > 0 {
+			unmatched, err := cmp.apply(ctx, dims, metrics, rows)
+			if err != nil {
+				return err
+			}
+			if unmatched {
+				notes = append(notes, reporting.CompareUnmatchedNote)
+			}
+			cols = reporting.CompareColumns(cols)
+		}
+		r.Sections = append(r.Sections, reporting.Section{ID: id, Title: title, Columns: cols, Rows: rows, Notes: notes, TopN: top})
 		return nil
 	}
 	for _, family := range families {
 		var err error
 		switch family {
 		case "executive":
-			err = add("executive", "Executive summary", nil, []string{"requests", "cost_usd", "active_users", "errors", "success_rate"}, "Observed request records only. Costs are original recorded amounts, not repriced at today's rates.")
+			err = add("executive", "Executive summary", nil, reportExecutiveMetrics, "Observed request records only. Costs are original recorded amounts, not repriced at today's rates.")
 			if err == nil {
 				err = add("executive_users", "User mix", []string{"user"}, []string{"requests", "cost_usd"}, "Stable identity keys; deleted identities remain represented.")
 			}
@@ -79,7 +71,7 @@ func (s *Store) reportAnalysis(ctx context.Context, r *reporting.Result, facts [
 		case "usage":
 			err = add("usage", "Usage over time", []string{"day"}, []string{"requests", "tokens_in", "tokens_out", "cost_usd", "active_users"}, "Half-open interval; calendar buckets use the report timezone.")
 		case "adoption":
-			err = s.reportAdoption(ctx, r, facts, scope)
+			err = s.reportAdoption(ctx, r, src, scope)
 			if err == nil {
 				err = add("adoption_users", "Observed user activity", []string{"user"}, []string{"requests", "tokens_in", "tokens_out"}, "Activity is historical; the eligible population in the summary is a current active-user census, not a historical roster.")
 			}
@@ -92,10 +84,10 @@ func (s *Store) reportAnalysis(ctx context.Context, r *reporting.Result, facts [
 		case "quotas":
 			err = add("quotas", "Observed quota denials", []string{"team"}, []string{"requests", "quota_denials"}, "Observed denials are not a quota utilization ratio. Quota policy history is reported separately.")
 			if err == nil {
-				err = s.reportQuotas(ctx, r, facts, scope)
+				err = s.reportQuotas(ctx, r, src, scope)
 			}
 			if err == nil {
-				err = s.reportBudgets(ctx, r, facts, scope)
+				err = s.reportBudgets(ctx, r, src, scope)
 			}
 		case "reliability":
 			err = add("reliability", "Provider reliability", []string{"upstream"}, []string{"requests", "errors", "success_rate", "latency_p50_ms", "latency_p95_ms", "ttfb_p95_ms", "fallbacks"}, "Errors are HTTP status >=400; status 0 is excluded from success-rate denominators. Nearest-rank percentiles use positive per-request timings, not bucket averages.")
@@ -104,7 +96,10 @@ func (s *Store) reportAnalysis(ctx context.Context, r *reporting.Result, facts [
 			}
 		case "efficiency":
 			err = add("efficiency", "Cache and output efficiency", []string{"model"}, []string{"requests", "tokens_in", "tokens_out", "tokens_cached", "cache_hit_rate", "cost_usd", "errors", "fallbacks"}, "Cache ratio = cached / input. Input tokens include cached tokens and cache writes, as providers bill them. Observed failures and fallbacks do not include invisible retry-attempt spend.")
-			totals := reportMetrics(facts, []string{"tokens_in", "tokens_out", "tokens_cached", "cost_usd"})
+			totals, _, terr := src.totals(ctx, []string{"tokens_in", "tokens_out", "tokens_cached", "cost_usd"})
+			if terr != nil {
+				return terr
+			}
 			ratio := reportRatio(*totals["tokens_out"], *totals["tokens_in"])
 			r.Sections = append(r.Sections, reportStatSection("efficiency_ratios", "Output ratio", map[string]*float64{"output_input_ratio": ratio}, "Output/input token ratio; null when no input tokens are observed."))
 		case "integrations":
@@ -116,7 +111,19 @@ func (s *Store) reportAnalysis(ctx context.Context, r *reporting.Result, facts [
 		case "governance":
 			err = add("governance", "Observed governance signals", []string{"user"}, []string{"requests", "quota_denials", "security_blocks", "errors", "fallbacks"}, "Recorded quota, security-block and error counts only. No payloads, credentials or IP addresses; no causal attribution.")
 		case "data_quality":
-			err = s.reportQuality(ctx, r, facts)
+			err = s.reportQuality(ctx, r, src, q)
+		case "forecast":
+			err = s.reportForecast(ctx, r, src, scope)
+		case "chargeback":
+			err = s.reportChargeback(ctx, r, src)
+		case reporting.FamilySecurity:
+			err = s.reportSecurity(ctx, r, src, scope)
+		case reporting.FamilyProviderSLA:
+			err = reportProviderSLA(ctx, r, src)
+		case reporting.FamilyMigration:
+			err = reportMigration(ctx, r, src)
+		case reporting.FamilyCredentials:
+			err = s.reportCredentials(ctx, r, scope)
 		default:
 			return fmt.Errorf("unsupported report analysis family %q", family)
 		}
@@ -125,9 +132,13 @@ func (s *Store) reportAnalysis(ctx context.Context, r *reporting.Result, facts [
 		}
 	}
 	if d.ScenarioDiscountPercent > 0 {
-		cost := reportMetrics(facts, []string{"cost_usd"})["cost_usd"]
+		totals, _, err := src.totals(ctx, []string{"cost_usd"})
+		if err != nil {
+			return err
+		}
+		cost := totals["cost_usd"]
 		var hypothetical, savings *float64
-		if cost != nil && reportCostsKnown(facts) {
+		if cost != nil && q.costsKnown() {
 			hypothetical = reportNumber(*cost * (1 - d.ScenarioDiscountPercent/100))
 			savings = reportNumber(*cost * d.ScenarioDiscountPercent / 100)
 		}
@@ -139,21 +150,32 @@ func (s *Store) reportAnalysis(ctx context.Context, r *reporting.Result, facts [
 			reportWarn(r, "Comparison coverage is incomplete; recorded totals remain visible but changes/outlier flags are unavailable.")
 		}
 		values := map[string]*float64{}
-		for _, m := range d.Metrics {
-			a, b := r.Totals[m], r.PreviousTotals[m]
+		threshold := float64(reporting.DefaultCompareHighlightPercent) / 100
+		note := "Outlier rule: absolute relative change >=50% against a positive prior value. Zero, unknown or incompletely retained baselines yield null. This is a descriptive threshold, not an AI causal explanation."
+		if d.CompareHighlightPercent > 0 {
+			threshold = d.CompareHighlightPercent / 100
+			note = "Outlier rule: absolute relative change >=" + strconv.FormatFloat(d.CompareHighlightPercent, 'f', -1, 64) + "% (the report's highlight threshold) against a positive prior value. Zero, unknown or incompletely retained baselines yield null. This is a descriptive threshold, not an AI causal explanation."
+		}
+		compared := reportComparedMetrics(d)
+		current, _, err := src.totals(ctx, compared)
+		if err != nil {
+			return err
+		}
+		for _, m := range compared {
+			a, b := current[m], r.PreviousTotals[m]
 			values[m+"_relative_change"] = nil
 			values[m+"_outlier"] = nil
 			if complete && a != nil && b != nil && *b > 0 {
 				delta := (*a - *b) / *b
 				values[m+"_relative_change"] = reportNumber(delta)
 				flag := 0.
-				if delta >= .5 || delta <= -.5 {
+				if delta >= threshold || delta <= -threshold {
 					flag = 1
 				}
 				values[m+"_outlier"] = reportNumber(flag)
 			}
 		}
-		r.Sections = append(r.Sections, reportStatSection("comparison", "Rule-based comparison", values, "Outlier rule: absolute relative change >=50% against a positive prior value. Zero, unknown or incompletely retained baselines yield null. This is a descriptive threshold, not an AI causal explanation."))
+		r.Sections = append(r.Sections, reportStatSection("comparison", "Rule-based comparison", values, note))
 	}
 	return nil
 }
@@ -180,7 +202,7 @@ func reportStatSection(id, title string, values map[string]*float64, notes ...st
 	}
 	return reporting.Section{ID: id, Title: title, Columns: cols, Rows: []reporting.Row{{Dimensions: map[string]string{}, Values: values}}, Notes: notes}
 }
-func (s *Store) reportAdoption(ctx context.Context, r *reporting.Result, facts []*reportFact, scope reporting.Scope) error {
+func (s *Store) reportAdoption(ctx context.Context, r *reporting.Result, src reportSource, scope reporting.Scope) error {
 	q := `SELECT u.id FROM app_user u WHERE u.is_active=1`
 	args := []any{}
 	if scope.UserID != "" {
@@ -211,45 +233,32 @@ func (s *Store) reportAdoption(ctx context.Context, r *reporting.Result, facts [
 	if err != nil {
 		return err
 	}
+	seen, err := src.users(ctx)
+	if err != nil {
+		return err
+	}
 	active := map[string]bool{}
-	for _, f := range facts {
-		if eligible[f.e.UserID] {
-			active[f.e.UserID] = true
+	for id := range seen {
+		if eligible[id] {
+			active[id] = true
 		}
 	}
 	r.Sections = append(r.Sections, reportStatSection("adoption", "Current-census adoption", map[string]*float64{"eligible_users_current": reportNumber(float64(len(eligible))), "active_eligible_users": reportNumber(float64(len(active))), "adoption_ratio_current_census": reportRatio(float64(len(active)), float64(len(eligible)))}, "Denominator: currently active users in the authorized scope, not a reconstructed historical census. Numerator: those eligible users with matching recorded activity after report filters; filters narrow activity, not census eligibility."))
 	return nil
 }
-func (s *Store) reportQuality(ctx context.Context, r *reporting.Result, facts []*reportFact) error {
+func (s *Store) reportQuality(ctx context.Context, r *reporting.Result, src reportSource, q reportQualityCounts) error {
 	values := map[string]*float64{}
-	groups, class, incomplete, disabled, unknown := 0., 0., 0., 0., 0.
-	var earliest time.Time
-	for _, f := range facts {
-		if !f.groupsKnown {
-			groups++
-		}
-		if !f.classificationKnown {
-			class++
-		}
-		if f.e.HTTPStatus == 0 {
-			incomplete++
-		}
-		if f.costStatus == "disabled" {
-			disabled++
-		}
-		if f.costStatus == "unknown" {
-			unknown++
-		}
-		if earliest.IsZero() || f.e.CreatedAt.Before(earliest) {
-			earliest = f.e.CreatedAt
-		}
+	earliest := q.earliest
+	values["unknown_group_requests"] = reportNumber(q.groupsUnknown)
+	values["unknown_classification_requests"] = reportNumber(q.classUnknown)
+	values["incomplete_requests"] = reportNumber(q.incomplete)
+	values["disabled_cost_requests"] = reportNumber(q.disabled)
+	values["unknown_cost_requests"] = reportNumber(q.costStatusUnknown)
+	totals, _, err := src.totals(ctx, []string{"requests", "estimated_requests", "unpriced_requests"})
+	if err != nil {
+		return err
 	}
-	values["unknown_group_requests"] = reportNumber(groups)
-	values["unknown_classification_requests"] = reportNumber(class)
-	values["incomplete_requests"] = reportNumber(incomplete)
-	values["disabled_cost_requests"] = reportNumber(disabled)
-	values["unknown_cost_requests"] = reportNumber(unknown)
-	for k, v := range reportMetrics(facts, []string{"requests", "estimated_requests", "unpriced_requests"}) {
+	for k, v := range totals {
 		values[k] = v
 	}
 	notes := []string{"Snapshot absence is historical unknown. Current memberships and taxonomy do not backfill facts. Earliest retained event is not proof of complete historical coverage."}
@@ -307,7 +316,7 @@ func reportSubjectMatches(f *reportFact, kind, id string) bool {
 	}
 	return false
 }
-func (s *Store) reportQuotas(ctx context.Context, r *reporting.Result, facts []*reportFact, scope reporting.Scope) error {
+func (s *Store) reportQuotas(ctx context.Context, r *reporting.Result, src reportSource, scope reporting.Scope) error {
 	history, err := s.ListReportQuotaHistory(ctx, r.Start, r.End)
 	if err != nil {
 		return err
@@ -367,13 +376,11 @@ func (s *Store) reportQuotas(ctx context.Context, r *reporting.Result, facts []*
 			values := map[string]*float64{"limit": reportNumber(limit), "observed": nil, "utilization": nil}
 			complete := !ws.Before(r.Start) && !we.After(r.End) && !ws.Before(v.EffectiveFrom) && (v.EffectiveTo.IsZero() || !we.After(v.EffectiveTo)) && !ws.Before(retained) && len(r.Definition.Filters) == 0 && r.Definition.GroupMode != "current"
 			if complete {
-				matching := []*reportFact{}
-				for _, f := range facts {
-					if !f.e.CreatedAt.Before(ws) && f.e.CreatedAt.Before(we) && reportSubjectMatches(f, q.SubjectType, q.SubjectID) && (q.ModelID == "" || q.ModelID == f.e.ModelID) {
-						matching = append(matching, f)
-					}
+				w, err := src.window(ctx, ws, we, q.SubjectType, q.SubjectID, q.ModelID)
+				if err != nil {
+					return err
 				}
-				value := reportMetrics(matching, []string{q.Metric})[q.Metric]
+				value := w.metrics([]string{q.Metric})[q.Metric]
 				values["observed"] = value
 				if value != nil {
 					values["utilization"] = reportRatio(*value, limit)
@@ -450,7 +457,7 @@ func reportBudgetRemaining(amount int64, facts []*reportFact) *float64 {
 	}
 	return reportNumber(float64(remaining) / 1e9)
 }
-func (s *Store) reportBudgets(ctx context.Context, r *reporting.Result, facts []*reportFact, scope reporting.Scope) error {
+func (s *Store) reportBudgets(ctx context.Context, r *reporting.Result, src reportSource, scope reporting.Scope) error {
 	retained, err := s.reportRetention(ctx)
 	if err != nil {
 		return err
@@ -471,22 +478,20 @@ func (s *Store) reportBudgets(ctx context.Context, r *reporting.Result, facts []
 		amount := float64(b.AmountNano) / 1e9
 		values := map[string]*float64{"amount_usd": reportNumber(amount), "spent_usd": nil, "remaining_usd": nil, "utilization": nil, "projected_usd": nil}
 		if !b.Start.Before(r.Start) && !b.Start.Before(retained) && at.After(b.Start) && !at.After(r.End) && len(r.Definition.Filters) == 0 {
-			matching := []*reportFact{}
-			for _, f := range facts {
-				if !f.e.CreatedAt.Before(b.Start) && f.e.CreatedAt.Before(at) && reportSubjectMatches(f, b.Scope, b.SubjectID) {
-					matching = append(matching, f)
-				}
+			w, err := src.window(ctx, b.Start, at, b.Scope, b.SubjectID, "")
+			if err != nil {
+				return err
 			}
-			spent := reportMetrics(matching, []string{"cost_usd"})["cost_usd"]
+			spent := w.metrics([]string{"cost_usd"})["cost_usd"]
 			values["spent_usd"] = spent
-			if !reportCostsKnown(matching) {
+			if !w.costsKnown {
 				reportWarn(r, "Budget remaining/utilization/projection unavailable: incomplete pricing confidence.")
 			}
-			if spent != nil && reportCostsKnown(matching) {
-				values["remaining_usd"] = reportBudgetRemaining(b.AmountNano, matching)
+			if spent != nil && w.costsKnown {
+				values["remaining_usd"] = w.remaining(b.AmountNano)
 				values["utilization"] = reportRatio(*spent, amount)
 				days := at.Sub(b.Start).Hours() / 24
-				if days >= 1 && len(matching) > 0 {
+				if days >= 1 && w.n > 0 {
 					values["projected_usd"] = reportNumber(*spent * (b.End.Sub(b.Start).Hours() / 24) / days)
 				} else {
 					reportWarn(r, "Budget projection unavailable: insufficient elapsed history.")

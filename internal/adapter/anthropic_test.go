@@ -212,6 +212,52 @@ func TestAnthropicStreamCollectorCacheWrite(t *testing.T) {
 	}
 }
 
+// TestAnthropicStreamCollectorCacheWriteNotDoubled is the live Claude Code
+// regression: message_start carries the cache_creation breakdown (all 1h)
+// and message_delta repeats only the legacy cache_creation_input_tokens
+// total. Resolving each frame alone read the delta's total as a 5m write and
+// counted the same 9297 tokens twice (tokens_in 30211 instead of 20914).
+func TestAnthropicStreamCollectorCacheWriteNotDoubled(t *testing.T) {
+	start := `data: {"type":"message_start","message":{"id":"msg_1","type":"message","role":"assistant","model":"claude-opus-4-1",` +
+		`"usage":{"input_tokens":2,"cache_creation_input_tokens":9297,"cache_read_input_tokens":11615,` +
+		`"cache_creation":{"ephemeral_5m_input_tokens":0,"ephemeral_1h_input_tokens":9297},"output_tokens":1,"service_tier":"standard"}}}`
+	delta := `data: {"type":"message_delta","delta":{"stop_reason":"end_turn","stop_sequence":null},` +
+		`"usage":{"input_tokens":2,"cache_creation_input_tokens":9297,"cache_read_input_tokens":11615,"output_tokens":431}}`
+	check := func(t *testing.T, u Usage) {
+		t.Helper()
+		if u.TokensCacheWrite5m != 0 || u.TokensCacheWrite1h != 9297 {
+			t.Fatalf("cache writes = (%d, %d), want (0, 9297)", u.TokensCacheWrite5m, u.TokensCacheWrite1h)
+		}
+		if u.TokensIn != 20914 || u.TokensCached != 11615 || u.TokensOut != 431 {
+			t.Fatalf("tokens in/cached/out = %d/%d/%d, want 20914 (2+11615+9297)/11615/431", u.TokensIn, u.TokensCached, u.TokensOut)
+		}
+	}
+	t.Run("start_then_delta", func(t *testing.T) {
+		c := (&Anthropic{}).NewStreamCollector()
+		c.Feed([]byte("event: message_start"))
+		c.Feed([]byte(start))
+		c.Feed([]byte("event: message_delta"))
+		c.Feed([]byte(delta))
+		check(t, c.Usage())
+	})
+	t.Run("delta_then_start", func(t *testing.T) {
+		c := (&Anthropic{}).NewStreamCollector()
+		c.Feed([]byte(delta))
+		c.Feed([]byte(start))
+		check(t, c.Usage())
+	})
+	t.Run("buffered_body_both_forms", func(t *testing.T) {
+		body := `{"type":"message","stop_reason":"end_turn","usage":{"input_tokens":2,"cache_creation_input_tokens":9297,` +
+			`"cache_read_input_tokens":11615,"output_tokens":431},"message":{"usage":{"input_tokens":2,` +
+			`"cache_creation":{"ephemeral_1h_input_tokens":9297},"cache_read_input_tokens":11615}}}`
+		u, ok := (&Anthropic{}).ExtractUsage([]byte(body))
+		if !ok {
+			t.Fatal("usage not reported")
+		}
+		check(t, u)
+	})
+}
+
 // TestAnthropicStreamCollectorLegacyCacheWrite covers older streams where
 // message_start reports only the legacy un-broken-down total: it lands in the
 // 5m bucket, the TTL legacy cache writes always had.

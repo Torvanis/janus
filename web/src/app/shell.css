@@ -288,6 +288,11 @@
   align-items: center;
   gap: var(--janus-space-2);
   padding: 6px var(--janus-page-gutter);
+  /* Installed app (viewport-fit=cover): clear the notch and the rounded
+     corners. Every inset is 0 in a normal browser tab. */
+  padding-top: calc(6px + env(safe-area-inset-top));
+  padding-left: max(var(--janus-page-gutter), env(safe-area-inset-left));
+  padding-right: max(var(--janus-page-gutter), env(safe-area-inset-right));
   border-bottom: 1px solid var(--janus-color-border-default);
   background: color-mix(in srgb, var(--janus-color-bg-canvas) 76%, transparent);
   backdrop-filter: blur(12px);
@@ -354,7 +359,7 @@
   .topbar {
     flex-wrap: wrap;
     row-gap: 6px;
-    padding-block: 6px 8px;
+    padding-block: calc(6px + env(safe-area-inset-top)) 8px;
   }
   /* Row 2: the full width for "Working under". */
   .active-team-context {
@@ -509,6 +514,11 @@
   backdrop-filter: blur(12px);
   z-index: var(--janus-z-sticky);
 }
+/* Typing on a phone: the keyboard needs the room, and a tab bar floating above
+   it only shrinks the screen being typed in (lib/useKeyboardInset). */
+[data-keyboard='open'] .bottom-nav {
+  display: none;
+}
 .bottom-nav-item {
   display: flex;
   flex-direction: column;
@@ -542,6 +552,9 @@
   background: var(--janus-color-bg-surface);
   border-right: 1px solid var(--janus-color-border-strong);
   padding: var(--janus-space-4);
+  padding-top: calc(var(--janus-space-4) + env(safe-area-inset-top));
+  padding-bottom: calc(var(--janus-space-4) + env(safe-area-inset-bottom));
+  padding-left: max(var(--janus-space-4), env(safe-area-inset-left));
   overflow-y: auto;
   z-index: var(--janus-z-drawer);
   display: flex;

@@ -408,7 +408,10 @@ func TestChatMakesVideoAndMusic(t *testing.T) {
 		t.Fatalf("video job not run through the gateway: %s", paths)
 	}
 	var created int
-	if err := h.store.DB().QueryRow(`SELECT COUNT(*) FROM usage_event WHERE model_name = 'test-video'`).Scan(&created); err != nil || created < 3 {
+	// A self-hosted video model runs as a Janus media job: the create and
+	// the completion are recorded; polls and the download are answered by
+	// Janus from its own record and file store.
+	if err := h.store.DB().QueryRow(`SELECT COUNT(*) FROM usage_event WHERE model_name = 'test-video'`).Scan(&created); err != nil || created < 2 {
 		t.Fatalf("video calls metered: %d %v", created, err)
 	}
 

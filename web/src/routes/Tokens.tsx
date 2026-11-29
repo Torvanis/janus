@@ -185,6 +185,11 @@ export function TokensPage(): ReactNode {
         <div>
           <h1 className="page-title">{t('tokens.title')}</h1>
           <p className="page-subtitle">{t('tokens.subtitle')}</p>
+          {me?.inspect_proxy ? (
+            <p className="small" style={{ margin: 0 }}>
+              Using Claude Code, Codex or Gemini CLI with your own plan? <Link to="/connect">Connect a subscription tool</Link>.
+            </p>
+          ) : null}
         </div>
         <button type="button" className="btn btn-primary" onClick={() => setCreateOpen(true)}>
           {t('tokens.create')}
@@ -649,7 +654,7 @@ function ReissueTokenModal({
   );
 }
 
-function CreateTokenModal({
+export function CreateTokenModal({
   open,
   onClose,
   onCreated,

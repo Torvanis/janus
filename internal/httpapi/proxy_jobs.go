@@ -45,6 +45,9 @@ type jobDetail struct {
 	// models its lines named.
 	Endpoint string   `json:"endpoint,omitempty"`
 	Models   []string `json:"models,omitempty"`
+	// VideoSafety is the video check a Janus media job is judged by when
+	// it finishes (video_safety.go); nil = none applied.
+	VideoSafety *videoCheck `json:"video_safety,omitempty"`
 }
 
 func jobDetailFor(event *store.UsageEvent) jobDetail {
@@ -69,6 +72,17 @@ const (
 // upstreamCall makes a gateway-originated GET to a model's upstream with the
 // upstream's own credential (reading a batch's input file, following a job up).
 func (s *Server) upstreamCall(ctx context.Context, model *store.Model, path string) (*http.Response, error) {
+	return s.upstreamDo(ctx, model, http.MethodGet, path)
+}
+
+// upstreamDo is upstreamCall for any body-less method (a media job's
+// DELETE as well as its GETs).
+func (s *Server) upstreamDo(ctx context.Context, model *store.Model, method, path string) (*http.Response, error) {
+	return s.upstreamDoBody(ctx, model, method, path, "", nil)
+}
+
+// upstreamDoBody is upstreamDo with a request body.
+func (s *Server) upstreamDoBody(ctx context.Context, model *store.Model, method, path, contentType string, body []byte) (*http.Response, error) {
 	upstream, err := s.cachedUpstreamByID(ctx, model.UpstreamID)
 	if err != nil {
 		return nil, err
@@ -88,15 +102,22 @@ func (s *Server) upstreamCall(ctx context.Context, model *store.Model, path stri
 	client := s.ownUpstreamClient(ctx, upstream.ID, upstream.BaseURL)
 	prepared, err := providerAdapter.Prepare(adapter.Upstream{
 		ID: upstream.ID, Name: upstream.Name, BaseURL: upstream.BaseURL, APIKey: apiKey, AdapterType: upstream.AdapterType,
-	}, &adapter.Request{Method: http.MethodGet, Path: path, Header: http.Header{}, Model: model.Name, Context: ctx, Client: client})
+	}, &adapter.Request{Method: method, Path: path, Header: http.Header{}, Model: model.Name, Context: ctx, Client: client})
 	if err != nil {
 		return nil, err
 	}
-	req, err := http.NewRequestWithContext(ctx, http.MethodGet, prepared.URL, nil)
+	var rd io.Reader
+	if body != nil {
+		rd = bytes.NewReader(body)
+	}
+	req, err := http.NewRequestWithContext(ctx, method, prepared.URL, rd)
 	if err != nil {
 		return nil, err
 	}
 	req.Header = prepared.Header
+	if contentType != "" {
+		req.Header.Set("Content-Type", contentType)
+	}
 	return client.Do(req)
 }
 
@@ -239,6 +260,10 @@ func secgwKindLabel(kind store.SecgwCheckKind) string {
 		return "prompt injection"
 	case store.SecgwCheckContentSafety:
 		return "content safety"
+	case store.SecgwCheckImageSafety:
+		return "image safety"
+	case store.SecgwCheckVideoSafety:
+		return "video safety"
 	}
 	return string(kind)
 }

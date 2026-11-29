@@ -48,14 +48,16 @@ type Registry struct {
 	ClientFor func(t Target) *http.Client
 	Logger    *slog.Logger
 
-	mu       sync.RWMutex
-	probes   map[string]Probe // by upstream id
-	targets  map[string]Target
-	inflight map[string]*memberLoad // by model id
-	breakers map[string]*Breaker    // by pool id + "/" + model id
-	rr       map[string]*atomic.Uint64
-	rnd      *rand.Rand
-	rndMu    sync.Mutex
+	mu     sync.RWMutex
+	probes map[string]Probe // by upstream id
+	// healthPath is the health route each upstream answered last.
+	healthPath map[string]string
+	targets    map[string]Target
+	inflight   map[string]*memberLoad // by model id
+	breakers   map[string]*Breaker    // by pool id + "/" + model id
+	rr         map[string]*atomic.Uint64
+	rnd        *rand.Rand
+	rndMu      sync.Mutex
 }
 
 type memberLoad struct {
@@ -70,7 +72,7 @@ func NewRegistry(client *http.Client, logger *slog.Logger) *Registry {
 	}
 	return &Registry{
 		Interval: 2 * time.Second, Stale: 10 * time.Second, Client: client, Logger: logger,
-		probes: map[string]Probe{}, targets: map[string]Target{},
+		probes: map[string]Probe{}, targets: map[string]Target{}, healthPath: map[string]string{},
 		inflight: map[string]*memberLoad{}, breakers: map[string]*Breaker{},
 		rr:  map[string]*atomic.Uint64{},
 		rnd: rand.New(rand.NewPCG(uint64(time.Now().UnixNano()), 0x6a616e7573)),
@@ -89,6 +91,11 @@ func (r *Registry) SetTargets(targets []Target) {
 	for id := range r.probes {
 		if _, ok := next[id]; !ok {
 			delete(r.probes, id)
+		}
+	}
+	for id := range r.healthPath {
+		if _, ok := next[id]; !ok {
+			delete(r.healthPath, id)
 		}
 	}
 	r.targets = next
@@ -148,14 +155,8 @@ func (r *Registry) probe(ctx context.Context, t Target) Probe {
 	defer cancel()
 	root := ServerRoot(t.BaseURL)
 	p := Probe{At: time.Now()}
-	status, body, err := r.get(ctx, t, root+"/health", 4096)
-	if err != nil {
-		p.Error = "health: " + err.Error()
-		return p
-	}
-	if status >= 300 {
-		// llama.cpp answers 503 while loading the model: not servable yet.
-		p.Error = fmt.Sprintf("health: HTTP %d %s", status, strings.TrimSpace(string(body)))
+	if err := r.health(ctx, t, root); err != "" {
+		p.Error = err
 		return p
 	}
 	p.Healthy = true
@@ -170,6 +171,54 @@ func (r *Registry) probe(ctx context.Context, t Target) Probe {
 		}
 	}
 	return p
+}
+
+// healthPaths are where engines answer "ready", tried in order until one
+// exists: vLLM, llama.cpp, SGLang, TGI and Speaches serve /health; LocalAI
+// /readyz and /healthz; Kokoro-FastAPI and other FastAPI wrappers
+// /health/ready-style routes; NVIDIA NIM /v1/health/ready; ComfyUI
+// /system_stats. An engine with none of them (whisper.cpp, small TTS
+// wrappers) is judged by its OpenAI model list.
+var healthPaths = []string{"/health", "/readyz", "/healthz", "/health/ready", "/v1/health/ready", "/system_stats", "/v1/models"}
+
+// health asks the upstream whether it can serve, and returns "" when it
+// can, else why not. A path the engine does not have (404, 405) moves on to
+// the next; any other answer is the verdict: 2xx is ready, a 503 while a
+// model loads is not servable yet. The path that answered is tried first
+// next time.
+func (r *Registry) health(ctx context.Context, t Target, root string) string {
+	r.mu.RLock()
+	known := r.healthPath[t.UpstreamID]
+	r.mu.RUnlock()
+	paths := healthPaths
+	if known != "" {
+		paths = append([]string{known}, healthPaths...)
+	}
+	tried := map[string]bool{}
+	for _, path := range paths {
+		if tried[path] {
+			continue
+		}
+		tried[path] = true
+		status, body, err := r.get(ctx, t, root+path, 4096)
+		if err != nil {
+			return "health: " + err.Error()
+		}
+		if status == http.StatusNotFound || status == http.StatusMethodNotAllowed {
+			continue
+		}
+		if path != known {
+			r.mu.Lock()
+			r.healthPath[t.UpstreamID] = path
+			r.mu.Unlock()
+		}
+		if status >= 300 {
+			// llama.cpp answers 503 while loading the model: not servable yet.
+			return fmt.Sprintf("health: %s HTTP %d %s", path, status, strings.TrimSpace(string(body)))
+		}
+		return ""
+	}
+	return "health: the server answers none of " + strings.Join(healthPaths, ", ")
 }
 
 func (r *Registry) get(ctx context.Context, t Target, url string, limit int64) (int, []byte, error) {

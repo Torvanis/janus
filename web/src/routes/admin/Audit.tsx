@@ -53,6 +53,7 @@ const ACTIONS = [
   'alert_deleted',
   'group_created',
   'group_updated',
+  'group_subscription_tools_changed',
   'group_deleted',
   'team_created',
   'team_updated',

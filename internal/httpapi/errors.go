@@ -4,6 +4,7 @@
 package httpapi
 
 import (
+	"context"
 	"encoding/json"
 	"errors"
 	"log/slog"
@@ -29,6 +30,11 @@ const (
 	// lost, or closed with no [DONE], finish_reason or usage). The client already
 	// had a 200, so the code — not the status — is what marks it failed.
 	CodeUpstreamInterrupted = "upstream.stream_interrupted"
+	// CodeRequestStopped marks a request the caller stopped before it
+	// finished: a Chat reply the person stopped, or an API client that
+	// closed the connection. It is recorded with status 499 and is not an
+	// error: it never counts against an upstream or toward error rates.
+	CodeRequestStopped = "request.stopped"
 	// CodeServiceTokenScope marks an attempt to use a service token outside
 	// the /v1 proxy surface it is scoped to.
 	CodeServiceTokenScope = "policy.service_token_scope"
@@ -200,6 +206,35 @@ func ErrUpstreamDisabled(model, upstream string) *APIError {
 			" is turned off. Ask a Janus administrator, or call /v1/models to list the models available to you.")
 }
 
+// StatusClientClosedRequest is the conventional "client closed request"
+// status (nginx's 499). Janus records it for a request the caller stopped.
+const StatusClientClosedRequest = 499
+
+// ErrRequestStopped reports a request the caller stopped before it finished.
+// The caller has usually gone, so the envelope is mostly for the record.
+func ErrRequestStopped() *APIError {
+	return newError(StatusClientClosedRequest, CodeRequestStopped, "request_stopped",
+		"The request was stopped before it finished: the caller closed the connection or stopped it.")
+}
+
+// callerStopped reports whether ctx (the inbound request's, or a Chat
+// run's) was cancelled because the caller went away or the person stopped
+// the reply. A Janus deadline (context.DeadlineExceeded) is not a stop.
+func callerStopped(ctx context.Context) bool {
+	return ctx != nil && errors.Is(ctx.Err(), context.Canceled)
+}
+
+// stoppedInstead swaps a server-side failure for ErrRequestStopped when the
+// failure only happened because the caller stopped the request (the
+// upstream call was cancelled, a read was cut). Policy refusals and caller
+// errors (4xx) keep their own answer: they were decided, not interrupted.
+func stoppedInstead(ctx context.Context, apiErr *APIError) *APIError {
+	if apiErr != nil && apiErr.Status() >= 500 && callerStopped(ctx) {
+		return ErrRequestStopped()
+	}
+	return apiErr
+}
+
 // ErrPayloadTooLarge reports a request body that exceeds what the gateway can
 // buffer for an adapter that must rewrite it before forwarding.
 func ErrPayloadTooLarge(limit int64) *APIError {
@@ -257,6 +292,29 @@ func WriteError(w http.ResponseWriter, r *http.Request, err error) {
 	apiErr.RequestID = RequestIDFrom(r.Context())
 	if apiErr.RetryAfter > 0 {
 		w.Header().Set("Retry-After", itoa(apiErr.RetryAfter))
+	}
+	if s := apiErr.Status(); s == http.StatusUnauthorized || s == http.StatusForbidden {
+		// The same credential will fail again. Anthropic's and OpenAI's SDKs
+		// honor x-should-retry; without it Claude Code retried a bad key
+		// ten times over about three minutes before giving up (measured:
+		// ~176s and 11 requests without the header, ~1.2s and 1 with it).
+		w.Header().Set("X-Should-Retry", "false")
+	}
+	if isGeminiNativePath(r.URL.Path) {
+		msg := apiErr.Message
+		if apiErr.Reason != "" {
+			msg += " " + apiErr.Reason
+		}
+		writeJSON(w, apiErr.Status(), googleError(apiErr.Status(), msg, apiErr.Code, apiErr.RequestID))
+		return
+	}
+	if isAnthropicNativeRoute(r.URL.Path) && r.URL.Path != "/v1/models" && r.URL.Path != "/v1/models/" {
+		// Anthropic's envelope is {"type":"error","error":{"type":…,
+		// "message":…}}. The canonical error already carries type and
+		// message; the top-level type makes Anthropic SDKs (Claude Code)
+		// recognize it, e.g. fail fast on authentication_error.
+		writeJSON(w, apiErr.Status(), map[string]any{"type": "error", "error": apiErr})
+		return
 	}
 	writeJSON(w, apiErr.Status(), map[string]any{"error": apiErr})
 }

@@ -177,6 +177,8 @@
   min-width: 0;
   max-height: 32rem;
   overflow: auto;
+  /* Sticky headers of a wide table must not widen a phone's page. */
+  contain: paint;
   border: 1px solid var(--janus-color-border-subtle);
   border-radius: 0.5rem;
 }
@@ -187,10 +189,16 @@
   font-size: 0.9rem;
   font-variant-numeric: tabular-nums;
 }
+/* Every result table sits under a visible heading that names it; the caption
+   stays for screen readers only, so a sideways-scrolled table shows no empty band. */
 .report-result caption {
-  text-align: left;
-  padding: 0.75rem;
-  font-weight: 600;
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  margin: -1px;
+  overflow: hidden;
+  clip: rect(0, 0, 0, 0);
+  white-space: nowrap;
 }
 .report-result th {
   position: sticky;
@@ -199,11 +207,37 @@
   background: var(--janus-color-bg-surface-raised);
   text-align: left;
 }
+/* Headers wrap onto two or three short lines; the long comparison headings
+   would otherwise make every number column wider than a phone. */
 .report-result th button {
   border: 0;
   border-radius: 0;
   background: transparent;
-  white-space: nowrap;
+  white-space: normal;
+  overflow-wrap: break-word;
+  min-width: 6rem;
+  max-width: 14rem;
+  padding-inline: 0.625rem;
+  text-wrap: balance;
+}
+/* Group names (the first column) keep room to read, breaking after hyphens,
+   and stay in view while a wide table scrolls sideways. */
+.report-result tbody :is(td, th):first-child:not(.report-result-numeric) {
+  min-width: 14rem;
+  position: sticky;
+  left: 0;
+  top: auto;
+  z-index: 1;
+  background: var(--janus-color-bg-surface);
+  box-shadow: inset -1px 0 0 var(--janus-color-border-subtle);
+}
+.report-result tbody tr:nth-child(even) > :is(td, th):first-child:not(.report-result-numeric) {
+  background: var(--janus-color-bg-sunken);
+}
+.report-result thead th:first-child {
+  left: 0;
+  z-index: 2;
+  box-shadow: inset -1px 0 0 var(--janus-color-border-subtle);
 }
 .report-result td {
   padding: 0.7rem 0.75rem;
@@ -263,6 +297,44 @@
 }
 .report-result-visuals .report-result-panel > p {
   margin-top: 0.75rem;
+}
+/* The top y-axis label sits half above the plot: keep it clear of the text above. */
+.report-result-panel > figure {
+  padding-top: 0.75rem;
+}
+/* Data-through stamp and the "How this was calculated" disclosure */
+.report-result-basis {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  gap: 0.25rem 1.25rem;
+  min-width: 0;
+  font-size: 0.85rem;
+  line-height: 1.6;
+  color: var(--janus-color-text-secondary);
+}
+.report-result-asof {
+  margin: 0;
+  overflow-wrap: anywhere;
+}
+.report-result-plan {
+  min-width: 0;
+  max-width: 100%;
+}
+.report-result-plan summary {
+  cursor: pointer;
+}
+.report-result-plan p {
+  margin: 0.35rem 0 0;
+  overflow-wrap: anywhere;
+}
+.report-result-card p.report-result-range {
+  margin-top: 0.3rem;
+  font-size: 0.8rem;
+  line-height: 1.4;
+}
+.report-result-approx {
+  cursor: help;
 }
 .report-result-chart-notes {
   font-size: 0.8rem;
@@ -327,6 +399,12 @@
   line-height: 1.6;
   color: var(--janus-color-text-secondary);
 }
+/* The full Report data table, in view below the charts. Its own container
+   scrolls sideways; the page never does. */
+.report-result-data {
+  min-width: 0;
+  max-width: 100%;
+}
 .report-result-complete {
   border-top: 1px solid var(--janus-color-border-default);
   min-width: 0;
@@ -339,8 +417,12 @@
   font-variant-numeric: tabular-nums;
   white-space: nowrap;
 }
+.report-result th.report-result-numeric {
+  white-space: normal;
+}
 .report-result th.report-result-numeric button {
   margin-left: auto;
+  text-align: right;
 }
 .report-result-change[data-tone='good'] {
   color: var(--janus-color-success-text, #15803d);
@@ -386,12 +468,14 @@
 .report-result-export > summary::after {
   content: ' ▾';
 }
-.report-result-export[open] > nav {
+.report-result-export[open] > .report-result-export-panel {
   position: absolute;
   right: 0;
   top: calc(100% + 0.4rem);
   z-index: 20;
-  width: min(22rem, 90vw);
+  width: min(24rem, 90vw);
+  max-height: min(70vh, 36rem);
+  overflow-y: auto;
   display: grid;
   gap: 0.25rem;
   padding: 0.4rem;
@@ -414,9 +498,212 @@
   font-size: 0.8rem;
   color: var(--janus-color-text-secondary);
 }
+.report-downloads {
+  display: grid;
+  gap: 0.6rem;
+  min-width: 0;
+}
+.report-downloads p {
+  margin: 0;
+}
+.report-downloads-asof,
+.report-downloads-empty,
+.report-downloads-name,
+.report-downloads-ready span {
+  font-size: 0.8rem;
+  color: var(--janus-color-text-secondary);
+}
+.report-downloads nav,
+.report-downloads-formats {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  gap: 0.25rem;
+}
+.report-downloads-formats button,
+.report-downloads nav a {
+  display: grid;
+  gap: 0.1rem;
+  min-height: 44px;
+  text-align: left;
+  border: 0;
+  border-radius: 0.45rem;
+  padding: 0.45rem 0.6rem;
+  background: transparent;
+  color: var(--janus-color-text-primary);
+  cursor: pointer;
+}
+.report-downloads-formats button:hover:not(:disabled),
+.report-downloads nav a:hover {
+  background: var(--janus-color-bg-sunken);
+}
+.report-downloads-formats button:disabled {
+  opacity: 0.6;
+  cursor: default;
+}
+.report-downloads-formats span,
+.report-downloads nav a span {
+  font-size: 0.8rem;
+  color: var(--janus-color-text-secondary);
+}
+.report-downloads-files {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+  display: grid;
+  gap: 0.4rem;
+  border-top: 1px solid var(--janus-color-border-default);
+  padding-top: 0.5rem;
+}
+.report-downloads-files li {
+  display: grid;
+  gap: 0.25rem;
+  min-width: 0;
+  padding: 0.3rem 0.6rem;
+}
+.report-downloads-files li > div:first-child {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.4rem;
+  align-items: baseline;
+  min-width: 0;
+}
+.report-downloads-name {
+  overflow-wrap: anywhere;
+  min-width: 0;
+}
+.report-downloads-ready {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.25rem 0.6rem;
+  align-items: center;
+}
+.report-downloads-ready a,
+.report-downloads-failed button,
+.report-result-problem button {
+  min-height: 44px;
+  display: inline-flex;
+  align-items: center;
+}
+.report-downloads-preparing {
+  color: var(--janus-color-text-secondary);
+}
+.report-downloads-failed,
+.report-result-problem {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.4rem 0.75rem;
+  align-items: center;
+}
+.report-downloads-failed p,
+.report-result-problem p {
+  margin: 0;
+  overflow-wrap: anywhere;
+  min-width: 0;
+  flex: 1 1 12rem;
+}
+.report-result-problem {
+  margin-top: 0.75rem;
+  padding: 0.6rem 0.75rem;
+  border-radius: 0.45rem;
+  background: var(--janus-color-bg-sunken);
+}
+.report-result-topn {
+  font-size: 0.85rem;
+  color: var(--janus-color-text-secondary);
+}
+.report-result-other td {
+  color: var(--janus-color-text-secondary);
+  border-top: 1px dashed var(--janus-color-border-default);
+}
+.report-result-other-label {
+  font-style: italic;
+}
+.report-result-table-scroll[data-loading] table {
+  opacity: 0.6;
+  transition: opacity 0.15s;
+}
+.report-result-loading {
+  color: var(--janus-color-text-secondary);
+}
 .report-result button[aria-pressed='true'] {
   border-color: var(--janus-chart-1);
   background: var(--janus-color-bg-sunken);
+}
+/* Comparison columns, change marks and the heat map */
+.report-result-comparison {
+  margin-top: -0.25rem;
+}
+td.report-result-compare {
+  color: var(--janus-color-text-secondary);
+}
+td.report-result-marked {
+  color: var(--janus-color-text-primary);
+  font-weight: 600;
+  box-shadow: inset 3px 0 0 currentColor;
+}
+.report-result-mark {
+  font-size: 0.75em;
+}
+td[data-heat] {
+  background: color-mix(in srgb, var(--janus-chart-1) calc(var(--report-heat, 0) * 40%), transparent);
+}
+.report-result-heat-note {
+  margin: 0.5rem 0 0;
+  font-size: 0.8rem;
+  color: var(--janus-color-text-secondary);
+}
+.report-result-heat-toggle {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.35rem;
+  min-height: 44px;
+}
+.report-result-columns {
+  position: relative;
+}
+.report-result-columns > summary {
+  min-height: 44px;
+  display: inline-flex;
+  align-items: center;
+  padding: 0;
+  font-weight: 400;
+}
+.report-result-columns fieldset {
+  position: absolute;
+  z-index: 3;
+  max-height: 18rem;
+  min-width: 16rem;
+  max-width: min(22rem, 90vw);
+  overflow: auto;
+  margin: 0.25rem 0 0;
+  padding: 0.75rem;
+  display: grid;
+  gap: 0.35rem;
+  border: 1px solid var(--janus-color-border-subtle);
+  border-radius: 8px;
+  background: var(--janus-color-bg-surface);
+  box-shadow: var(--janus-shadow-md, 0 8px 24px rgb(0 0 0 / 0.18));
+}
+.report-result-columns label {
+  gap: 0.5rem;
+  min-height: 32px;
+}
+.report-result-view-controls {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 0.25rem 0.5rem;
+  margin-left: auto;
+}
+.report-result-view-status {
+  flex-basis: 100%;
+  margin: 0;
+  font-size: 0.8rem;
+  color: var(--janus-color-text-secondary);
+  text-align: right;
+}
+.report-result-view-status:empty {
+  display: none;
 }
 @media (max-width: 900px) {
   .report-result-visuals {
@@ -428,6 +715,27 @@
   }
 }
 @media (max-width: 600px) {
+  /* Phones: narrower headers on up to four short lines, and a first column
+     that leaves room for two numbers beside it. */
+  .report-result th button {
+    min-width: 7.5rem;
+    max-width: 10rem;
+  }
+  .report-result tbody :is(td, th):first-child:not(.report-result-numeric) {
+    min-width: 10rem;
+  }
+  .report-result-columns fieldset {
+    position: static;
+    min-width: 0;
+    max-width: none;
+  }
+  .report-result-view-controls {
+    margin-left: 0;
+    flex-basis: 100%;
+  }
+  .report-result-view-status {
+    text-align: left;
+  }
   .report-result-metrics {
     grid-template-columns: repeat(2, minmax(0, 1fr));
   }
@@ -437,11 +745,101 @@
   .report-result-panel {
     padding: 0.75rem;
   }
-  .report-result-export[open] > nav {
-    left: 0;
-    right: auto;
+  .report-result-export[open] {
+    flex-basis: 100%;
+  }
+  .report-result-export[open] > .report-result-export-panel {
+    position: static;
+    width: 100%;
+    max-height: none;
+    margin-top: 0.5rem;
   }
   .report-result-chart svg text {
     font-size: 16px;
+  }
+}
+/* Compared tables: the metric heads its group (Now / Earlier / Change /
+   Change %) in a first header row. Both rows stick together as one header. */
+.report-result table.report-result-grouped thead {
+  position: sticky;
+  top: 0;
+  z-index: 2;
+}
+.report-result table.report-result-grouped th {
+  position: static;
+}
+.report-result table.report-result-grouped thead th:first-child {
+  position: sticky;
+  left: 0;
+}
+.report-result th.report-result-group {
+  text-align: left;
+  font-weight: 600;
+  padding: 0.45rem 0.625rem 0.2rem;
+  white-space: nowrap;
+  border-bottom: 1px solid var(--janus-color-border-default);
+  box-shadow: inset 1px 0 0 var(--janus-color-border-default);
+}
+/* A divider down the left of each metric group, header to last row. */
+.report-result :is(th, td).report-result-group-start {
+  box-shadow: inset 1px 0 0 var(--janus-color-border-default);
+}
+.report-result .report-result-subhead th button {
+  min-width: 4.5rem;
+  font-weight: 500;
+  white-space: nowrap;
+}
+/* Wide tables: a soft fade on the right edge and a short hint while more
+   columns are off screen; both go away at the end of the row. */
+.report-result-table-wrap {
+  min-width: 0;
+  max-width: 100%;
+}
+.report-result-table-frame {
+  position: relative;
+  min-width: 0;
+  max-width: 100%;
+}
+.report-result-table-frame::after {
+  content: '';
+  position: absolute;
+  top: 1px;
+  right: 1px;
+  bottom: 1px;
+  width: 3rem;
+  pointer-events: none;
+  border-radius: 0 0.5rem 0.5rem 0;
+  background: linear-gradient(to right, transparent, var(--janus-color-bg-surface) 85%);
+  opacity: 0;
+  transition: opacity 0.2s ease;
+}
+.report-result-table-wrap[data-more] .report-result-table-frame::after {
+  opacity: 1;
+}
+.report-result-scroll-hint {
+  margin: 0.35rem 0 0;
+  text-align: right;
+  font-size: 0.8rem;
+  color: var(--janus-color-text-secondary);
+  visibility: hidden;
+  opacity: 0;
+  transition:
+    opacity 0.2s ease,
+    visibility 0.2s;
+}
+.report-result-table-wrap[data-more] .report-result-scroll-hint {
+  visibility: visible;
+  opacity: 1;
+}
+/* The scroll hint is for small screens; large screens keep only the fade. */
+@media (min-width: 901px) {
+  .report-result-scroll-hint {
+    display: none;
+  }
+}
+@media (prefers-reduced-motion: reduce) {
+  .report-result-table-frame::after,
+  .report-result-scroll-hint {
+    transition: none;
   }
 }

@@ -1,8 +1,12 @@
 package httpapi
 
 import (
+	"bytes"
 	"context"
+	"encoding/base64"
 	"encoding/json"
+	"image"
+	"image/png"
 	"io"
 	"net/http"
 	"net/http/httptest"
@@ -47,6 +51,12 @@ type fakeXAI struct {
 	// answer, when set, writes the text of a non-streamed reply from the
 	// request body (a capability measurement's questions).
 	answer func(body string) string
+	// editArgs, when set, makes a streamed chat offered edit_image call it
+	// with these arguments (once per turn).
+	editArgs string
+	// imageEdits records each /v1/images/edits request: Content-Type and
+	// body (xAI takes JSON only).
+	imageEdits []recordedRequest
 }
 
 func newFakeXAI(t *testing.T) *fakeXAI {
@@ -141,6 +151,16 @@ func (f *fakeXAI) serve(w http.ResponseWriter, r *http.Request) {
 			writeJSON(401, map[string]any{"error": "invalid_token"})
 			return
 		}
+		if f.editArgs != "" && strings.Contains(string(body), `"stream":true`) &&
+			strings.Contains(string(body), `"edit_image"`) && !strings.Contains(string(body), `"role":"tool"`) {
+			call, _ := json.Marshal(map[string]any{"choices": []any{map[string]any{"index": 0, "delta": map[string]any{"tool_calls": []any{map[string]any{
+				"index": 0, "id": "call_x1", "type": "function", "function": map[string]any{"name": "edit_image", "arguments": f.editArgs}}}}}}})
+			w.Header().Set("Content-Type", "text/event-stream")
+			w.WriteHeader(200)
+			_, _ = io.WriteString(w, "data: "+string(call)+"\n\n"+
+				`data: {"choices":[{"index":0,"delta":{},"finish_reason":"tool_calls"}],"usage":{"prompt_tokens":30,"completion_tokens":9}}`+"\n\ndata: [DONE]\n\n")
+			return
+		}
 		if strings.Contains(string(body), `"stream":true`) {
 			// Streaming (Janus Chat always streams): one content frame,
 			// then usage, then [DONE], as xAI sends it.
@@ -166,10 +186,30 @@ func (f *fakeXAI) serve(w http.ResponseWriter, r *http.Request) {
 		// become organization spend.
 		writeJSON(200, map[string]any{"id": "x-1", "choices": []map[string]any{{"message": map[string]any{"role": "assistant", "content": "hi"}, "finish_reason": "stop"}},
 			"usage": map[string]any{"prompt_tokens": 12, "completion_tokens": 5, "cost_in_usd_ticks": 123456789}})
+	case "/v1/images/edits":
+		if bearer != f.liveAccess {
+			writeJSON(401, map[string]any{"error": "invalid_token"})
+			return
+		}
+		f.imageEdits = append(f.imageEdits, recordedRequest{Path: r.URL.Path, Body: body, Header: r.Header.Clone()})
+		if !strings.HasPrefix(r.Header.Get("Content-Type"), "application/json") {
+			writeJSON(415, map[string]any{"error": "Unsupported content type"})
+			return
+		}
+		writeJSON(200, map[string]any{"data": []any{map[string]any{"b64_json": base64.StdEncoding.EncodeToString(xaiEditedPNG), "mime_type": "image/png"}},
+			"usage": map[string]any{"cost_in_usd_ticks": 220000000}})
 	default:
 		w.WriteHeader(404)
 	}
 }
+
+// xaiEditedPNG is the picture the fake xAI plan returns from an edit.
+var xaiEditedPNG = func() []byte {
+	img := image.NewRGBA(image.Rect(0, 0, 40, 30))
+	var buf bytes.Buffer
+	_ = png.Encode(&buf, img)
+	return buf.Bytes()
+}()
 
 func (h *harness) enableXAISubscriptions(t *testing.T, sess *auth.Session, on bool) {
 	t.Helper()

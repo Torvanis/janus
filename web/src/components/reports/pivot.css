@@ -1,0 +1,180 @@
+/* Pivot view of a report table: a sticky first column, sideways scroll with
+   the shared edge fade, and totals set apart. Fits a 390 px phone. */
+.report-view-toggle {
+  display: inline-flex;
+  border: 1px solid var(--janus-color-border-strong);
+  border-radius: 999px;
+  overflow: hidden;
+  margin-bottom: 0.5rem;
+}
+.report-view-toggle button {
+  min-height: 2.75rem;
+  min-width: 4.5rem;
+  padding: 0.25rem 0.9rem;
+  border: 0;
+  background: transparent;
+  color: var(--janus-color-text-primary);
+  font: inherit;
+  font-size: var(--janus-text-sm);
+  cursor: pointer;
+}
+.report-view-toggle button + button {
+  border-left: 1px solid var(--janus-color-border-strong);
+}
+.report-view-toggle button[aria-pressed='true'] {
+  background: var(--janus-color-primary-subtle, var(--janus-color-bg-surface-overlay));
+  color: var(--janus-color-primary-on-subtle, var(--janus-color-text-primary));
+  font-weight: 600;
+}
+.report-view-toggle button:focus-visible {
+  outline: 2px solid var(--janus-color-border-focus);
+  outline-offset: -2px;
+}
+.report-pivot-controls {
+  flex-wrap: wrap;
+  align-items: end;
+  gap: 0.5rem 0.75rem;
+}
+.report-pivot-controls label {
+  display: inline-flex;
+  flex-direction: column;
+  gap: 2px;
+  min-width: 0;
+  max-width: 100%;
+}
+.report-pivot-controls .select {
+  max-width: 100%;
+}
+.report-pivot-downloads {
+  font-size: var(--janus-text-sm);
+}
+.report-result .report-pivot-table th,
+.report-result .report-pivot-table td {
+  padding: 0.4rem 0.625rem;
+  white-space: nowrap;
+}
+/* Row names: stay in view while the columns scroll. The selectors match the
+   data table's group-name rule (14rem wide) and beat it, so a pivot's first
+   column stays narrow enough for a phone to show value columns beside it. */
+.report-result .report-pivot-table :is(tbody, tfoot) > tr > th.report-pivot-row,
+.report-result .report-pivot-table thead > tr > th.report-pivot-corner {
+  position: sticky;
+  left: 0;
+  min-width: 7rem;
+  width: auto;
+  max-width: 14rem;
+  white-space: normal;
+  overflow-wrap: break-word;
+  font-weight: 500;
+  background: var(--janus-color-bg-surface);
+  box-shadow: inset -1px 0 0 var(--janus-color-border-subtle);
+}
+.report-result .report-pivot-table :is(tbody, tfoot) > tr > th.report-pivot-row {
+  top: auto;
+  z-index: 1;
+}
+.report-result .report-pivot-table thead > tr > th.report-pivot-corner {
+  z-index: 3;
+  font-weight: 600;
+}
+/* Labels take at most two lines; the full value is in the cell's title. */
+.report-result .report-pivot-table .report-pivot-label {
+  display: -webkit-box;
+  -webkit-box-orient: vertical;
+  -webkit-line-clamp: 2;
+  line-clamp: 2;
+  overflow: hidden;
+  max-width: 100%;
+  overflow-wrap: break-word;
+  word-break: normal;
+  text-align: inherit;
+}
+.report-result .report-pivot-table button.report-pivot-label {
+  display: -webkit-box;
+}
+/* "Team ↓ / Model →": an arrow never sits alone on a line. */
+.report-pivot-corner-part {
+  white-space: nowrap;
+}
+/* Column headers break only after a separator ("typesafe/ jev-router"),
+   never inside a word, and keep to two lines. */
+.report-result .report-pivot-table thead th.report-pivot-head {
+  min-width: 6rem;
+  max-width: 10rem;
+  white-space: normal;
+  overflow-wrap: normal;
+  word-break: normal;
+  vertical-align: bottom;
+}
+.report-result .report-pivot-table thead th.report-pivot-head .report-pivot-label {
+  max-width: 10rem;
+  overflow-wrap: normal;
+}
+.report-result .report-pivot-table td.report-result-numeric {
+  text-align: right;
+  font-variant-numeric: tabular-nums;
+}
+/* Phones: the row names take at most ~36% of the width (one line with an
+   ellipsis; the full name is in the title) and headers use a smaller size, so
+   at 390 px two whole value columns show beside them. */
+@media (max-width: 600px) {
+  .report-result .report-pivot-table :is(tbody, tfoot) > tr > th.report-pivot-row,
+  .report-result .report-pivot-table thead > tr > th.report-pivot-corner {
+    min-width: 0;
+    width: min(36vw, 8.5rem);
+    max-width: min(36vw, 8.5rem);
+    padding-inline: 0.5rem;
+  }
+  .report-result .report-pivot-table :is(tbody, tfoot) > tr > th.report-pivot-row .report-pivot-label {
+    display: block;
+    width: 100%;
+    max-width: calc(min(36vw, 8.5rem) - 1rem);
+    white-space: nowrap;
+    overflow: hidden;
+    text-overflow: ellipsis;
+  }
+  /* A one-line tap target of at least 44 px. */
+  .report-result .report-pivot-table th.report-pivot-row button.report-pivot-label {
+    min-height: 2.75rem;
+    line-height: 2.75rem;
+  }
+  .report-result .report-pivot-table thead th.report-pivot-head {
+    min-width: 5.75rem;
+    max-width: 7.5rem;
+    padding-inline: 0.5rem;
+    font-size: 0.8rem;
+  }
+  .report-result .report-pivot-table thead th.report-pivot-head .report-pivot-label {
+    max-width: 6.5rem;
+  }
+  .report-result .report-pivot-table td.report-result-numeric {
+    min-width: 5.5rem;
+    padding-inline: 0.5rem;
+  }
+}
+.report-result .report-pivot-table tbody tr:nth-child(even) > th {
+  background: var(--janus-color-bg-sunken);
+}
+.report-result .report-pivot-table tfoot :is(th, td) {
+  position: sticky;
+  bottom: 0;
+  font-weight: 600;
+  background: var(--janus-color-bg-surface-raised);
+  border-top: 1px solid var(--janus-color-border-default);
+}
+.report-result .report-pivot-table tfoot th {
+  z-index: 2;
+}
+.report-result .report-pivot-table .report-pivot-total {
+  font-weight: 600;
+  box-shadow: inset 1px 0 0 var(--janus-color-border-default);
+}
+.report-result .report-pivot-table .report-pivot-other {
+  font-style: italic;
+}
+.report-pivot-notes {
+  margin: 0.5rem 0 0;
+  padding-left: 1.1rem;
+  font-size: var(--janus-text-sm);
+  color: var(--janus-color-text-secondary);
+}

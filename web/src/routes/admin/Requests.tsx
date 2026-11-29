@@ -13,8 +13,9 @@ import {
   type RequestSecurity,
   type UsageEvent,
 } from '../../lib/types';
-import { formatBytes, formatDuration, formatNumber, formatUSD, modalityLabel, statusTone, titleCase } from '../../lib/format';
+import { formatBytes, formatDateTime, formatDuration, formatNumber, formatUSD, modalityLabel, titleCase } from '../../lib/format';
 import { AsyncSection, Badge, Drawer, EmptyState, Pagination } from '../../components/ui';
+import { StatusBadge } from '../../components/StatusBadge';
 import { RequestHeadersSection } from './RequestHeaders';
 import { ChargedTeam } from '../../components/ChargedTeam';
 import { TimeCell } from '../../components/TableText';
@@ -165,13 +166,25 @@ export function AdminRequestsPage(): ReactNode {
   // One request, from a link (Pricing accuracy, Security): its own row and
   // the calls Janus made for it, whenever it ran.
   const [requestId] = useUrlState('request_id', '');
+  // Filters a report row links here with ("See requests"): its period
+  // (range=custom with start/end), team, model id and service token, plus
+  // the report filters this log cannot apply, named so nothing is dropped
+  // silently.
+  const [periodStart] = useUrlState('start', '');
+  const [periodEnd] = useUrlState('end', '');
+  const [teamFilter] = useUrlState('team', '');
+  const [modelID] = useUrlState('model_id', '');
+  const [serviceToken] = useUrlState('service_token', '');
+  const [unfiltered] = useUrlState('unfiltered', '');
+  const [reportContext] = useUrlState('report', '');
+  const custom = (range as string) === 'custom' && !!periodStart;
   const [sort, setSort] = useCollectionState('sort', 'time');
   const [page, setPage] = useUrlState('page', '0');
   // Filter/range changes must atomically reset the page offset, otherwise an
   // admin standing on page ≥2 who narrows the list lands on an out-of-range
   // offset and gets an empty page.
   const batchParams = useUrlStateBatch();
-  const setRange = (next: RangeKey) => batchParams({ range: next === 'week' ? null : next, page: null });
+  const setRange = (next: RangeKey) => batchParams({ range: next === 'week' ? null : next, start: null, end: null, page: null });
   const setUserFilter = (next: string) => batchParams({ user: next, page: null });
   const setPrincipal = (next: string) => batchParams({ principal: next, page: null });
   const setModality = (next: string) => batchParams({ modality: next, page: null });
@@ -195,6 +208,13 @@ export function AdminRequestsPage(): ReactNode {
       tokens_out: null,
       classified: null,
       request_id: null,
+      team: null,
+      model_id: null,
+      service_token: null,
+      unfiltered: null,
+      report: null,
+      // A report's period goes with its other filters.
+      ...(custom ? { range: null, start: null, end: null } : {}),
       page: null,
     });
   const [selected, setSelected] = useState<UsageEvent | null>(null);
@@ -241,6 +261,10 @@ export function AdminRequestsPage(): ReactNode {
     include_internal: includeInternal,
     classified,
     request_id: requestId,
+    ...(custom ? { start: periodStart, end: periodEnd } : {}),
+    team_id: teamFilter,
+    model_id: modelID,
+    service_token_id: serviceToken,
     sort,
     ...tokenSizeParams('tokens_in', tokensIn),
     ...tokenSizeParams('tokens_out', tokensOut),
@@ -262,6 +286,11 @@ export function AdminRequestsPage(): ReactNode {
       tokensOut,
       classified,
       requestId,
+      periodStart,
+      periodEnd,
+      teamFilter,
+      modelID,
+      serviceToken,
       sort,
       offset,
     ],
@@ -297,6 +326,11 @@ export function AdminRequestsPage(): ReactNode {
       tokensOut,
       classified,
       requestId,
+      periodStart,
+      periodEnd,
+      teamFilter,
+      modelID,
+      serviceToken,
     ],
     queryFn: () => api.get<{ facets: RequestFacet[] }>(`/api/v1/requests/facets${qs(facetParams)}`),
     staleTime: 30_000,
@@ -363,8 +397,29 @@ export function AdminRequestsPage(): ReactNode {
 
   const exportUrl = `/api/v1/requests.csv${qs(filterParams)}`;
   const hasFilters = Boolean(
-    userFilter || principal || modality || status || model || accounting || tokensIn || tokensOut || classified || requestId,
+    userFilter ||
+    principal ||
+    modality ||
+    status ||
+    model ||
+    accounting ||
+    tokensIn ||
+    tokensOut ||
+    classified ||
+    requestId ||
+    custom ||
+    teamFilter ||
+    modelID ||
+    serviceToken,
   );
+  // What a report link narrowed the log to, in words.
+  const fromReport = [
+    reportContext ? `From the report “${reportContext}”.` : '',
+    custom ? `Period: ${formatDateTime(periodStart)} – ${formatDateTime(periodEnd)}.` : '',
+    unfiltered
+      ? `Not filtered by ${unfiltered}: the request log can't filter by ${/,| and /.test(unfiltered) ? 'these' : 'this'}.`
+      : '',
+  ].filter(Boolean);
   const shownColumns = COLUMNS.filter((column) => visibleColumns.has(column.key));
 
   return (
@@ -443,6 +498,7 @@ export function AdminRequestsPage(): ReactNode {
             { value: '', label: t('requests.allOutcomes') },
             { value: 'success', label: t('requests.succeeded') },
             { value: 'error', label: t('requests.failed') },
+            { value: 'stopped', label: t('requests.stopped') },
           ]}
         />
         <label className="row" style={{ gap: 6 }}>
@@ -499,6 +555,11 @@ export function AdminRequestsPage(): ReactNode {
           </button>
         ) : null}
       </div>
+      {fromReport.length > 0 ? (
+        <div className="banner banner-info" role="status">
+          <span>{fromReport.join(' ')}</span>
+        </div>
+      ) : null}
       {requestId ? (
         <div className="banner banner-info" role="status">
           <span>
@@ -1001,10 +1062,7 @@ function EventCell({
     case 'status':
       return (
         <td>
-          <Badge tone={statusTone(event.http_status)}>
-            {event.http_status}
-            {event.streaming ? ` · ${t('requests.stream')}` : ''}
-          </Badge>
+          <StatusBadge status={event.http_status} streaming={event.streaming} />
         </td>
       );
     case 'latency':

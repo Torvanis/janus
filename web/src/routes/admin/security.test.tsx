@@ -149,6 +149,28 @@ const categoriesDoc: SecurityCategoriesDoc = {
   max_per_check: 25,
 };
 
+const imageSafetyDoc = {
+  settings: { classifier_model_id: 'vis-1' },
+  classifiers: [{ id: 'vis-1', name: 'systemone', upstream_name: 'Office-DGX-SystemOne', model_name: 'systemone' }],
+  categories: [
+    { slug: 'safe', name: 'Safe', description: 'ordinary' },
+    { slug: 'suggestive', name: 'Suggestive', description: 'revealing clothing' },
+    { slug: 'sexual', name: 'Sexual content or nudity', description: 'explicit', adult_default: true },
+    {
+      slug: 'sexual_minors',
+      name: 'Sexual content involving minors',
+      description: 'minors',
+      always_blocks: true,
+      adult_default: true,
+    },
+    { slug: 'violence', name: 'Graphic violence or gore', description: 'gore', adult_default: true },
+  ],
+  classifier: 'Office-DGX-SystemOne / systemone',
+  state: 'ready',
+  child_defaults: ['suggestive', 'sexual', 'sexual_minors', 'violence'],
+  adult_defaults: ['sexual', 'sexual_minors', 'violence'],
+};
+
 /** Routes GET calls by path so each tab gets the fixtures it asks for. */
 function routeGets(extra: Record<string, unknown> = {}) {
   mocked.get.mockImplementation(async (path: string) => {
@@ -161,6 +183,7 @@ function routeGets(extra: Record<string, unknown> = {}) {
     if (path.includes('/secgw/violations?')) return { violations: [violation] };
     if (path.endsWith('/secgw/classifiers')) return { classifiers: [], protocols: [] };
     if (path.endsWith('/secgw/categories')) return categoriesDoc;
+    if (path.endsWith('/admin/image-safety')) return imageSafetyDoc;
     if (path.endsWith('/secgw/rules')) {
       return {
         secret_rules: [{ id: 'aws-access-key', description: 'AWS access key', severity: 'high', enabled: true }],
@@ -284,7 +307,8 @@ describe('security — policies', () => {
       capture: { prompt_injection_bodies: false },
     });
     const checks = body.checks as Array<Record<string, unknown>>;
-    expect(checks).toHaveLength(6);
+    expect(checks).toHaveLength(8);
+    expect(checks.find((c) => c.kind === 'video_safety')).toMatchObject({ enabled: false, direction: 'egress', fail: 'closed' });
     expect(checks.find((c) => c.kind === 'secrets')).toMatchObject({ enabled: true, mode: 'block', direction: 'both' });
     const pi = checks.find((c) => c.kind === 'prompt_injection')!;
     expect(pi).toMatchObject({
@@ -592,6 +616,65 @@ describe('security — violations', () => {
     const drawer = screen.getByRole('dialog');
     expect(within(drawer).getByText('Nothing stored')).toBeTruthy();
     expect(within(drawer).queryByRole('button', { name: 'Reveal captured text' })).toBeNull();
+  });
+
+  it('marks a finding of the inspecting proxy and does not link it to the request log', async () => {
+    routeGets({
+      '/api/v1/admin/secgw/violations?': {
+        violations: [
+          {
+            ...violation,
+            kind: 'secrets',
+            rule_id: 'aws-access-key-id',
+            has_match_text: false,
+            classifier_score: undefined,
+            direction: 'tool_output',
+            usage_event_id: '',
+            model_name: 'claude-opus-5-5',
+            source: 'inspect_proxy',
+            user_label: 'Alice',
+          },
+        ],
+      },
+    });
+    renderPage('/admin/security/violations');
+    const user = userEvent.setup();
+    const row = (await screen.findByText('aws-access-key-id detected')).closest('tr')!;
+    expect(within(row).getByText(/in tool output the coding tool sent · through the inspecting proxy/)).toBeTruthy();
+    await user.click(row);
+    const drawer = screen.getByRole('dialog');
+    expect(within(drawer).getByText('Inspecting proxy call')).toBeTruthy();
+    expect(within(drawer).queryByRole('link', { name: 'Open in request log' })).toBeNull();
+    expect(within(drawer).queryByText(/in a page Chat read/)).toBeNull();
+  });
+
+  it('marks a finding of a tool’s built-in check and does not link it to the request log', async () => {
+    routeGets({
+      '/api/v1/admin/secgw/violations?': {
+        violations: [
+          {
+            ...violation,
+            kind: 'secrets',
+            rule_id: 'aws-access-key-id',
+            has_match_text: false,
+            classifier_score: undefined,
+            direction: 'ingress',
+            usage_event_id: '',
+            model_name: 'claude-code',
+            source: 'tool_hook',
+            user_label: 'Alice',
+          },
+        ],
+      },
+    });
+    renderPage('/admin/security/violations');
+    const user = userEvent.setup();
+    const row = (await screen.findByText('aws-access-key-id detected')).closest('tr')!;
+    expect(within(row).getByText(/from a tool's built-in check/)).toBeTruthy();
+    await user.click(row);
+    const drawer = screen.getByRole('dialog');
+    expect(within(drawer).getByText('Built-in check')).toBeTruthy();
+    expect(within(drawer).queryByRole('link', { name: 'Open in request log' })).toBeNull();
   });
 });
 
@@ -1027,5 +1110,37 @@ describe('security — violations by category', () => {
     const table = await screen.findByRole('table', { name: 'Top categories (7 days)' });
     expect(within(table).getByText('Feeling low or unsafe')).toBeTruthy();
     expect(within(table).getByText('3')).toBeTruthy();
+  });
+});
+
+describe('security — image safety check', () => {
+  it('locks replies-only, has no redact, keeps minors on, and saves the category toggles', async () => {
+    mocked.post.mockResolvedValue({ ...policy, id: 'p-new' } as never);
+    renderPage('/admin/security/policies');
+    const user = userEvent.setup();
+    await user.click(await screen.findByRole('button', { name: 'New policy' }));
+    const drawer = screen.getByRole('dialog');
+    await user.type(within(drawer).getByLabelText(/^Name/), 'Pictures');
+    await user.click(within(drawer).getByLabelText('Image safety: Enabled'));
+    const modes = within(drawer).getByRole('group', { name: 'Image safety: Mode' });
+    expect((within(modes).getByRole('button', { name: 'Redact' }) as HTMLButtonElement).disabled).toBe(true);
+    await user.click(within(modes).getByRole('button', { name: 'Block' }));
+    await user.click(within(drawer).getByRole('button', { name: 'Image safety: Details' }));
+    const minors = (await within(drawer).findByLabelText('Sexual content involving minors')) as HTMLInputElement;
+    expect(minors.checked).toBe(true);
+    expect(minors.disabled).toBe(true);
+    expect(within(drawer).getByText(/Office-DGX-SystemOne/)).toBeTruthy();
+    // Suggestive is off by default for adults; switch it on, violence off.
+    await user.click(within(drawer).getByLabelText('Suggestive'));
+    await user.click(within(drawer).getByLabelText('Graphic violence or gore'));
+    await user.click(within(drawer).getByRole('button', { name: 'Create policy' }));
+    await waitFor(() => expect(mocked.post).toHaveBeenCalledTimes(1));
+    const [, body] = mocked.post.mock.calls[0] as [string, { checks: Array<Record<string, unknown>> }];
+    const img = body.checks.find((c) => c.kind === 'image_safety')!;
+    expect(img).toMatchObject({ enabled: true, mode: 'block', direction: 'egress', fail: 'closed' });
+    const cats = (img.options as { categories: string[] }).categories;
+    expect(cats).toContain('suggestive');
+    expect(cats).toContain('sexual_minors');
+    expect(cats).not.toContain('violence');
   });
 });

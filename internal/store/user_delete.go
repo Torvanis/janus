@@ -111,6 +111,10 @@ func (s *Store) PurgeUserContent(ctx context.Context, userID string) error {
 		if err := ts.exec(ctx, `DELETE FROM secgw_family_assignment WHERE scope_type = ? AND scope_id = ?`, SecgwFamilyScopeUser, userID); err != nil {
 			return err
 		}
+		// Saved reports move to an administrator or are deleted (admin setting).
+		if err := ts.applyDeletedUserReports(ctx, userID); err != nil {
+			return err
+		}
 		return ts.exec(ctx, `UPDATE app_user SET content_purged_at = ? WHERE id = ?`, FormatTime(nowUTC()), userID)
 	})
 }

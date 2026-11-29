@@ -21,6 +21,7 @@ import { LicenseCard } from './LicenseCard';
 import { RetainedPanel } from '../../components/RouteTopNav';
 import { PersonalSubscriptionsCard } from './PersonalSubscriptionsCard';
 import { FileStorageCard } from './FileStorageCard';
+import { MediaStorageCard } from '../GeneratedFiles';
 import { providerLabel } from './providerPresets';
 
 /**
@@ -55,6 +56,12 @@ function flagCopy(name: string): { label: string; description: string; consequen
         label: t('adminSystem.flags.otelLabel'),
         description: t('adminSystem.flags.otelDescription'),
         consequence: t('adminSystem.flags.otelConsequence'),
+      };
+    case 'offer_install_app':
+      return {
+        label: t('adminSystem.flags.installAppLabel'),
+        description: t('adminSystem.flags.installAppDescription'),
+        consequence: t('adminSystem.flags.installAppConsequence'),
       };
     case 'spend_emphasis':
       // Spend vs usage emphasis: copy lives under adminSystem.flags.spendEmphasis*
@@ -285,6 +292,7 @@ export function SystemPage({
                 <DiscoveryIntervalCard interval={data.discovery.interval} />
               </div>
               <FileStorageCard />
+              <MediaStorageCard />
               <PersonalSubscriptionsCard />
             </RetainedPanel>
 

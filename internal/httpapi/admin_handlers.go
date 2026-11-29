@@ -61,6 +61,7 @@ func (s *Server) mountAdminRoutes(r chi.Router) {
 	r.Delete("/admin/upstreams/{id}", s.handleDeleteUpstream)
 	r.Get("/admin/upstreams/{id}/dependents", s.handleUpstreamDependents)
 	r.Post("/admin/upstreams/{id}/refresh", s.handleRefreshUpstream)
+	s.mountComfyAdminRoutes(r)
 
 	r.Get("/admin/models", s.handleAdminListModels)
 	r.Patch("/admin/models/{id}", s.handlePatchModel)
@@ -429,7 +430,7 @@ func (s *Server) handleAdminOverview(w http.ResponseWriter, r *http.Request) {
 				// Local-only mode: USD quotas are inert (never enforced), so
 				// listing one as "near breach" would be both a cost surface
 				// and a lie.
-				if s.Config.LocalOnly && q.Metric == store.MetricCostUSD {
+				if s.Config.LocalOnly && store.IsCostMetric(q.Metric) {
 					continue
 				}
 				status, err := s.Quota.StatusFor(ctx, q)
@@ -1585,6 +1586,10 @@ func (s *Server) handlePatchGroup(w http.ResponseWriter, r *http.Request) {
 	var body struct {
 		Name    *string   `json:"name"`
 		Members *[]string `json:"member_ids"`
+		// SubscriptionTools is "allow" or "block" (store.SubscriptionTools*).
+		// Settable on identity-provider groups too: it is Janus policy, not
+		// membership.
+		SubscriptionTools *string `json:"subscription_tools"`
 	}
 	if err := decodeJSON(r, &body); err != nil {
 		WriteError(w, r, err)
@@ -1595,10 +1600,34 @@ func (s *Server) handlePatchGroup(w http.ResponseWriter, r *http.Request) {
 		WriteError(w, r, err)
 		return
 	}
+	var before *store.Group
 	for _, g := range groups {
-		if g.ID == id && g.FromIDP {
-			WriteError(w, r, ErrInvalidRequest("Groups mirrored from the identity provider are read-only. Change membership in the identity provider instead."))
+		if g.ID == id {
+			before = g
+		}
+	}
+	if before != nil && before.FromIDP && (body.Name != nil || body.Members != nil) {
+		WriteError(w, r, ErrInvalidRequest("Groups mirrored from the identity provider are read-only. Change membership in the identity provider instead."))
+		return
+	}
+	if body.SubscriptionTools != nil {
+		value := strings.ToLower(strings.TrimSpace(*body.SubscriptionTools))
+		if err := s.Store.SetGroupSubscriptionTools(r.Context(), id, value); err != nil {
+			var vErr *store.ValidationError
+			switch {
+			case errors.As(err, &vErr):
+				WriteError(w, r, ErrInvalidRequest(vErr.Message+".").WithParam(vErr.Field))
+			case errors.Is(err, store.ErrNotFound):
+				WriteError(w, r, ErrNotFoundf("group"))
+			default:
+				WriteError(w, r, err)
+			}
 			return
+		}
+		if before != nil && before.SubscriptionTools != value {
+			s.audit(r, "group_subscription_tools_changed", "group", id,
+				map[string]any{"name": before.Name, "subscription_tools": before.SubscriptionTools},
+				map[string]any{"name": before.Name, "subscription_tools": value})
 		}
 	}
 	if body.Name != nil {
@@ -1620,7 +1649,9 @@ func (s *Server) handlePatchGroup(w http.ResponseWriter, r *http.Request) {
 	if body.Members != nil || body.Name != nil {
 		s.reevaluateGroupAdmins(r.Context())
 	}
-	s.audit(r, "group_updated", "group", id, nil, map[string]any{"name": body.Name, "members_set": body.Members != nil})
+	if body.Name != nil || body.Members != nil {
+		s.audit(r, "group_updated", "group", id, nil, map[string]any{"name": body.Name, "members_set": body.Members != nil})
+	}
 	WriteJSON(w, http.StatusOK, map[string]any{"id": id, "updated": true})
 }
 
@@ -1828,21 +1859,53 @@ func (s *Server) handleListQuotas(w http.ResponseWriter, r *http.Request) {
 // quotaMetricOptions lists the quota metrics offered to quota-creation UIs.
 // In local-only mode (JANUS_LOCAL_ONLY) cost tracking is disabled, so the
 // Spend (USD) metric is withheld — the create dialogs then never offer it.
+//
+// Media measures (images, video, sound, transcription) carry a group and
+// a unit so the dialogs can sort them under headings and take minutes or
+// dollars. Media spend is withheld in local-only mode like Spend (USD).
 func (s *Server) quotaMetricOptions() []map[string]string {
+	const text = "Text and requests"
 	out := []map[string]string{
-		{"value": store.MetricTokensIn, "label": "Input tokens"},
-		{"value": store.MetricTokensOut, "label": "Output tokens"},
+		{"value": store.MetricTokensIn, "label": "Input tokens", "group": text, "unit": "count"},
+		{"value": store.MetricTokensOut, "label": "Output tokens", "group": text, "unit": "count"},
 	}
-	if s.Config == nil || !s.Config.LocalOnly {
-		out = append(out, map[string]string{"value": store.MetricCostUSD, "label": "Spend (USD)"})
+	localOnly := s.Config != nil && s.Config.LocalOnly
+	if !localOnly {
+		out = append(out, map[string]string{"value": store.MetricCostUSD, "label": "Spend (USD)", "group": text, "unit": "usd"})
 	}
-	return append(out, map[string]string{"value": store.MetricRequests, "label": "Requests"})
+	out = append(out, map[string]string{"value": store.MetricRequests, "label": "Requests", "group": text, "unit": "count"})
+	media := []struct{ metric, label, group string }{
+		{store.MetricImageCount, "Images made", "Pictures"},
+		{store.MetricImageCostUSD, "Picture spend (USD)", "Pictures"},
+		{store.MetricVideoCount, "Videos made", "Video"},
+		{store.MetricVideoMinutes, "Video minutes", "Video"},
+		{store.MetricVideoCostUSD, "Video spend (USD)", "Video"},
+		{store.MetricSoundCount, "Sound clips made", "Sound (speech, music)"},
+		{store.MetricSoundMinutes, "Sound minutes", "Sound (speech, music)"},
+		{store.MetricSoundCostUSD, "Sound spend (USD)", "Sound (speech, music)"},
+		{store.MetricTranscriptionMinutes, "Transcription minutes", "Transcription (speech to text)"},
+		{store.MetricTranscriptionCostUSD, "Transcription spend (USD)", "Transcription (speech to text)"},
+	}
+	for _, m := range media {
+		unit := "count"
+		switch {
+		case store.IsCostMetric(m.metric):
+			if localOnly {
+				continue
+			}
+			unit = "usd"
+		case store.IsTimeMetric(m.metric):
+			unit = "minutes"
+		}
+		out = append(out, map[string]string{"value": m.metric, "label": m.label, "group": m.group, "unit": unit})
+	}
+	return out
 }
 
 // localOnlyQuotaError rejects USD-metric quota writes while local-only mode is
 // on: cost accrues zero there, so such a quota would be a silent no-op.
 func (s *Server) localOnlyQuotaError(metric string) *APIError {
-	if s.Config == nil || !s.Config.LocalOnly || metric != store.MetricCostUSD {
+	if s.Config == nil || !s.Config.LocalOnly || !store.IsCostMetric(metric) {
 		return nil
 	}
 	return ErrInvalidRequest("Spend (USD) quotas are unavailable in local-only mode (JANUS_LOCAL_ONLY): cost tracking is disabled, so the quota would never accrue. Use token or request limits instead.").WithParam("metric")
@@ -1964,10 +2027,7 @@ func (s *Server) handleCreateQuota(w http.ResponseWriter, r *http.Request) {
 	if behavior != store.BreachHardKill {
 		behavior = store.BreachLetFinish
 	}
-	limit := int64(*body.Limit)
-	if body.Metric == store.MetricCostUSD {
-		limit = usage.NanoFromUSD(*body.Limit)
-	}
+	limit := quotaLimitFromInput(body.Metric, *body.Limit)
 	thresholds, apiErr := resolveAlertThresholds(body.AlertThresholds, nil)
 	if apiErr != nil {
 		WriteError(w, r, apiErr)
@@ -2031,10 +2091,7 @@ func (s *Server) handleUpdateQuota(w http.ResponseWriter, r *http.Request) {
 	if behavior != store.BreachHardKill {
 		behavior = store.BreachLetFinish
 	}
-	limit := int64(*body.Limit)
-	if existing.Metric == store.MetricCostUSD {
-		limit = usage.NanoFromUSD(*body.Limit)
-	}
+	limit := quotaLimitFromInput(existing.Metric, *body.Limit)
 	thresholds, apiErr := resolveAlertThresholds(body.AlertThresholds, existing.AlertThresholds)
 	if apiErr != nil {
 		WriteError(w, r, apiErr)

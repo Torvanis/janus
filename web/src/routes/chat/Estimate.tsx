@@ -105,9 +105,20 @@ export function QuotaLine({ quota }: { quota: QuotaStatus | null }): ReactNode {
   // Either way the next request is refused once a limit is reached;
   // hard_kill also cuts a reply that crosses it mid-stream.
   const midReply = quota.breach_behavior === 'hard_kill' ? ' A reply that crosses the limit is cut off.' : '';
+  // A media limit (images, video, sound) never stops messages, only more
+  // of that media.
+  const mediaWords: Record<string, string> = {
+    image: "Chat can't make more pictures",
+    video: "Chat can't make more videos",
+    sound: "Chat can't make more sound or music",
+    transcription: "Chat can't turn more sound into text",
+  };
+  const refused = quota.media_kind
+    ? `${mediaWords[quota.media_kind] ?? "Chat can't make more of this"} until it resets`
+    : 'new messages are refused until it resets';
   const text = quota.breached
-    ? `${what}${scope} is used up (${quota.window_label || quota.window}): new messages are refused until it resets${when}`
-    : `${what}${scope}: ${pct}% used (${quota.window_label || quota.window})${when}.${midReply}`;
+    ? `${what}${scope} is used up (${quota.window_label || quota.window}): ${refused}${when}`
+    : `${what}${scope}: ${pct}% used (${quota.window_label || quota.window})${when}.${quota.media_kind ? '' : midReply}`;
   return (
     <p className={quota.breached ? 'chat-quota breached' : 'chat-quota'} role="status">
       {text}

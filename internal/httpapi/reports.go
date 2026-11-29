@@ -10,6 +10,7 @@ import (
 	"net/http"
 	"os"
 	"slices"
+	"strconv"
 	"strings"
 	"time"
 )
@@ -17,6 +18,20 @@ import (
 func reportHTTPError(w http.ResponseWriter, status int, message string) {
 	WriteJSON(w, status, map[string]any{"error": map[string]string{"message": message}})
 }
+
+// reportHTTPErrorCode writes {"error":{"code","message",...extra}}; extra
+// carries typed details such as cause, suggested_fix and estimate.
+func reportHTTPErrorCode(w http.ResponseWriter, status int, code, message string, extra map[string]any) {
+	body := map[string]any{"code": code, "message": message}
+	for k, v := range extra {
+		body[k] = v
+	}
+	WriteJSON(w, status, map[string]any{"error": body})
+}
+
+// reportMaxActiveRuns is how many queued or running runs one user may have.
+const reportMaxActiveRuns = 10
+
 func reportStoreError(w http.ResponseWriter, err error) {
 	status := 500
 	if errors.Is(err, store.ErrNotFound) {
@@ -41,6 +56,26 @@ func reportDecode(w http.ResponseWriter, r *http.Request, v any) bool {
 	}
 	return true
 }
+
+// reportDecodeOptional is reportDecode for endpoints whose body is optional:
+// an empty body is treated as {}.
+func reportDecodeOptional(w http.ResponseWriter, r *http.Request, v any) bool {
+	r.Body = http.MaxBytesReader(w, r.Body, 1<<20)
+	d := json.NewDecoder(r.Body)
+	d.DisallowUnknownFields()
+	if err := d.Decode(v); err == io.EOF {
+		return true
+	} else if err != nil {
+		reportHTTPError(w, 400, "Invalid report request")
+		return false
+	}
+	if d.Decode(new(any)) != io.EOF {
+		reportHTTPError(w, 400, "Expected one JSON object")
+		return false
+	}
+	return true
+}
+
 func (s *Server) reportActor(w http.ResponseWriter, r *http.Request) *store.User {
 	u := UserFrom(r.Context())
 	if u == nil {
@@ -59,8 +94,8 @@ func (s *Server) reportScope(r *http.Request, u *store.User, d reporting.Definit
 	return e == nil
 }
 func (s *Server) reportValid(w http.ResponseWriter, r *http.Request, u *store.User, d reporting.Definition) bool {
-	if reporting.Validate(d) != nil {
-		reportHTTPError(w, 400, "Invalid report definition")
+	if err := reporting.Validate(d); err != nil {
+		reportDefinitionProblem(w, err)
 		return false
 	}
 	if !s.reportScope(r, u, d) {
@@ -69,6 +104,55 @@ func (s *Server) reportValid(w http.ResponseWriter, r *http.Request, u *store.Us
 	}
 	return true
 }
+
+// reportSavedScope is reportScope for a saved definition: one whose team
+// is a run-time parameter is usable by anyone who may report on at least
+// one team (the chosen team is checked at run time).
+func (s *Server) reportSavedScope(r *http.Request, u *store.User, d reporting.Definition) bool {
+	if !reporting.HasParameter(d, reporting.ParameterTeam) {
+		return s.reportScope(r, u, d)
+	}
+	if u.IsAdmin() || s.reportScope(r, u, d) {
+		return true
+	}
+	teams, e := s.Store.TeamsForUser(r.Context(), u.ID)
+	if e != nil {
+		return false
+	}
+	for _, t := range teams {
+		check := d
+		check.TeamID = t.ID
+		if s.reportScope(r, u, check) {
+			return true
+		}
+	}
+	return false
+}
+
+// reportApplyParameters answers a saved definition's run-time parameters
+// with the runner's values, validated against the runner's access. It
+// writes the error response and returns false when the values are refused.
+func (s *Server) reportApplyParameters(w http.ResponseWriter, r *http.Request, u *store.User, saved reporting.Definition, v *reporting.ParameterValues) (reporting.Definition, bool) {
+	if v == nil {
+		reportHTTPErrorCode(w, 400, "parameters_required", "This report asks for values before it runs.", map[string]any{"parameters": saved.Parameters})
+		return saved, false
+	}
+	d, e := s.Store.ResolveReportParameters(r.Context(), u.ID, saved, *v)
+	var pe *store.ReportParameterError
+	switch {
+	case errors.As(e, &pe):
+		reportHTTPErrorCode(w, 400, "invalid_parameters", pe.Message, map[string]any{"parameters": saved.Parameters})
+		return saved, false
+	case errors.Is(e, store.ErrReportScopeDenied):
+		reportHTTPError(w, 403, "Report scope denied")
+		return saved, false
+	case e != nil:
+		reportStoreError(w, e)
+		return saved, false
+	}
+	return d, true
+}
+
 func (s *Server) mountReportRoutes(r chi.Router) {
 	r.Get("/reports/catalog", s.reportCatalog)
 	r.Get("/reports/options", s.reportOptions)
@@ -80,12 +164,20 @@ func (s *Server) mountReportRoutes(r chi.Router) {
 	r.Post("/reports/schedules", s.gateFeature("reports_scheduled", s.gateCreate("report schedule", s.reportSchedules)))
 	r.Put("/reports/schedules/{id}", s.reportSchedules)
 	r.Delete("/reports/schedules/{id}", s.reportSchedules)
+	r.Get("/reports/estimate", s.reportEstimate)
+	r.Post("/reports/estimate", s.reportEstimate)
 	r.Get("/reports/runs", s.reportRuns)
 	r.Post("/reports/runs", s.reportRuns)
 	r.Get("/reports/runs/{id}", s.reportRuns)
 	r.Post("/reports/runs/{id}/cancel", s.reportRuns)
 	r.Post("/reports/runs/{id}/retry", s.reportRuns)
 	r.Get("/reports/runs/{id}/download", s.reportRuns)
+	s.mountReportResultRoutes(r)
+	s.mountReportCalcPivotRoutes(r)
+	s.mountReportDeliveryRoutes(r)
+	s.mountReportViewRoutes(r)
+	r.Post("/reports/runs/{id}/drill", s.reportDrill)
+	s.mountReportTemplateRoutes(r)
 	r.Get("/reports", s.reportDefinitions)
 	r.Post("/reports", s.gateCreate("report", s.reportDefinitions))
 	r.Put("/reports/{id}", s.reportDefinitions)
@@ -107,32 +199,138 @@ func (s *Server) reportRunView(v store.ReportRun) store.ReportRun {
 	return v
 }
 func (s *Server) reportEnqueue(w http.ResponseWriter, r *http.Request, u *store.User, reportID string, d reporting.Definition) {
+	s.reportEnqueueDrill(w, r, u, reportID, d, nil)
+}
+
+// reportEnqueueDrill is reportEnqueue for a run that carries a drill-down
+// path (nil: an ordinary run). The definition is validated against the
+// caller's current access either way.
+func (s *Server) reportEnqueueDrill(w http.ResponseWriter, r *http.Request, u *store.User, reportID string, d reporting.Definition, drill *store.ReportDrill) {
 	if !s.reportValid(w, r, u, d) {
 		return
 	}
-	all, e := s.Store.ListReportRuns(r.Context())
-	if e != nil {
-		reportStoreError(w, e)
-		return
-	}
-	active := 0
-	for _, v := range all {
-		if v.OwnerUserID == u.ID && (v.Status == "queued" || v.Status == "running") {
-			active++
+	// Pre-flight: refuse a run that cannot fit before it is queued.
+	if _, e := s.Store.PreflightReportRun(r.Context(), u.ID, d, time.Now().UTC()); e != nil {
+		var tooLarge *store.ReportTooLargeError
+		if errors.As(e, &tooLarge) {
+			reportHTTPErrorCode(w, 422, store.ReportCauseTooLarge, tooLarge.Failure.Message, map[string]any{
+				"cause": store.ReportCauseTooLarge, "suggested_fix": tooLarge.Failure.Fix, "estimate": tooLarge.Estimate})
+			return
 		}
-	} // Best-effort backpressure, not an atomic quota across concurrent requests.
-	if active >= 10 {
-		reportHTTPError(w, 429, "Too many active reports; wait or cancel an existing run")
+		reportStoreError(w, e)
 		return
 	}
-	v, e := s.Store.EnqueueReport(r.Context(), u.ID, reportID, d)
+	var v *store.ReportRun
+	var e error
+	if drill != nil {
+		v, e = s.Store.EnqueueReportDrill(r.Context(), u.ID, reportID, d, reportMaxActiveRuns, drill)
+	} else {
+		v, e = s.Store.EnqueueReportLimited(r.Context(), u.ID, reportID, d, reportMaxActiveRuns)
+	}
+	if errors.Is(e, store.ErrReportActiveLimit) {
+		reportHTTPErrorCode(w, 429, "too_many_active", "You already have "+strconv.Itoa(reportMaxActiveRuns)+" reports queued or running. Wait for one to finish or cancel one.", map[string]any{"limit": reportMaxActiveRuns})
+		return
+	}
 	if e != nil {
 		reportStoreError(w, e)
 		return
 	}
-	s.audit(r, "report.run", "report_run", v.ID, nil, map[string]string{"report_id": reportID})
-	WriteJSON(w, 202, map[string]any{"run": s.reportRunView(*v)})
+	if drill != nil {
+		step := drill.Path[len(drill.Path)-1]
+		s.audit(r, "report.drill", "report_run", v.ID, nil, map[string]any{"report_id": reportID, "parent_run_id": drill.ParentRunID,
+			"root_run_id": drill.RootRunID, "depth": len(drill.Path), "dimension": step.Dimension, "value": step.Value, "next_dimension": step.NextDimension})
+	} else {
+		s.audit(r, "report.run", "report_run", v.ID, nil, map[string]string{"report_id": reportID})
+	}
+	runs := []store.ReportRun{*v}
+	_ = s.Store.FillReportQueuePositions(r.Context(), runs)
+	WriteJSON(w, 202, map[string]any{"run": s.reportRunView(runs[0])})
 }
+
+// reportRunList serves GET /reports/runs: the caller's runs, newest first,
+// paged with limit/cursor. Administrators may pass all=true for every
+// owner's runs or owner_user_id=<id> for one owner's.
+func (s *Server) reportRunList(w http.ResponseWriter, r *http.Request, u *store.User) {
+	q := r.URL.Query()
+	query := store.ReportRunQuery{OwnerUserID: u.ID, Cursor: q.Get("cursor")}
+	if v := q.Get("limit"); v != "" {
+		n, err := strconv.Atoi(v)
+		if err != nil || n < 1 {
+			reportHTTPErrorCode(w, 400, "invalid_limit", "limit must be a positive whole number", nil)
+			return
+		}
+		query.Limit = n
+	}
+	all := q.Get("all") == "true" || q.Get("all") == "1"
+	owner := q.Get("owner_user_id")
+	if (all || (owner != "" && owner != u.ID)) && !u.IsAdmin() {
+		reportHTTPErrorCode(w, 403, "admin_required", "Only administrators can list other users' reports", nil)
+		return
+	}
+	if all {
+		query.OwnerUserID = ""
+	}
+	if owner != "" {
+		query.OwnerUserID = owner
+	}
+	if v := q.Get("status"); v != "" {
+		for _, st := range strings.Split(v, ",") {
+			st = strings.TrimSpace(st)
+			if st == "active" {
+				query.Statuses = append(query.Statuses, "queued", "running")
+				continue
+			}
+			if !slices.Contains([]string{"queued", "running", "complete", "failed", "cancelled", "expired"}, st) {
+				reportHTTPErrorCode(w, 400, "invalid_status", "status must be a comma list of queued, running, complete, failed, cancelled, expired or active", nil)
+				return
+			}
+			query.Statuses = append(query.Statuses, st)
+		}
+	}
+	page, next, e := s.Store.ListReportRunsPage(r.Context(), query)
+	if errors.Is(e, store.ErrReportCursor) {
+		reportHTTPErrorCode(w, 400, "invalid_cursor", "The page cursor is not valid; start from the first page", nil)
+		return
+	}
+	if e != nil {
+		reportStoreError(w, e)
+		return
+	}
+	// Owners only see runs their current access still covers. Scope depends
+	// only on (scope, team), so resolve each combination once per request.
+	allowed := map[string]bool{}
+	out := make([]store.ReportRun, 0, len(page))
+	for _, v := range page {
+		if !u.IsAdmin() {
+			if v.OwnerUserID != u.ID {
+				continue
+			}
+			key := v.Definition.Scope + "\x00" + v.Definition.TeamID
+			ok, seen := allowed[key]
+			if !seen {
+				ok = s.reportScope(r, u, v.Definition)
+				allowed[key] = ok
+			}
+			if !ok {
+				continue
+			}
+		}
+		out = append(out, v)
+	}
+	if e := s.Store.FillReportQueuePositions(r.Context(), out); e != nil {
+		reportStoreError(w, e)
+		return
+	}
+	for i := range out {
+		out[i] = s.reportRunView(out[i])
+	}
+	var cursor any
+	if next != "" {
+		cursor = next
+	}
+	WriteJSON(w, 200, map[string]any{"runs": out, "next_cursor": cursor, "has_more": next != ""})
+}
+
 func (s *Server) reportRuns(w http.ResponseWriter, r *http.Request) {
 	u := s.reportActor(w, r)
 	if u == nil {
@@ -141,40 +339,45 @@ func (s *Server) reportRuns(w http.ResponseWriter, r *http.Request) {
 	ctx := r.Context()
 	id := chi.URLParam(r, "id")
 	if id == "" && r.Method == "GET" {
-		all, e := s.Store.ListReportRuns(ctx)
-		if e != nil {
-			reportStoreError(w, e)
-			return
-		}
-		out := []store.ReportRun{}
-		for _, v := range all {
-			if s.reportRunAllowed(r, u, v) {
-				out = append(out, s.reportRunView(v))
-			}
-		}
-		WriteJSON(w, 200, map[string]any{"runs": out})
+		s.reportRunList(w, r, u)
 		return
 	}
 	if id == "" {
 		var b struct {
 			Definition reporting.Definition `json:"definition"`
 			ReportID   string               `json:"report_id"`
+			// Parameters answers a saved report's run-time prompts; the
+			// run's definition is then the saved one with these values.
+			Parameters *reporting.ParameterValues `json:"parameters"`
 		}
 		if !reportDecode(w, r, &b) {
 			return
 		}
+		d := b.Definition
 		if b.ReportID != "" {
 			saved, e := s.Store.ReportDefinitionByID(ctx, b.ReportID)
 			if e != nil {
 				reportStoreError(w, e)
 				return
 			}
-			if (!u.IsAdmin() && saved.OwnerUserID != u.ID && !saved.Shared) || !s.reportScope(r, u, saved.Definition) {
+			if (!u.IsAdmin() && saved.OwnerUserID != u.ID && !saved.Shared) || !s.reportSavedScope(r, u, saved.Definition) {
 				reportHTTPError(w, 403, "Report access denied")
 				return
 			}
+			if len(saved.Definition.Parameters) > 0 {
+				var ok bool
+				if d, ok = s.reportApplyParameters(w, r, u, saved.Definition, b.Parameters); !ok {
+					return
+				}
+			} else if b.Parameters != nil && !b.Parameters.Empty() {
+				reportHTTPErrorCode(w, 400, "invalid_parameters", "This report has no run-time parameters.", nil)
+				return
+			}
+		} else if b.Parameters != nil && !b.Parameters.Empty() {
+			reportHTTPErrorCode(w, 400, "invalid_parameters", "Parameters apply to saved reports only.", nil)
+			return
 		}
-		s.reportEnqueue(w, r, u, b.ReportID, b.Definition)
+		s.reportEnqueue(w, r, u, b.ReportID, d)
 		return
 	}
 	v, e := s.Store.ReportRunByID(ctx, id)
@@ -182,8 +385,13 @@ func (s *Server) reportRuns(w http.ResponseWriter, r *http.Request) {
 		reportStoreError(w, e)
 		return
 	}
-	if !s.reportRunAllowed(r, u, *v) {
-		reportHTTPError(w, 403, "Report access denied")
+	ok, share := s.reportRunAccess(w, r, u, v)
+	if !ok {
+		return
+	}
+	// People who see the run through a share may read it, not change it.
+	if share != nil && (strings.HasSuffix(r.URL.Path, "/cancel") || strings.HasSuffix(r.URL.Path, "/retry")) {
+		reportHTTPError(w, 403, "Only the person who ran this report can change it")
 		return
 	}
 	if strings.HasSuffix(r.URL.Path, "/download") {
@@ -211,13 +419,34 @@ func (s *Server) reportRuns(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		if v.Status != "failed" && v.Status != "cancelled" && v.Status != "expired" {
-			reportHTTPError(w, 409, "Only failed, canceled or expired runs can be retried")
+			reportHTTPErrorCode(w, 409, "not_retryable", "Only failed, canceled or expired runs can be retried", map[string]any{"status": v.Status})
 			return
 		}
-		s.reportEnqueue(w, r, u, v.ReportID, v.Definition)
+		if !v.Retryable {
+			// The same frozen definition fails the same way again: say why
+			// and what to change instead of queueing a doomed run.
+			reportHTTPErrorCode(w, 409, "not_retryable", "This run would fail again for the same reason. "+v.Error, map[string]any{
+				"cause": v.ErrorCode, "suggested_fix": v.SuggestedFix})
+			return
+		}
+		// A retried drill-down keeps its breadcrumbs.
+		s.reportEnqueueDrill(w, r, u, v.ReportID, v.Definition, v.Drill)
 		return
 	}
-	WriteJSON(w, 200, map[string]any{"run": s.reportRunView(*v)})
+	runs := []store.ReportRun{*v}
+	if e := s.Store.FillReportQueuePositions(ctx, runs); e != nil {
+		reportStoreError(w, e)
+		return
+	}
+	s.auditReportView(r, u, *v)
+	s.auditReportShareView(r, u, share)
+	view := s.reportRunView(runs[0])
+	resp := map[string]any{"run": view}
+	if share != nil {
+		// The reader shows who shared it, until when, and labels snapshots.
+		resp["share"] = share
+	}
+	WriteJSON(w, 200, resp)
 }
 func (s *Server) reportDownload(w http.ResponseWriter, r *http.Request, v store.ReportRun) {
 	if v.Status == "expired" || !v.ExpiresAt.After(time.Now()) {
@@ -237,6 +466,13 @@ func (s *Server) reportDownload(w http.ResponseWriter, r *http.Request, v store.
 		reportHTTPError(w, 400, "Choose "+strings.Join(reporting.Formats(), ", "))
 		return
 	}
+	// Results v2: a paged result is a summary; export every row.
+	full, e := s.Store.ReportRunFullResult(r.Context(), &v)
+	if e != nil {
+		reportStoreError(w, e)
+		return
+	}
+	v.Result = full
 	v = s.reportRunView(v)
 	f, e := os.CreateTemp("", "janus-report-*")
 	if e != nil {
@@ -286,7 +522,7 @@ func (s *Server) reportDefinitions(w http.ResponseWriter, r *http.Request) {
 		}
 		out := []store.ReportDefinition{}
 		for _, v := range all {
-			if (u.IsAdmin() || v.OwnerUserID == u.ID || v.Shared) && s.reportScope(r, u, v.Definition) {
+			if (u.IsAdmin() || v.OwnerUserID == u.ID || v.Shared) && s.reportSavedScope(r, u, v.Definition) {
 				out = append(out, s.reportDefinitionView(v))
 			}
 		}
@@ -301,7 +537,7 @@ func (s *Server) reportDefinitions(w http.ResponseWriter, r *http.Request) {
 			reportStoreError(w, e)
 			return
 		}
-		if (!u.IsAdmin() && old.OwnerUserID != u.ID) || !s.reportScope(r, u, old.Definition) {
+		if (!u.IsAdmin() && old.OwnerUserID != u.ID) || !s.reportSavedScope(r, u, old.Definition) {
 			reportHTTPError(w, 403, "Report access denied")
 			return
 		}
@@ -332,7 +568,7 @@ func (s *Server) reportDefinitions(w http.ResponseWriter, r *http.Request) {
 		v.Revision = body.Revision
 		status = 200
 	}
-	if e := s.Store.SaveReportDefinition(ctx, &v); e != nil {
+	if e := s.Store.SaveReportDefinitionBy(ctx, &v, u.ID); e != nil {
 		reportStoreError(w, e)
 		return
 	}

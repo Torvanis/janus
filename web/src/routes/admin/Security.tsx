@@ -50,6 +50,7 @@ import { useLicensed, useSession } from '../../app/session';
 import { CategoriesTab, useSecurityCategories } from './SecurityCategories';
 import { categoryCalls, CRITICAL_SAFETY_SLUGS, type PolicyDraftTemplate } from '../../lib/securityTemplates';
 import { providerLabel } from './providerPresets';
+import { IMAGE_ADULT_DEFAULTS, ImageSafetyCheckOptions, VideoSafetyCheckOptions } from './ImageSafety';
 
 const BASE = '/api/v1/admin/secgw';
 const KEY = ['admin', 'secgw'] as const;
@@ -67,11 +68,30 @@ const TAB_LABELS: Record<Tab, MessageKey> = {
   classifiers: 'adminSecurity.tabs.classifiers',
 };
 
-const CHECK_KINDS: SecgwCheckKind[] = ['shape', 'secrets', 'pii', 'terms', 'prompt_injection', 'content_safety'];
+const CHECK_KINDS: SecgwCheckKind[] = [
+  'shape',
+  'secrets',
+  'pii',
+  'terms',
+  'prompt_injection',
+  'content_safety',
+  'image_safety',
+  'video_safety',
+];
 /** Checks that decide a whole request: redaction makes no sense for them. */
-const NO_REDACT: ReadonlySet<SecgwCheckKind> = new Set(['shape', 'prompt_injection', 'content_safety']);
+const NO_REDACT: ReadonlySet<SecgwCheckKind> = new Set([
+  'shape',
+  'prompt_injection',
+  'content_safety',
+  'image_safety',
+  'video_safety',
+]);
 /** Checks that only ever look at the prompt. */
 const INGRESS_ONLY: ReadonlySet<SecgwCheckKind> = new Set(['shape', 'prompt_injection']);
+/** Image and video safety judge pictures and videos in replies only. */
+const EGRESS_ONLY: ReadonlySet<SecgwCheckKind> = new Set(['image_safety', 'video_safety']);
+/** Model-backed checks: they have a fail stance. */
+const MODEL_BACKED: ReadonlySet<SecgwCheckKind> = new Set(['prompt_injection', 'content_safety', 'image_safety', 'video_safety']);
 
 const SCOPE_LABELS: Record<SecgwScopeType, MessageKey> = {
   org: 'adminSecurity.bindings.scopeOrg',
@@ -178,6 +198,8 @@ const KIND_ICON: Record<SecgwCheckKind, string> = {
   terms: '❝',
   prompt_injection: '⚠',
   content_safety: '⛨',
+  image_safety: '▣',
+  video_safety: '▶',
 };
 const KIND_LABEL: Record<SecgwCheckKind, MessageKey> = {
   shape: 'adminSecurity.policies.kindShape',
@@ -186,6 +208,8 @@ const KIND_LABEL: Record<SecgwCheckKind, MessageKey> = {
   terms: 'adminSecurity.policies.kindTerms',
   prompt_injection: 'adminSecurity.policies.kindInjection',
   content_safety: 'adminSecurity.policies.kindContentSafety',
+  image_safety: 'adminSecurity.policies.kindImageSafety',
+  video_safety: 'adminSecurity.policies.kindVideoSafety',
 };
 const KIND_SUB: Record<SecgwCheckKind, MessageKey> = {
   shape: 'adminSecurity.policies.kindShapeSub',
@@ -194,6 +218,8 @@ const KIND_SUB: Record<SecgwCheckKind, MessageKey> = {
   terms: 'adminSecurity.policies.kindTermsSub',
   prompt_injection: 'adminSecurity.policies.kindInjectionSub',
   content_safety: 'adminSecurity.policies.kindContentSafetySub',
+  image_safety: 'adminSecurity.policies.kindImageSafetySub',
+  video_safety: 'adminSecurity.policies.kindVideoSafetySub',
 };
 
 function KindGlyph({ kind }: { kind: SecgwCheckKind | string }): ReactNode {
@@ -749,6 +775,11 @@ function defaultCheck(kind: SecgwCheckKind): SecgwCheck {
     // method's code list, where empty means every hazard code.)
     check.options = { timeout_ms: 5000, method: 'categories', safety: [...CRITICAL_SAFETY_SLUGS] };
   }
+  if (kind === 'image_safety' || kind === 'video_safety') {
+    check.fail = 'closed';
+    check.direction = 'egress';
+    check.options = { categories: [...IMAGE_ADULT_DEFAULTS] };
+  }
   return check;
 }
 
@@ -1030,6 +1061,7 @@ function CheckGate({
   const kind = check.kind;
   const noRedact = NO_REDACT.has(kind);
   const ingressOnly = INGRESS_ONLY.has(kind);
+  const egressOnly = EGRESS_ONLY.has(kind);
   const bodyId = `secgw-gate-${kind}`;
   // A model-backed check may only bind a classifier speaking its protocol:
   // Prompt Guard (text_classification) for injection, Llama Guard
@@ -1111,6 +1143,16 @@ function CheckGate({
         bits.push(check.fail === 'open' ? t('adminSecurity.policies.failOpen') : t('adminSecurity.policies.failClosed'));
       }
     }
+    if (kind === 'image_safety' || kind === 'video_safety') {
+      const m = classifiers.find((c) => c.id === check.classifier_model_id);
+      const fallback = kind === 'video_safety' ? t('imageSafety.videoTitle') : t('imageSafety.title');
+      bits.push(m ? m.display_name || m.name : check.classifier_model_id ? t('imageSafety.videoOwnModel') : fallback);
+      if (check.mode === 'block') {
+        bits.push(check.fail === 'open' ? t('adminSecurity.policies.failOpen') : t('adminSecurity.policies.failClosed'));
+      }
+      const n = optStrings(check.options, 'categories').length;
+      if (n) bits.push(t('adminSecurity.policies.kindSecurityCategoriesCount', { count: n }));
+    }
     if (kind === 'content_safety' && usesCategories) {
       bits.push(
         t('adminSecurity.policies.methodCategories'),
@@ -1123,7 +1165,7 @@ function CheckGate({
         n ? t('adminSecurity.policies.kindCategoriesCount', { count: n }) : t('adminSecurity.policies.kindCategoriesAll'),
       );
     }
-    if (!ingressOnly && check.direction !== 'ingress') {
+    if (!ingressOnly && !egressOnly && check.direction !== 'ingress') {
       bits.push(
         check.direction === 'both' ? t('adminSecurity.policies.directionBoth') : t('adminSecurity.policies.directionEgress'),
       );
@@ -1197,7 +1239,11 @@ function CheckGate({
       {open ? (
         <div className="secgw-gate-body" id={bodyId}>
           <div className="secgw-gate-row">
-            {!ingressOnly ? (
+            {egressOnly ? (
+              <Field label={t('adminSecurity.policies.directionLabel')}>
+                <input className="input" value={t('adminSecurity.policies.directionEgress')} readOnly />
+              </Field>
+            ) : !ingressOnly ? (
               <Field label={t('adminSecurity.policies.directionLabel')}>
                 <select
                   className="select"
@@ -1225,7 +1271,7 @@ function CheckGate({
                 <input className="input" value={t('adminSecurity.policies.directionIngress')} readOnly />
               </Field>
             )}
-            {!ingressOnly && check.direction !== 'ingress' ? (
+            {!ingressOnly && !egressOnly && check.direction !== 'ingress' ? (
               <Field label={t('adminSecurity.policies.holdBytesLabel')} hint={t('adminSecurity.policies.holdBytesHint')}>
                 <input
                   className="input"
@@ -1237,7 +1283,7 @@ function CheckGate({
                 />
               </Field>
             ) : null}
-            {(kind === 'prompt_injection' || kind === 'content_safety') && check.mode === 'block' ? (
+            {MODEL_BACKED.has(kind) && check.mode === 'block' ? (
               <Field label={t('adminSecurity.policies.failLabel')} hint={t('adminSecurity.policies.failHint')}>
                 <select
                   className="select"
@@ -1250,7 +1296,7 @@ function CheckGate({
                 </select>
               </Field>
             ) : null}
-            {(kind === 'prompt_injection' || kind === 'content_safety') && check.mode !== 'block' ? (
+            {MODEL_BACKED.has(kind) && check.mode !== 'block' ? (
               <Field label={t('adminSecurity.policies.failLabel')} hint={t('adminSecurity.policies.failObserveHint')}>
                 <input className="input" value={t('adminSecurity.policies.failObserve')} readOnly />
               </Field>
@@ -1360,6 +1406,10 @@ function CheckGate({
             </div>
           ) : null}
           {kind === 'prompt_injection' && boundIsDecision ? <DecisionCoverage check={check} onOption={onOption} /> : null}
+          {kind === 'image_safety' ? (
+            <ImageSafetyCheckOptions check={check} classifiers={classifiers} onOption={onOption} onChange={onChange} />
+          ) : null}
+          {kind === 'video_safety' ? <VideoSafetyCheckOptions check={check} onOption={onOption} onChange={onChange} /> : null}
           {kind === 'content_safety' ? (
             <>
               <div className="field">
@@ -2994,8 +3044,9 @@ function ViolationsTab(): ReactNode {
                                 {v.direction === 'egress'
                                   ? ` · ${t('adminSecurity.violations.whereEgress')}`
                                   : v.direction === 'tool_output'
-                                    ? ` · ${t('adminSecurity.violations.whereToolOutput')}`
+                                    ? ` · ${violationToolOutputWhere(v)}`
                                     : ''}
+                                {violationSourceSuffix(v)}
                               </span>
                             </div>
                           </div>
@@ -3054,6 +3105,20 @@ function ViolationsTab(): ReactNode {
   );
 }
 
+/** " · through the inspecting proxy" / " · from a tool's built-in check"; empty for /v1 and Chat. */
+function violationSourceSuffix(v: SecgwViolation): string {
+  if (v.source === 'inspect_proxy') return ` · ${t('adminSecurity.violations.viaInspectProxy')}`;
+  if (v.source === 'tool_hook') return ` · ${t('adminSecurity.violations.viaToolHook')}`;
+  return '';
+}
+
+/** Where tool output came from: a page Chat read, or what a coding tool sent (through the proxy or its built-in check). */
+function violationToolOutputWhere(v: SecgwViolation): string {
+  return v.source === 'inspect_proxy' || v.source === 'tool_hook'
+    ? t('adminSecurity.violations.whereToolOutputProxy')
+    : t('adminSecurity.violations.whereToolOutput');
+}
+
 function ViolationDrawer({
   violation,
   onClose,
@@ -3086,12 +3151,13 @@ function ViolationDrawer({
               {v.direction === 'egress'
                 ? t('adminSecurity.violations.whereEgress')
                 : v.direction === 'tool_output'
-                  ? t('adminSecurity.violations.whereToolOutput')
+                  ? violationToolOutputWhere(v)
                   : t('adminSecurity.violations.whereIngress')}
               {' · '}
               {t('adminSecurity.violations.byWho', { who: who.label })}
               {' · '}
               {t('adminSecurity.violations.viaModel', { model: v.model_name })}
+              {violationSourceSuffix(v)}
             </div>
             <div className="row" style={{ gap: 'var(--janus-space-2)', marginTop: 6 }}>
               <ActionBadge action={v.action} />
@@ -3145,15 +3211,23 @@ function ViolationDrawer({
             </div>
           ) : null}
           <div className="secgw-fact is-wide">
-            <span className="secgw-fact-k">{t('adminSecurity.violations.requestId')}</span>
+            <span className="secgw-fact-k">
+              {v.source === 'inspect_proxy'
+                ? t('adminSecurity.violations.inspectProxyEvent')
+                : v.source === 'tool_hook'
+                  ? t('adminSecurity.violations.toolHookEvent')
+                  : t('adminSecurity.violations.requestId')}
+            </span>
             <span className="row" style={{ gap: 'var(--janus-space-2)' }}>
               <span className="secgw-fact-v mono">{v.request_id}</span>
               <button type="button" className="btn btn-ghost btn-sm" onClick={() => copy(v.request_id)}>
                 {t('adminSecurity.violations.copyRequestId')}
               </button>
-              <a className="btn btn-ghost btn-sm" href={`/admin/requests?request_id=${encodeURIComponent(v.request_id)}`}>
-                {t('adminSecurity.violations.openRequest')}
-              </a>
+              {v.source === 'inspect_proxy' || v.source === 'tool_hook' ? null : (
+                <a className="btn btn-ghost btn-sm" href={`/admin/requests?request_id=${encodeURIComponent(v.request_id)}`}>
+                  {t('adminSecurity.violations.openRequest')}
+                </a>
+              )}
             </span>
           </div>
           <div className="secgw-fact is-wide">
