@@ -299,7 +299,7 @@ class ChartTest(unittest.TestCase):
 
     def test_image_digest_and_tag(self):
         image = deployment(self.render())["spec"]["template"]["spec"]["containers"][0]["image"]
-        self.assertEqual(image, "ghcr.io/torvanis/janus@sha256:ec74d8c442c564a04f9cb791458f7fe28bc5c73045a6bec5d35235d614bf4bba")
+        self.assertEqual(image, "ghcr.io/torvanis/janus@sha256:f80c8542effdcb59a4615bfc8118dc19834690be3cc2311935449940bcedae47")
         image = deployment(self.render({"image": {"digest": "", "tag": "2026.11.3"}}))["spec"]["template"]["spec"]["containers"][0]["image"]
         self.assertEqual(image, "ghcr.io/torvanis/janus:2026.11.3")
 
