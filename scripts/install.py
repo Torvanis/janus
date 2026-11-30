@@ -250,6 +250,20 @@ def read_env():
     return values
 
 
+def first_install_env(args):
+    """The configuration a first install starts from. --offline must land here too:
+    the first install builds this fresh instead of reading janus.env."""
+    env = {
+        "JANUS_ENCRYPTION_KEY": secrets.token_hex(32),
+        "JANUS_DATABASE_URL": args.database_url or f"sqlite://{DATA / 'janus.db'}",
+        "JANUS_ENV": "production",
+        "JANUS_TROUBLESHOOT_DIR": str(DATA / "captures"),
+    }
+    if getattr(args, "offline", False):
+        env["JANUS_OFFLINE"] = "true"
+    return env
+
+
 def write_env(values):
     """Rewrite janus.env with keys in a stable order; mode 0640 root:janus."""
     order = ["JANUS_ENCRYPTION_KEY", "JANUS_DATABASE_URL", "JANUS_PUBLIC_URL", "JANUS_LISTEN_ADDR",
@@ -750,12 +764,7 @@ def cmd_install(args, upgrade=False):
 
     # Configuration: created once. The encryption key is never rotated.
     if first_install:
-        env = {
-            "JANUS_ENCRYPTION_KEY": secrets.token_hex(32),
-            "JANUS_DATABASE_URL": args.database_url or f"sqlite://{DATA / 'janus.db'}",
-            "JANUS_ENV": "production",
-            "JANUS_TROUBLESHOOT_DIR": str(DATA / "captures"),
-        }
+        env = first_install_env(args)
     elif args.database_url and args.database_url != env.get("JANUS_DATABASE_URL"):
         raise InstallError("Changing the database of an existing install is a migration, not an upgrade. "
                            f"Edit {ENV_FILE} deliberately if you really mean it.")

@@ -176,6 +176,13 @@ class ServerInstallTests(unittest.TestCase):
             self.assertTrue(args.offline)
             self.assertFalse(installer.build_parser().parse_args([cmd]).offline)
 
+    def test_first_install_env_keeps_offline(self):
+        # A first install builds janus.env fresh; --offline must still be written there.
+        args = installer.build_parser().parse_args(['install', '--archive', 'a.tar.gz', '--checksums', 'S', '--offline'])
+        self.assertEqual(installer.first_install_env(args).get('JANUS_OFFLINE'), 'true')
+        args = installer.build_parser().parse_args(['install'])
+        self.assertNotIn('JANUS_OFFLINE', installer.first_install_env(args))
+
     @unittest.skipUnless(platform.system() == 'Linux', 'installer is Linux-only')
     def test_offline_requires_archive_and_server_install(self):
         with self.assertRaisesRegex(installer.InstallError, '--archive'):
