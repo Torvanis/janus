@@ -30,7 +30,7 @@ services:
     stop_grace_period: 60s
 
   janus:
-    image: ${JANUS_IMAGE:-ghcr.io/torvanis/janus:2026.11.4@sha256:f80c8542effdcb59a4615bfc8118dc19834690be3cc2311935449940bcedae47}
+    image: ${JANUS_IMAGE:-ghcr.io/torvanis/janus:2026.11.4@sha256:c89b0809f04ae29dfaace49933f20464ea895d5d874998b7fbb7e7e3e659a3d6}
     restart: unless-stopped
     depends_on:
       postgres:
