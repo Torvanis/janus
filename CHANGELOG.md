@@ -1,5 +1,28 @@
 # Changelog
 
+## [2026.11.4] — 2026-11-30
+
+### Added
+
+- **Several gateway replicas ride out restarts and database failovers.** Janus is built to run as several replicas behind a load balancer on a highly available PostgreSQL (for example a CloudNativePG cluster), and now keeps serving while pods restart and while the database primary moves:
+  - **Readiness drain on shutdown (`JANUS_SHUTDOWN_DELAY`).** On SIGTERM, `/readyz` answers 503 with `"draining": true` at once (liveness `/healthz` stays 200) and every response carries `Connection: close`, while the gateway keeps serving for the delay so the Service and the ingress stop sending it requests first. Default 0 (no delay); about 10s is recommended on Kubernetes. A second signal ends the delay early.
+  - **Configurable shutdown grace (`JANUS_SHUTDOWN_GRACE`, default 30s).** In-flight requests and streams get this long to finish after the listener closes. Keep the pod's `terminationGracePeriodSeconds` above delay + grace + 5 seconds. A stream cut off at shutdown still gets a usage record.
+  - **Database connect timeout (`JANUS_DB_CONNECT_TIMEOUT`, default 5s, 1s–2m).** A new PostgreSQL connection gives up after this long instead of waiting about two minutes for TCP when a primary has just crashed, so replicas reach the new primary quickly. A `connect_timeout` in `JANUS_DATABASE_URL` or `PGCONNECT_TIMEOUT` takes precedence. Connections also use TCP keepalive and a TCP user timeout.
+- **Helm chart: high-availability settings.** `podDisruptionBudget`, `topologySpread`, `shutdown.delaySeconds` / `shutdown.graceSeconds`, `terminationGracePeriodSeconds`, `database.connectTimeoutSeconds` and `trustedProxies`, plus an example values file for three replicas on a CloudNativePG cluster (`examples/values-ha-cloudnativepg.yaml`). The chart refuses a pod grace period too short for the shutdown settings.
+- **Offline installs.** `install.py install --offline` and `upgrade --offline` install from a downloaded release (`--archive` and `--checksums` are required) and write `JANUS_OFFLINE=true`, so the gateway makes no update or price-catalog checks on its own. An existing value is kept on upgrade.
+
+### Changed
+
+- **A database outage is a retryable 503, never a sign-out.** While the database cannot be reached, API tokens, service tokens and browser sessions that cannot be checked get 503 with `Retry-After: 2`, never 401 or a sign-in prompt; only a token that is unknown, revoked or expired is refused. A token the replica verified in the last 30 seconds keeps working during the outage, and recently resolved model names keep resolving. The same applies to the inspecting proxy, the native Gemini API, video job lookups and media quota checks.
+- **Usage records survive a database restart or primary switchover.** A usage write that fails because the connection was lost, refused, timed out or the server was shutting down is retried for up to 45 seconds, and never written twice.
+- **Scheduled report delivery waits out a database outage.** It retries instead of telling a recipient they no longer have access or failing a webhook for good.
+- **Upgrading from 2026.11.3** adds no database migrations. Behavior off Kubernetes is unchanged apart from the 5-second database connect timeout and `/readyz` reporting `draining` during shutdown. On Kubernetes, set `JANUS_SHUTDOWN_DELAY` (or the chart's `shutdown.delaySeconds`) to about 10s to get the drain. Tested on a development cluster: a rolling restart under load (about 1,400 requests) failed none; while the only database instance was shut down and restarted (about 3 minutes), all 283 chat calls succeeded, model listings that could not be checked got 503 with Retry-After (never 401), and every completed call has exactly one usage record.
+
+### Fixed
+
+- Every rolling restart of a gateway pod could fail a few requests (502 or a reset connection) while the load balancer still sent it traffic.
+- During a database outage, discovery could spin in a tight loop and write hundreds of thousands of log lines a second.
+
 ## [2026.11.3] — 2026-11-29
 
 ### Added

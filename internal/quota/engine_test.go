@@ -456,3 +456,47 @@ func TestEngineReconcileSkipsRollingWindows(t *testing.T) {
 		t.Errorf("rolling current = %d, want 1 request", st.Current)
 	}
 }
+
+// TestRuleListOutlivesShortDatabaseOutage: a cached rule list is reused
+// within ruleStaleGrace past its TTL when the database can't be read, while
+// the quota counters still fail closed.
+func TestRuleListOutlivesShortDatabaseOutage(t *testing.T) {
+	s := newEngineStore(t)
+	ctx := context.Background()
+	user, _, err := s.UpsertUserFromIdentity(ctx, "outage", "outage@example.com", "Outage", false, false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	q := &store.Quota{SubjectType: "user", SubjectID: user.ID, Metric: store.MetricRequests, Window: store.WindowRolling24, Limit: 10, BreachBehavior: store.BreachLetFinish}
+	if err := s.CreateQuota(ctx, q); err != nil {
+		t.Fatal(err)
+	}
+	e := NewEngine(s)
+	e.SetRuleCacheTTL(time.Second)
+	subject := Subject{UserID: user.ID}
+	if rules, err := e.rulesFor(ctx, subject); err != nil || len(rules) != 1 {
+		t.Fatalf("warm-up: %v %v", rules, err)
+	}
+	age := func(d time.Duration) {
+		e.ruleMu.Lock()
+		for k, entry := range e.ruleCache {
+			entry.loadedAt = time.Now().Add(-d)
+			e.ruleCache[k] = entry
+		}
+		e.ruleMu.Unlock()
+	}
+	age(2 * time.Second) // past the TTL, within the stale grace
+	if err := s.Close(); err != nil {
+		t.Fatal(err)
+	}
+	if rules, err := e.rulesFor(ctx, subject); err != nil || len(rules) != 1 {
+		t.Fatalf("expired rule list during an outage = %v, %v; want the cached list", rules, err)
+	}
+	if d, err := e.Check(ctx, subject, "m"); err == nil || d.Allowed {
+		t.Fatalf("quota check during an outage = %+v, %v; the counter can't be read, so it must fail closed", d, err)
+	}
+	age(time.Second + ruleStaleGrace + time.Second)
+	if _, err := e.rulesFor(ctx, subject); err == nil {
+		t.Fatal("a rule list past the stale grace must not be used")
+	}
+}

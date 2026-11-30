@@ -1,9 +1,9 @@
 # Janus Edge Helm chart
 
-Chart **2026.11.3**, application **2026.11.3**. From 2026.11.2 the chart is
+Chart **2026.11.4**, application **2026.11.4**. From 2026.11.2 the chart is
 versioned with Janus (`YEAR.MONTH.RELEASE_NUMBER`; earlier charts were
 `0.1.x`/`0.2.x`). The default public gateway
-image is pinned to the multiarchitecture digest of `ghcr.io/torvanis/janus:2026.11.3`.
+image is pinned to the multiarchitecture digest of `ghcr.io/torvanis/janus:2026.11.4`.
 A nonempty `image.digest` takes precedence over `image.tag`; clear the digest
 explicitly when selecting a different tag.
 
@@ -17,7 +17,7 @@ point it at the new file.
 
 The Janus FIPS edition image is `ghcr.io/torvanis/janus:<version>-fips`
 (Business; PostgreSQL only). Select it with
-`--set image.tag=2026.11.3-fips --set image.digest=`, or set `image.digest` to
+`--set image.tag=2026.11.4-fips --set image.digest=`, or set `image.digest` to
 that image's digest. Its offline archives are
 `janus-fips-container-image-<version>-linux-<arch>.tar`.
 
@@ -30,11 +30,11 @@ can reach your private registry, push it there, and set `image.repository`
 (and clear `image.digest`, or set it to the digest your registry reports):
 
 ```bash
-podman load -i janus-container-image-2026.11.3-linux-amd64.tar   # or: docker load -i …
-podman tag ghcr.io/torvanis/janus:2026.11.3 registry.example.internal/janus:2026.11.3
-podman push registry.example.internal/janus:2026.11.3
-helm upgrade --install janus ./janus-helm-chart-2026.11.3.tgz --namespace janus \
-  --set image.repository=registry.example.internal/janus --set image.tag=2026.11.3 \
+podman load -i janus-container-image-2026.11.4-linux-amd64.tar   # or: docker load -i …
+podman tag ghcr.io/torvanis/janus:2026.11.4 registry.example.internal/janus:2026.11.4
+podman push registry.example.internal/janus:2026.11.4
+helm upgrade --install janus ./janus-helm-chart-2026.11.4.tgz --namespace janus \
+  --set image.repository=registry.example.internal/janus --set image.tag=2026.11.4 \
   --set image.digest= …
 ```
 
@@ -54,23 +54,23 @@ inside kind), pods stay in `ImagePullBackOff`.
 Preload the image and select it by tag instead:
 
 ```bash
-podman pull ghcr.io/torvanis/janus:2026.11.3       # or: docker pull …
-kind load docker-image ghcr.io/torvanis/janus:2026.11.3 --name <cluster>
-# podman: podman save ghcr.io/torvanis/janus:2026.11.3 -o janus.tar && kind load image-archive janus.tar --name <cluster>
-# or use the release's janus-container-image-2026.11.3-linux-<arch>.tar: kind load image-archive <file> --name <cluster>
+podman pull ghcr.io/torvanis/janus:2026.11.4       # or: docker pull …
+kind load docker-image ghcr.io/torvanis/janus:2026.11.4 --name <cluster>
+# podman: podman save ghcr.io/torvanis/janus:2026.11.4 -o janus.tar && kind load image-archive janus.tar --name <cluster>
+# or use the release's janus-container-image-2026.11.4-linux-<arch>.tar: kind load image-archive <file> --name <cluster>
 ```
 
 ```yaml
 # values-kind.yaml (evaluation only)
 image:
   repository: ghcr.io/torvanis/janus
-  tag: "2026.11.3"
+  tag: "2026.11.4"
   digest: ""              # select by tag: no registry lookup needed
   pullPolicy: Never       # or IfNotPresent: use the preloaded image, never pull
 ```
 
 ```bash
-helm upgrade --install janus ./janus-helm-chart-2026.11.3.tgz --namespace janus --create-namespace \
+helm upgrade --install janus ./janus-helm-chart-2026.11.4.tgz --namespace janus --create-namespace \
   -f values-kind.yaml …   # plus the Secrets from "First installation" below
 ```
 
@@ -287,12 +287,12 @@ installs render exactly as before):
 
 Unset `shutdown.*` and `database.connectTimeoutSeconds` values are left out of
 the rendered manifest, so existing installs render byte for byte as before.
-They take effect only with a gateway release that reads `JANUS_SHUTDOWN_DELAY`,
-`JANUS_SHUTDOWN_GRACE` and `JANUS_DB_CONNECT_TIMEOUT` (check the release notes);
-older gateways ignore them, and then only a preStop sleep
-(`lifecycle.preStopSleepSeconds`) delays the shutdown. Such a gateway release
-also answers a request whose credentials cannot be checked during a database
-failover with a retryable 503 instead of 401.
+Janus 2026.11.4 and later read `JANUS_SHUTDOWN_DELAY`, `JANUS_SHUTDOWN_GRACE`
+and `JANUS_DB_CONNECT_TIMEOUT`; with an older `image.tag` they are ignored, and
+then only a preStop sleep (`lifecycle.preStopSleepSeconds`) delays the
+shutdown. From 2026.11.4 the gateway also answers a request whose credentials
+cannot be checked during a database failover with a retryable 503 instead of
+401.
 
 Rolling updates stay `maxSurge: 0` / `maxUnavailable: 1`, so a rollout never runs
 more gateway pods than `replicaCount`; two of three serve during a rollout.

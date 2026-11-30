@@ -93,8 +93,15 @@ func (d *DBSessionStore) Get(ctx context.Context, id string) (*Session, error) {
 	}
 	now := d.now()
 	admin := false
-	if u, err := d.db.UserByID(ctx, ws.UserID); err == nil {
+	u, err := d.db.UserByID(ctx, ws.UserID)
+	switch {
+	case err == nil:
 		admin = u.IsAdmin()
+	case !errors.Is(err, store.ErrNotFound):
+		// A database error says nothing about the session. Guessing
+		// "not an admin" here applied the user idle limit to an admin
+		// and could delete a live session during a database switchover.
+		return nil, err
 	}
 	absolute, idle := d.limits(ctx, admin)
 	ends := ws.AbsoluteEnds

@@ -14,6 +14,7 @@ import (
 	"net/http"
 	"strconv"
 	"strings"
+	"sync/atomic"
 	"time"
 	"unicode/utf8"
 
@@ -245,7 +246,7 @@ func (s *Server) handleProxy(w http.ResponseWriter, r *http.Request) {
 		case ep.NeedsOwnedObject():
 			record, rerr := s.Store.OwnedUpstreamObject(ctx, ownerType, ownerID, ep.ObjectID)
 			if rerr != nil && !errors.Is(rerr, store.ErrNotFound) {
-				s.rejectProxyEvent(w, r, ErrInternal(), event, started)
+				s.rejectProxyEvent(w, r, s.lookupError(ctx, "stored object", rerr), event, started)
 				return
 			}
 			if rerr != nil || record.Kind != ep.Family {
@@ -262,7 +263,7 @@ func (s *Server) handleProxy(w http.ResponseWriter, r *http.Request) {
 			_ = json.Unmarshal(body, &named)
 			file, ferr := s.Store.OwnedUpstreamObject(ctx, ownerType, ownerID, named.InputFileID)
 			if ferr != nil && !errors.Is(ferr, store.ErrNotFound) {
-				s.rejectProxyEvent(w, r, ErrInternal(), event, started)
+				s.rejectProxyEvent(w, r, s.lookupError(ctx, "batch input file", ferr), event, started)
 				return
 			}
 			if ferr != nil || file.Kind != endpoints.FamilyFile {
@@ -275,7 +276,7 @@ func (s *Server) handleProxy(w http.ResponseWriter, r *http.Request) {
 			// live wherever the caller created them.
 			homes, herr := s.Store.ObjectHomes(ctx, ownerType, ownerID, ep.Family)
 			if herr != nil {
-				s.rejectProxyEvent(w, r, ErrInternal(), event, started)
+				s.rejectProxyEvent(w, r, s.lookupError(ctx, "stored object homes", herr), event, started)
 				return
 			}
 			switch len(homes) {
@@ -303,7 +304,7 @@ func (s *Server) handleProxy(w http.ResponseWriter, r *http.Request) {
 	//    evaluated before any grant or quota work.
 	rules, err := s.cachedBlockingRules(ctx)
 	if err != nil {
-		s.rejectProxyEvent(w, r, ErrInternal(), event, started)
+		s.rejectProxyEvent(w, r, s.lookupError(ctx, "blocking rules", err), event, started)
 		return
 	}
 	tokenPrefix := ""
@@ -451,7 +452,7 @@ func (s *Server) handleProxy(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if err != nil {
-		s.rejectProxyEvent(w, r, ErrInternal(), event, started)
+		s.rejectProxyEvent(w, r, s.lookupError(ctx, "model", err), event, started)
 		return
 	}
 	// Runtime failure modes (unreachable upstream, model down/degraded on
@@ -502,7 +503,7 @@ func (s *Server) handleProxy(w http.ResponseWriter, r *http.Request) {
 			UserID: event.UserID, GroupIDs: groupIDs, ServiceTokenID: event.ServiceTokenID, TeamID: event.TeamIDs,
 		})
 		if err != nil {
-			s.rejectProxyEvent(w, r, ErrInternal(), event, started)
+			s.rejectProxyEvent(w, r, s.lookupError(ctx, "model grants", err), event, started)
 			return
 		}
 	}
@@ -933,7 +934,9 @@ func (s *Server) handleProxy(w http.ResponseWriter, r *http.Request) {
 	s.Metrics.QuotaCheckLatency.Observe(time.Since(quotaStart).Seconds())
 	trace.Child("quota.check", telemetry.SpanKindInternal, quotaStart, time.Now())
 	if err != nil {
-		s.rejectProxyEvent(w, r, ErrInternal(), event, started)
+		// Fail closed: a quota that cannot be checked refuses the request
+		// (a retryable 503 while the database is unreachable).
+		s.rejectProxyEvent(w, r, s.lookupError(ctx, "quota", err), event, started)
 		return
 	}
 	if !decision.Allowed {
@@ -1050,7 +1053,7 @@ func (s *Server) handleProxy(w http.ResponseWriter, r *http.Request) {
 				return
 			}
 			if err != nil {
-				s.rejectProxyEvent(w, r, ErrUpstreamUnavailable(model.UpstreamName), event, started)
+				s.rejectProxyEvent(w, r, s.upstreamLookupError(ctx, model.UpstreamName, err), event, started)
 				return
 			}
 		}
@@ -1490,6 +1493,11 @@ func (s *Server) handleProxy(w http.ResponseWriter, r *http.Request) {
 		if familyOn && resp.StatusCode < 300 {
 			family = newFamilyEgress(secgwEng, event, r.URL.Path, adapterReq.Body, &secgwViolations)
 		}
+		// A stream counts as pending work until its usage event is queued
+		// (recordEvent below), so a shutdown that has to cut it (CutStreams)
+		// waits in Drain for the row instead of exiting under it.
+		s.pending.Add(1)
+		defer s.pending.Done()
 		extracted, outputEstimateBytes = s.relayStream(w, r, resp, providerAdapter, transformer, event, hardKill, quotaSubject, rates, hold, &secgwViolations, family)
 		if event.ErrorCode == CodeUpstreamInterrupted {
 			s.Metrics.UpstreamErrors.WithLabelValues(upstream.Name, "stream_interrupted").Inc()
@@ -2323,6 +2331,21 @@ func (s *Server) relayStream(w http.ResponseWriter, r *http.Request, resp *http.
 	if transformer == nil {
 		transformer = adapter.PassthroughStream{}
 	}
+	// A shutdown whose grace period ran out ends the stream here (see
+	// CutStreams) instead of the process exiting under it: closing the
+	// upstream body unblocks the read below, the client gets an in-band
+	// error, and the tokens already relayed are metered like any other cut.
+	var cutByShutdown atomic.Bool
+	relayDone := make(chan struct{})
+	defer close(relayDone)
+	go func() {
+		select {
+		case <-s.streamCutSignal():
+			cutByShutdown.Store(true)
+			_ = resp.Body.Close()
+		case <-relayDone:
+		}
+	}()
 
 	// write hands a transformed frame to the client, through the Security
 	// Gateway hold-back when one applies. The hold-back keeps a reassembled
@@ -2474,6 +2497,14 @@ func (s *Server) relayStream(w http.ResponseWriter, r *http.Request, resp *http.
 				stopped = true
 				break
 			}
+		}
+		if err != nil && cutByShutdown.Load() {
+			s.Logger.WarnContext(r.Context(), "stream cut: shutdown grace period ended",
+				"request_id", event.RequestID, "model", event.ModelName, "relayed_bytes", total)
+			event.ErrorCode = CodeServerError
+			s.writeStreamShutdownError(w, flusher, event.RequestID)
+			stopped = true
+			break
 		}
 		if err != nil {
 			if err != io.EOF {
@@ -2745,6 +2776,26 @@ func (s *Server) writeStreamInterruptedError(w http.ResponseWriter, flusher http
 	}
 }
 
+// writeStreamShutdownError tells the client, in-band, that this replica is
+// shutting down (a restart, upgrade or node drain) and ended the stream
+// because it outlasted the shutdown grace period.
+func (s *Server) writeStreamShutdownError(w http.ResponseWriter, flusher http.Flusher, requestID string) {
+	apiErr := newError(http.StatusServiceUnavailable, CodeServerError, "server_error",
+		"This stream was stopped because the Janus replica serving it is shutting down and the stream outlasted the shutdown grace period. The response above is truncated; retry the request.")
+	apiErr.RequestID = requestID
+	payload, err := json.Marshal(map[string]any{"error": apiErr})
+	if err != nil {
+		s.Logger.Warn("encode stream shutdown error frame", "error", err.Error(), "request_id", requestID)
+		return
+	}
+	if _, err := w.Write(append(append([]byte("data: "), payload...), '\n', '\n')); err != nil {
+		return
+	}
+	if flusher != nil {
+		flusher.Flush()
+	}
+}
+
 // writeStreamTranslateError tells the client, in-band, that the upstream
 // stream could not be rewritten into the OpenAI format and was cut.
 func (s *Server) writeStreamTranslateError(w http.ResponseWriter, flusher http.Flusher, cause error, requestID string) {
@@ -2875,6 +2926,10 @@ func (s *Server) handleProxyModels(w http.ResponseWriter, r *http.Request) {
 	user := UserFrom(r.Context())
 	serviceToken := ServiceTokenFrom(r.Context())
 	if user == nil && serviceToken == nil {
+		if unavailable := authUnavailableFrom(r.Context()); unavailable != nil {
+			WriteError(w, r, unavailable)
+			return
+		}
 		WriteError(w, r, ErrTokenInvalid(""))
 		return
 	}
@@ -2886,7 +2941,11 @@ func (s *Server) handleProxyModels(w http.ResponseWriter, r *http.Request) {
 	}
 	catalog, err := s.grantedCatalog(r.Context(), user, serviceToken)
 	if err != nil {
-		WriteError(w, r, err)
+		var apiErr *APIError
+		if !errors.As(err, &apiErr) {
+			apiErr = s.lookupError(r.Context(), "model catalog", err)
+		}
+		WriteError(w, r, apiErr)
 		return
 	}
 	var noPersonal []map[string]any
@@ -3240,11 +3299,22 @@ func (s *Server) stampServedModel(ctx context.Context, event *store.UsageEvent, 
 	event.UpstreamID = model.UpstreamID
 	event.ModelName = model.PublicName()
 	event.ModelFamily, event.ModelProvider, event.ModelHosting = "", "", ""
-	if classification, classificationErr := s.Store.GetReportModelClassification(ctx, model.ID); classificationErr == nil {
+	// Read on every request (an edit applies at once); while the database
+	// is unreachable the answer read for this model within configStaleGrace
+	// (including "not classified") is used, so requests served during a
+	// switchover keep their report attribution.
+	classification, classificationErr := fallbackRead(&s.configCache, "report_classification|"+model.ID, func() (*store.ReportModelClassification, error) {
+		c, err := s.Store.GetReportModelClassification(ctx, model.ID)
+		if errors.Is(err, store.ErrNotFound) {
+			return nil, nil
+		}
+		return c, err
+	})
+	if classificationErr == nil && classification != nil {
 		event.ModelFamily = classification.Family
 		event.ModelProvider = classification.Provider
 		event.ModelHosting = classification.Hosting
-	} else if !errors.Is(classificationErr, store.ErrNotFound) {
+	} else if classificationErr != nil {
 		// Reporting must not make a healthy inference path unavailable. Missing
 		// metadata is explicit in coverage, and an operator gets the real error.
 		s.Logger.ErrorContext(ctx, "reporting classification unavailable", "model_id", model.ID, "error", classificationErr)

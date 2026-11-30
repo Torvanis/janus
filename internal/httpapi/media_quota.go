@@ -140,8 +140,9 @@ func (s *Server) reserveMedia(ctx context.Context, subject quota.Subject, modelI
 	ref := "req:" + event.RequestID + ":" + store.NewID()
 	d, err := s.Quota.Reserve(ctx, subject, modelID, plan, ref, mediaHoldTTL, also...)
 	if err != nil {
-		s.Logger.ErrorContext(ctx, "media quota check failed; refusing", "error", err.Error(), "request_id", event.RequestID)
-		return ErrInternal()
+		// Fail closed: a quota that cannot be checked refuses the request
+		// (a retryable 503 while the database is unreachable).
+		return s.lookupError(ctx, "media quota", err)
 	}
 	if !d.Allowed {
 		event.QuotaViolated = true

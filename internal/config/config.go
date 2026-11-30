@@ -9,6 +9,7 @@ import (
 	"crypto/x509"
 	"encoding/base64"
 	"fmt"
+	"math"
 	"net"
 	"net/url"
 	"os"
@@ -176,6 +177,26 @@ type Config struct {
 	// default 25). Keep replicas x DBMaxConns under the server's
 	// max_connections with headroom for admin tools and the operator.
 	DBMaxConns int
+	// DBConnectTimeout bounds each new PostgreSQL connection attempt, TLS
+	// and startup included (JANUS_DB_CONNECT_TIMEOUT, default 5s, 1s-2m).
+	// Without it a connection opened toward a primary that just vanished
+	// waits for the kernel's SYN retries (about 2 minutes) and every
+	// replica fails /readyz meanwhile. A connect_timeout in
+	// JANUS_DATABASE_URL (or PGCONNECT_TIMEOUT) takes precedence.
+	DBConnectTimeout time.Duration
+
+	// ShutdownDelay is how long the process keeps serving after SIGTERM with
+	// /readyz already answering 503, before it closes the listener
+	// (JANUS_SHUTDOWN_DELAY, default 0 = close at once). On Kubernetes it
+	// covers the time endpoint removal takes to reach the ingress and
+	// kube-proxy, so no request lands on a closed port.
+	ShutdownDelay time.Duration
+	// ShutdownGrace is how long in-flight requests, streams included, may
+	// take to finish once the listener is closed (JANUS_SHUTDOWN_GRACE,
+	// default 30s). The usage-writer drain that follows gets at least 5s
+	// more, so terminationGracePeriodSeconds must cover
+	// ShutdownDelay + ShutdownGrace + 5s plus a margin.
+	ShutdownGrace time.Duration
 
 	// Sessions
 	SessionTTL         time.Duration
@@ -386,40 +407,43 @@ func (t UpstreamTimeouts) Validate() error {
 // output: every secret is replaced with a presence indicator.
 func (c *Config) Redacted() map[string]any {
 	return map[string]any{
-		"listen_addr":             c.ListenAddr,
-		"metrics_addr":            c.MetricsAddr,
-		"content_security_policy": c.ContentSecurityPolicy,
-		"public_url":              c.PublicURL,
-		"environment":             c.Environment,
-		"log_level":               c.LogLevel,
-		"database":                scheme(c.DatabaseURL),
-		"oidc_provider_url":       c.OIDCProviderURL,
-		"oidc_client_id":          c.OIDCClientID,
-		"oidc_secret_configured":  c.OIDCClientSecret != "",
-		"dev_auth_enabled":        c.DevAuth(),
-		"local_only":              c.LocalOnly,
-		"performance_mode":        c.PerformanceMode,
-		"db_max_conns":            c.DBMaxConns,
-		"smtp_configured":         c.SMTPHost != "",
-		"tls_configured":          c.TLSCertPath != "" || c.TLSSelfSigned,
-		"tls_self_signed":         c.TLSSelfSigned,
-		"tls_require":             c.TLSRequire,
-		"ca_bundle_configured":    c.CABundlePath != "",
-		"ca_dir":                  c.CADir,
-		"trust_dod_roots":         c.TrustDoDRoots,
-		"usage_retention_days":    c.UsageRetentionDays,
-		"audit_retention_days":    c.AuditRetentionDays,
-		"otlp_endpoint":           c.OTELEndpoint,
-		"stig_profile":            c.STIGProfile,
-		"tls_revocation":          c.TLSRevocation,
-		"offline":                 c.Offline,
-		"price_catalog_url":       c.PriceCatalogURL,
-		"price_catalog_signature": !c.PriceCatalogSignatureOff,
-		"price_catalog_keys":      len(c.PriceCatalogKeys),
-		"inspect_proxy_addr":      c.InspectProxyAddr,
-		"inspect_proxy_hosts":     c.InspectProxyHosts,
-		"inspect_proxy_unknown":   c.InspectProxyUnknownHosts,
-		"inspect_proxy_fail_mode": c.InspectProxyFailMode,
+		"listen_addr":                c.ListenAddr,
+		"metrics_addr":               c.MetricsAddr,
+		"content_security_policy":    c.ContentSecurityPolicy,
+		"public_url":                 c.PublicURL,
+		"environment":                c.Environment,
+		"log_level":                  c.LogLevel,
+		"database":                   scheme(c.DatabaseURL),
+		"oidc_provider_url":          c.OIDCProviderURL,
+		"oidc_client_id":             c.OIDCClientID,
+		"oidc_secret_configured":     c.OIDCClientSecret != "",
+		"dev_auth_enabled":           c.DevAuth(),
+		"local_only":                 c.LocalOnly,
+		"performance_mode":           c.PerformanceMode,
+		"db_max_conns":               c.DBMaxConns,
+		"db_connect_timeout_seconds": c.DBConnectTimeout.Seconds(),
+		"shutdown_delay_seconds":     c.ShutdownDelay.Seconds(),
+		"shutdown_grace_seconds":     c.ShutdownGrace.Seconds(),
+		"smtp_configured":            c.SMTPHost != "",
+		"tls_configured":             c.TLSCertPath != "" || c.TLSSelfSigned,
+		"tls_self_signed":            c.TLSSelfSigned,
+		"tls_require":                c.TLSRequire,
+		"ca_bundle_configured":       c.CABundlePath != "",
+		"ca_dir":                     c.CADir,
+		"trust_dod_roots":            c.TrustDoDRoots,
+		"usage_retention_days":       c.UsageRetentionDays,
+		"audit_retention_days":       c.AuditRetentionDays,
+		"otlp_endpoint":              c.OTELEndpoint,
+		"stig_profile":               c.STIGProfile,
+		"tls_revocation":             c.TLSRevocation,
+		"offline":                    c.Offline,
+		"price_catalog_url":          c.PriceCatalogURL,
+		"price_catalog_signature":    !c.PriceCatalogSignatureOff,
+		"price_catalog_keys":         len(c.PriceCatalogKeys),
+		"inspect_proxy_addr":         c.InspectProxyAddr,
+		"inspect_proxy_hosts":        c.InspectProxyHosts,
+		"inspect_proxy_unknown":      c.InspectProxyUnknownHosts,
+		"inspect_proxy_fail_mode":    c.InspectProxyFailMode,
 		// Presence only, never the values: emails and group names identify
 		// people and internal org structure (mirrors the secret handling
 		// above).
@@ -586,6 +610,18 @@ func Load() (*Config, error) {
 	}
 	if c.DBMaxConns < 1 {
 		return nil, fmt.Errorf("JANUS_DB_MAX_CONNS must be at least 1")
+	}
+	if c.DBConnectTimeout, err = envBoundedDuration("JANUS_DB_CONNECT_TIMEOUT", DefaultDBConnectTimeout, false, MaxDBConnectTimeout); err != nil {
+		return nil, err
+	}
+	if c.DBConnectTimeout < MinDBConnectTimeout {
+		return nil, fmt.Errorf("JANUS_DB_CONNECT_TIMEOUT must be at least %s (got %s)", MinDBConnectTimeout, c.DBConnectTimeout)
+	}
+	if c.ShutdownDelay, err = envBoundedDuration("JANUS_SHUTDOWN_DELAY", 0, true, MaxShutdownDelay); err != nil {
+		return nil, err
+	}
+	if c.ShutdownGrace, err = envBoundedDuration("JANUS_SHUTDOWN_GRACE", DefaultShutdownGrace, false, MaxShutdownGrace); err != nil {
+		return nil, err
 	}
 	if c.QuotaCheckpointEvery, err = envHours("JANUS_QUOTA_CHECKPOINT_INTERVAL_HOURS", 24); err != nil {
 		return nil, err
@@ -908,6 +944,64 @@ func envSeconds(key string, def int) (time.Duration, error) {
 		return 0, fmt.Errorf("%s must be greater than zero", key)
 	}
 	return time.Duration(n) * time.Second, nil
+}
+
+// Shutdown timing bounds. The maxima only catch typos (a value in
+// milliseconds, a stray extra digit): a pod that waits longer than this on
+// SIGTERM is almost certainly misconfigured, and the kubelet would kill it at
+// terminationGracePeriodSeconds anyway.
+const (
+	DefaultShutdownGrace = 30 * time.Second
+	MaxShutdownDelay     = 5 * time.Minute
+	MaxShutdownGrace     = time.Hour
+)
+
+// Database connect timeout bounds (JANUS_DB_CONNECT_TIMEOUT). Below a second
+// a TLS handshake to a busy server can fail spuriously; above two minutes the
+// timeout no longer beats the kernel's own SYN retries.
+const (
+	DefaultDBConnectTimeout = 5 * time.Second
+	MinDBConnectTimeout     = time.Second
+	MaxDBConnectTimeout     = 2 * time.Minute
+)
+
+// envBoundedDuration reads a timing variable (shutdown delay and grace, the
+// database connect timeout). It takes a Go
+// duration ("15s", "1m30s") or a bare number of seconds ("15"). allowZero
+// admits 0 (the delay's "off"); negative values and values above max are
+// refused, naming the variable.
+func envBoundedDuration(key string, def time.Duration, allowZero bool, max time.Duration) (time.Duration, error) {
+	v := strings.TrimSpace(os.Getenv(key))
+	if v == "" {
+		return def, nil
+	}
+	var d time.Duration
+	if n, err := strconv.ParseFloat(v, 64); err == nil {
+		switch {
+		case math.IsNaN(n) || math.IsInf(n, 0):
+			return 0, fmt.Errorf("%s must be a duration such as 15s or a number of seconds (got %q)", key, v)
+		case n < 0:
+			return 0, fmt.Errorf("%s must not be negative (got %q)", key, v)
+		case n > max.Seconds():
+			return 0, fmt.Errorf("%s must be at most %s (got %q)", key, max, v)
+		}
+		d = time.Duration(n * float64(time.Second))
+	} else {
+		parsed, perr := time.ParseDuration(v)
+		if perr != nil {
+			return 0, fmt.Errorf("%s must be a duration such as 15s or a number of seconds (got %q)", key, v)
+		}
+		d = parsed
+	}
+	switch {
+	case d < 0:
+		return 0, fmt.Errorf("%s must not be negative (got %q)", key, v)
+	case d == 0 && !allowZero:
+		return 0, fmt.Errorf("%s must be greater than zero (got %q)", key, v)
+	case d > max:
+		return 0, fmt.Errorf("%s must be at most %s (got %q)", key, max, v)
+	}
+	return d, nil
 }
 
 func splitList(v string) []string {

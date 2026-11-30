@@ -63,10 +63,20 @@ func DecidePerformanceMode(requested bool, st license.State) PerformanceMode {
 }
 
 // usageWriteTimeout bounds each database step for one event (insert, then the
-// follow-up work). Derived when the step runs, not when the event is queued.
+// follow-up work). The insert's retries on connection errors
+// (insertUsageWithRetry) all fit inside it, so it must outlast a PostgreSQL
+// failover: CloudNativePG needs about 20 s to promote a replica after the
+// primary crashes, and an insert that started just before the crash can
+// first spend up to the TCP user timeout (15 s) on the dead connection.
+// Derived when the step runs, not when the event is queued.
+//
+// During a graceful shutdown the writers get only what is left of
+// JANUS_SHUTDOWN_GRACE, and at least drainMinimum (cmd/janus), not this
+// whole budget; see the shutdown notes in the README.
+//
 // A variable only so a test that floods the writer on purpose can give a slow
 // machine more room; nothing in the product changes it.
-var usageWriteTimeout = 15 * time.Second
+var usageWriteTimeout = 45 * time.Second
 
 type usageItem struct {
 	ctx   context.Context // uncancelled request context (values only)
@@ -157,9 +167,11 @@ func (b *usageBatcher) flush(batch []usageItem) {
 	if err != nil {
 		// The batch is all-or-nothing; retry row by row so one bad event
 		// cannot take the rest of the batch with it.
+		// A batch lost with its connection may still have committed, so the
+		// individual writes must not insert a row that is already there.
 		b.log.Warn("batched usage write failed; retrying individually", "events", len(batch), "error", err.Error())
 		for _, it := range batch {
-			b.writeOne(it)
+			b.writeOneAfterBatch(it)
 		}
 		return
 	}
@@ -169,8 +181,18 @@ func (b *usageBatcher) flush(batch []usageItem) {
 }
 
 func (b *usageBatcher) writeOne(it usageItem) {
+	b.write(it, false)
+}
+
+// writeOneAfterBatch writes an event whose batch failed: the batch may have
+// committed before its connection dropped, so every attempt is idempotent.
+func (b *usageBatcher) writeOneAfterBatch(it usageItem) {
+	b.write(it, true)
+}
+
+func (b *usageBatcher) write(it usageItem, ambiguous bool) {
 	ctx, cancel := context.WithTimeout(it.ctx, usageWriteTimeout)
-	err := b.store.InsertUsageEvent(ctx, it.event)
+	err := insertUsageWithRetry(ctx, b.store, it.event, b.log, ambiguous)
 	cancel()
 	if err != nil {
 		b.log.ErrorContext(it.ctx, "write usage event", "error", err.Error(), "request_id", it.event.RequestID)
@@ -227,13 +249,19 @@ func (s *Server) writeUsage(parent context.Context, event *store.UsageEvent, log
 	}
 	go func() {
 		defer s.pending.Done()
+		// Connection-class failures (a PostgreSQL switchover) are retried
+		// within the same budget; see insertUsageWithRetry.
 		ctx, cancel := context.WithTimeout(base, usageWriteTimeout)
-		defer cancel()
-		if err := s.Store.InsertUsageEvent(ctx, event); err != nil {
+		if err := insertUsageWithRetry(ctx, s.Store, event, s.Logger, false); err != nil {
 			s.Logger.ErrorContext(ctx, logMsg, "error", err.Error(), "request_id", event.RequestID)
 		}
+		cancel()
 		if after != nil {
-			after(ctx)
+			// The follow-up work gets its own budget, as in performance
+			// mode, so retries above cannot starve quota accounting.
+			afterCtx, cancelAfter := context.WithTimeout(base, usageWriteTimeout)
+			defer cancelAfter()
+			after(afterCtx)
 		}
 	}()
 }

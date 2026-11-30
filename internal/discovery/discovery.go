@@ -49,8 +49,14 @@ type Service struct {
 	interval  time.Duration
 	failures  sync.Map // upstreamID -> int
 	lastRunAt time.Time
-	mu        sync.RWMutex
-	wake      chan struct{}
+	// retryAt, when later than the next scheduled run, holds the
+	// scheduler off after a run that could not list the upstreams (the
+	// database was unreachable): see failedRunBackoff.
+	retryAt time.Time
+	// failedRunBackoff overrides the wait after such a failed run (tests).
+	failedRunBackoff time.Duration
+	mu               sync.RWMutex
+	wake             chan struct{}
 	// clientFor, when set, returns the client for one upstream's discovery
 	// (the shared client with that upstream's header policy).
 	clientFor func(up *store.Upstream) *http.Client
@@ -89,6 +95,14 @@ func (s *Service) LastRun() time.Time {
 	return s.lastRunAt
 }
 
+// retryTime is the earliest time the scheduler may run again after a failed
+// run (zero when the last run did not fail).
+func (s *Service) retryTime() time.Time {
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+	return s.retryAt
+}
+
 // DefaultInterval is the environment-configured polling interval, before any
 // runtime override.
 func (s *Service) DefaultInterval() time.Duration { return s.interval }
@@ -124,11 +138,31 @@ func (s *Service) Reschedule() {
 	}
 }
 
+// DefaultFailedRunBackoff is how long the scheduler waits before trying
+// again after a run that could not even list the upstreams. Such a run ends
+// without updating LastRun (nothing was discovered), so without a wait of its
+// own the loop, which schedules from LastRun, would retry at once. While
+// database connection attempts fail fast (the connect pause after a
+// timeout), that was a hot loop: one replica logged over 400,000 lines in
+// four seconds during a PostgreSQL failover.
+const DefaultFailedRunBackoff = 30 * time.Second
+
+func (s *Service) failedBackoff() time.Duration {
+	if s.failedRunBackoff > 0 {
+		return s.failedRunBackoff
+	}
+	return DefaultFailedRunBackoff
+}
+
 // Run polls every enabled upstream once.
 func (s *Service) Run(ctx context.Context) []Result {
 	upstreams, err := s.store.ListUpstreams(ctx)
 	if err != nil {
-		s.logger.ErrorContext(ctx, "list upstreams for discovery", "error", err.Error())
+		backoff := s.failedBackoff()
+		s.logger.ErrorContext(ctx, "list upstreams for discovery", "error", err.Error(), "retry_in_seconds", backoff.Seconds())
+		s.mu.Lock()
+		s.retryAt = time.Now().UTC().Add(backoff)
+		s.mu.Unlock()
 		return nil
 	}
 	results := []Result{}
@@ -346,7 +380,11 @@ func (s *Service) Start(ctx context.Context, wg *sync.WaitGroup) {
 			// elapsed runs discovery immediately instead of restarting the
 			// wait, and a wake that lengthens it simply waits out the
 			// remainder of the new interval.
-			wait := time.Until(s.LastRun().Add(s.EffectiveInterval(ctx)))
+			next := s.LastRun().Add(s.EffectiveInterval(ctx))
+			if retry := s.retryTime(); retry.After(next) {
+				next = retry
+			}
+			wait := time.Until(next)
 			if wait < 0 {
 				wait = 0
 			}

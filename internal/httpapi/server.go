@@ -100,9 +100,12 @@ type Server struct {
 	// classifier model.
 	secgwOnce     sync.Once
 	secgwResolver *classifierResolver
-	tokenCache    sync.Map    // digest -> cachedToken
-	touched       sync.Map    // credential id -> time.Time of the last last_used_at write
-	configCache   configCache // hot-path configuration reads (see cache.go)
+	tokenCache    sync.Map // digest -> cachedToken
+	// principals remembers each credential's group and team context for
+	// database outages (principal_cache.go).
+	principals  principalCache
+	touched     sync.Map    // credential id -> time.Time of the last last_used_at write
+	configCache configCache // hot-path configuration reads (see cache.go)
 	// perfCache holds the read-time model performance rollups (60s TTL): a
 	// 14-day scan per catalog view is wasteful, and the figures are daily.
 	perfCache configCache
@@ -113,6 +116,10 @@ type Server struct {
 	// finished its own in-flight handlers. Without this a SIGTERM landing
 	// between the response and the async insert silently loses the event.
 	pending sync.WaitGroup
+	// streamCut is closed by CutStreams (streamCutSignal creates it).
+	streamCut     chan struct{}
+	streamCutInit sync.Once
+	streamCutOnce sync.Once
 	// benchRuns are this replica's running classifier benchmarks; Drain
 	// stops them so shutdown is not held for their ten-minute limit.
 	benchRuns benchmarkRuns
@@ -121,6 +128,11 @@ type Server struct {
 	// usage writer (nil in normal mode). See performance_mode.go.
 	Performance PerformanceMode
 	batcher     *usageBatcher
+
+	// draining is set once on SIGTERM (BeginDrain): /readyz answers 503 so
+	// the replica leaves the load balancer while it keeps serving, and
+	// responses ask clients to close their keep-alive connections.
+	draining atomic.Bool
 
 	// upstreamClient is the pooled client for every upstream call, tagged
 	// with the timeout set it was built for. The proxy compares that tag with
@@ -154,21 +166,37 @@ type cachedToken struct {
 	token    *store.Token
 	user     *store.User
 	cachedAt time.Time
+	// verifiedAt is the last time the database confirmed this token and
+	// its user as active (see tokenStaleGrace).
+	verifiedAt time.Time
 }
 
 // cachedServiceToken is the service-credential counterpart of cachedToken.
 // It carries no user because a service token has no owning principal.
 type cachedServiceToken struct {
-	token    *store.ServiceToken
-	cachedAt time.Time
+	token      *store.ServiceToken
+	cachedAt   time.Time
+	verifiedAt time.Time
 }
 
-// tokenCacheTTL bounds how long a revoked or disabled credential can keep
-// working on a replica other than the one that processed the revocation: the
-// revoking replica clears its own cache immediately (InvalidateTokenCache),
-// and every other replica re-reads the database within this TTL. Operators
-// who need faster cross-replica revocation can lower it at the cost of more
-// database reads on the proxy hot path.
+// tokenStaleGrace bounds how long a cached credential may still be honored
+// when the database cannot be read (a PostgreSQL switchover or failover),
+// counted from the last time the database confirmed it (every successful
+// re-read, including the one on each cache hit). It is shorter than
+// tokenCacheTTL, so riding out an outage never keeps a credential alive
+// longer than a cache entry already could; past it, the request gets a
+// retryable 503 (never a 401). A credential this replica saw revoked or
+// disabled is dropped from the cache at once, and a database answer of "not
+// found" is never overridden by a stale entry.
+const tokenStaleGrace = 30 * time.Second
+
+// tokenCacheTTL is how long an unused cache entry (digest -> token) lives.
+// Every cache hit re-reads the token row (and the user) by id, so revocation
+// and deactivation are seen on the next request on every replica, and a
+// successful re-read renews the entry: only an entry idle for the whole TTL
+// is reloaded by digest. An expired entry is not dropped before that reload
+// has an answer, so an unreachable database at expiry falls back to the
+// entry within tokenStaleGrace of its last confirmation, as on a cache hit.
 const tokenCacheTTL = 60 * time.Second
 
 // MetricsHandler serves Prometheus metrics and nothing else. It is mounted on
@@ -218,6 +246,7 @@ func (s *Server) Handler() http.Handler {
 
 func (s *Server) buildRouter() http.Handler {
 	r := chi.NewRouter()
+	r.Use(s.drainConnections)
 	r.Use(RequestContext())
 	r.Use(Recoverer())
 	cspMode := CSPReportOnly
@@ -409,11 +438,13 @@ func (s *Server) resolvePrincipal(next http.Handler) http.Handler {
 				case err != nil:
 					// Surface credential failures immediately on the proxy
 					// surface, exactly as user tokens do, so an unattended
-					// integration gets a precise 401 it can log and alert on.
+					// integration gets a precise 401 it can log and alert on
+					// (or a retryable 503 when the database is unreachable).
 					if strings.HasPrefix(r.URL.Path, "/v1/") || isGeminiNativePath(r.URL.Path) {
 						s.rejectCredential(w, r, err, started)
 						return
 					}
+					ctx = withAuthUnavailable(ctx, err)
 				default:
 					ctx = context.WithValue(ctx, ctxServiceToken, svc)
 					next.ServeHTTP(w, r.WithContext(ctx))
@@ -429,6 +460,7 @@ func (s *Server) resolvePrincipal(next http.Handler) http.Handler {
 						s.rejectCredential(w, r, err, started)
 						return
 					}
+					ctx = withAuthUnavailable(ctx, err)
 				default:
 					ctx = context.WithValue(ctx, ctxUser, user)
 					ctx = context.WithValue(ctx, ctxToken, token)
@@ -445,16 +477,29 @@ func (s *Server) resolvePrincipal(next http.Handler) http.Handler {
 				sctx = auth.WithBackground(ctx)
 			}
 			session, err := s.Sessions.Get(sctx, cookie.Value)
-			if err == nil {
-				if user, err := s.Store.UserByID(ctx, session.UserID); err == nil {
+			switch {
+			case err == nil:
+				user, uerr := s.Store.UserByID(ctx, session.UserID)
+				switch {
+				case uerr == nil:
 					ctx = context.WithValue(ctx, ctxUser, user)
 					ctx = context.WithValue(ctx, ctxSession, session)
+				case !errors.Is(uerr, store.ErrNotFound):
+					// The session is fine; the database is not. Route
+					// guards answer 503 instead of "you are not signed in",
+					// so the app does not drop the person to the sign-in
+					// page during a database switchover.
+					ctx = withAuthUnavailable(ctx, s.authBackendError(uerr))
 				}
-			} else {
+			case errors.Is(err, auth.ErrNoSession):
 				s.sessionEnded(r, err)
 				if te := (*auth.TimeoutError)(nil); errors.As(err, &te) {
 					w.Header().Set("X-Janus-Session-Ended", te.Reason)
 				}
+			default:
+				// The session store could not be read (database error):
+				// the session may be perfectly valid.
+				ctx = withAuthUnavailable(ctx, s.authBackendError(err))
 			}
 		}
 		next.ServeHTTP(w, r.WithContext(ctx))
@@ -484,10 +529,22 @@ func isAnthropicNativeRoute(path string) bool {
 // resolve. No usage_event is written (there is no principal to charge), so
 // the refusal is counted under janus_policy_rejections_total{code} and the
 // gateway request metrics, the same series a missing credential feeds.
+//
+// A credential that could not be checked because the database is unreachable
+// is not a policy decision: it is answered with ErrAuthUnavailable (503) and
+// counted in the gateway request metrics only.
 func (s *Server) rejectCredential(w http.ResponseWriter, r *http.Request, err error, started time.Time) {
 	var apiErr *APIError
-	if s.Metrics != nil && errors.As(err, &apiErr) {
-		s.Metrics.PolicyRejections.WithLabelValues(apiErr.Code).Inc()
+	if !errors.As(err, &apiErr) {
+		// Defensive: every credential path maps its errors to an APIError;
+		// anything else is a backend failure, never a 401.
+		apiErr = s.authBackendError(err)
+		err = apiErr
+	}
+	if s.Metrics != nil {
+		if apiErr.Status() != http.StatusServiceUnavailable {
+			s.Metrics.PolicyRejections.WithLabelValues(apiErr.Code).Inc()
+		}
 		s.Metrics.ObserveGateway("/v1/*", "", "", r.Method, apiErr.Status(), time.Since(started))
 	}
 	WriteError(w, r, err)
@@ -504,12 +561,17 @@ func serviceTokenCacheKey(digest string) string { return "svc|" + digest }
 // Revocation and expiry are re-checked on every call, including on cache
 // hits: a cached entry must not keep a revoked (on another replica) or
 // expired credential alive for the remainder of the TTL.
+//
+// Only a credential the database reports as unknown, revoked or expired is
+// refused with a 401. A database error is ErrAuthUnavailable (a retryable
+// 503), or the cached entry within tokenStaleGrace of its last confirmation.
 func (s *Server) resolveServiceToken(ctx context.Context, presented string) (*store.ServiceToken, error) {
 	if presented == "" {
 		return nil, ErrTokenInvalid("")
 	}
 	digest := store.HashToken(presented)
 	key := serviceTokenCacheKey(digest)
+	var expired *cachedServiceToken
 	if cached, ok := s.tokenCache.Load(key); ok {
 		entry := cached.(cachedServiceToken)
 		if time.Since(entry.cachedAt) < tokenCacheTTL {
@@ -518,33 +580,59 @@ func (s *Server) resolveServiceToken(ctx context.Context, presented string) (*st
 			// replica, as for user tokens: the cache only saves the digest
 			// lookup, the row itself is re-read on each use.
 			current, err := s.Store.ServiceTokenByID(ctx, entry.token.ID)
-			if err != nil || current.Revoked() {
+			switch {
+			case errors.Is(err, store.ErrNotFound):
+				s.tokenCache.Delete(key)
+				return nil, ErrTokenInvalid("This service token is no longer active.")
+			case err != nil:
+				if s.staleCredentialUsable(entry.verifiedAt) && !entry.token.Expired(time.Now().UTC()) {
+					s.logStaleCredential("service_token_id", entry.token.ID, err)
+					return entry.token, nil
+				}
+				return nil, s.authBackendError(err)
+			case current.Revoked():
 				s.tokenCache.Delete(key)
 				return nil, ErrTokenInvalid("This service token is no longer active.")
 			}
 			if current.Expired(time.Now().UTC()) {
 				return nil, ErrServiceTokenExpired(current.ExpiresAt)
 			}
+			// The row was just re-read: the entry is confirmed as of now,
+			// so an entry in active use never reaches tokenCacheTTL.
+			now := time.Now()
+			s.tokenCache.Store(key, cachedServiceToken{token: current, cachedAt: now, verifiedAt: now})
 			return current, nil
 		}
-		s.tokenCache.Delete(key)
+		// Expired: reload by digest below. The entry is kept (not deleted)
+		// until the database answers, so a reload that fails because the
+		// database is unreachable can still honor it within tokenStaleGrace
+		// of its last confirmation.
+		expired = &entry
 	}
 	s.Metrics.TokenCacheMisses.Inc()
 
 	svc, err := s.Store.ServiceTokenByDigest(ctx, digest)
 	if errors.Is(err, store.ErrNotFound) {
+		s.tokenCache.Delete(key)
 		return nil, ErrTokenInvalid("")
 	}
 	if err != nil {
-		return nil, err
+		if expired != nil && store.IsUnavailableError(err) && s.staleCredentialUsable(expired.verifiedAt) && !expired.token.Expired(time.Now().UTC()) {
+			s.logStaleCredential("service_token_id", expired.token.ID, err)
+			return expired.token, nil
+		}
+		return nil, s.authBackendError(err)
 	}
 	if svc.Revoked() {
+		s.tokenCache.Delete(key)
 		return nil, ErrTokenInvalid("This service token has been revoked. Ask a Janus administrator to issue a replacement.")
 	}
 	if svc.Expired(time.Now().UTC()) {
+		s.tokenCache.Delete(key)
 		return nil, ErrServiceTokenExpired(svc.ExpiresAt)
 	}
-	s.tokenCache.Store(key, cachedServiceToken{token: svc, cachedAt: time.Now()})
+	now := time.Now()
+	s.tokenCache.Store(key, cachedServiceToken{token: svc, cachedAt: now, verifiedAt: now})
 	if !s.shouldTouch("svc|" + svc.ID) {
 		return svc, nil
 	}
@@ -560,51 +648,90 @@ func (s *Server) resolveServiceToken(ctx context.Context, presented string) (*st
 
 // resolveToken validates a presented credential, using a short-lived cache to
 // keep the proxy hot path off the database.
+//
+// Only a token the database reports as unknown or revoked is a 401 (and a
+// deactivated owner a 403). A database error is ErrAuthUnavailable (a
+// retryable 503), or the cached entry within tokenStaleGrace of its last
+// confirmation, so a PostgreSQL switchover does not tell clients that their
+// valid token "is no longer active".
 func (s *Server) resolveToken(ctx context.Context, presented string) (*store.Token, *store.User, error) {
 	if presented == "" {
 		return nil, nil, ErrTokenInvalid("")
 	}
 	digest := store.HashToken(presented)
+	var expired *cachedToken
 	if cached, ok := s.tokenCache.Load(digest); ok {
 		entry := cached.(cachedToken)
 		if time.Since(entry.cachedAt) < tokenCacheTTL {
 			s.Metrics.TokenCacheHits.Inc()
 			// Revocation and SCIM deactivation must be immediate on every replica.
 			currentToken, err := s.Store.TokenByID(ctx, entry.token.ID)
-			if err != nil || currentToken.Revoked() {
+			switch {
+			case errors.Is(err, store.ErrNotFound):
+				s.tokenCache.Delete(digest)
+				return nil, nil, ErrTokenInvalid("This API token is no longer active.")
+			case err != nil:
+				return s.staleToken(entry, err)
+			case currentToken.Revoked():
+				s.tokenCache.Delete(digest)
 				return nil, nil, ErrTokenInvalid("This API token is no longer active.")
 			}
 			currentUser, err := s.Store.UserByID(ctx, entry.user.ID)
-			if err != nil {
+			switch {
+			case errors.Is(err, store.ErrNotFound):
+				s.tokenCache.Delete(digest)
 				return nil, nil, ErrTokenInvalid("")
-			}
-			if !currentUser.IsActive {
+			case err != nil:
+				return s.staleToken(entry, err)
+			case !currentUser.IsActive:
+				s.tokenCache.Delete(digest)
 				return nil, nil, ErrUserDisabled()
 			}
+			// Token and user were just re-read: the entry is confirmed as
+			// of now, so an entry in active use never reaches
+			// tokenCacheTTL and is always recently confirmed when an
+			// outage starts.
+			now := time.Now()
+			s.tokenCache.Store(digest, cachedToken{token: currentToken, user: currentUser, cachedAt: now, verifiedAt: now})
 			return currentToken, currentUser, nil
 		}
-		s.tokenCache.Delete(digest)
+		// Expired: reload by digest below. The entry is kept (not deleted)
+		// until the database answers, so a reload that fails because the
+		// database is unreachable can still honor it within tokenStaleGrace
+		// of its last confirmation (staleToken).
+		expired = &entry
 	}
 	s.Metrics.TokenCacheMisses.Inc()
 
 	token, err := s.Store.TokenByDigest(ctx, digest)
 	if errors.Is(err, store.ErrNotFound) {
+		s.tokenCache.Delete(digest)
 		return nil, nil, ErrTokenInvalid("")
 	}
 	if err != nil {
-		return nil, nil, err
+		return s.reloadFailed(expired, err)
 	}
 	if token.Revoked() {
+		s.tokenCache.Delete(digest)
 		return nil, nil, ErrTokenInvalid("This API token has been revoked. Generate a new one from the Janus tokens page.")
 	}
 	user, err := s.Store.UserByID(ctx, token.UserID)
-	if err != nil {
+	if errors.Is(err, store.ErrNotFound) {
+		s.tokenCache.Delete(digest)
 		return nil, nil, ErrTokenInvalid("")
 	}
+	if err != nil {
+		if expired != nil && expired.token.ID != token.ID {
+			expired = nil
+		}
+		return s.reloadFailed(expired, err)
+	}
 	if !user.IsActive {
+		s.tokenCache.Delete(digest)
 		return nil, nil, ErrUserDisabled()
 	}
-	s.tokenCache.Store(digest, cachedToken{token: token, user: user, cachedAt: time.Now()})
+	now := time.Now()
+	s.tokenCache.Store(digest, cachedToken{token: token, user: user, cachedAt: now, verifiedAt: now})
 	if !s.shouldTouch("tok|" + token.ID) {
 		return token, user, nil
 	}
@@ -616,6 +743,55 @@ func (s *Server) resolveToken(ctx context.Context, presented string) (*store.Tok
 		}
 	}()
 	return token, user, nil
+}
+
+// staleToken answers a cache hit whose re-read failed on a database error:
+// the cached token and user if the database confirmed them within
+// tokenStaleGrace, ErrAuthUnavailable otherwise. The entry stays cached, so
+// the next request re-checks as soon as the database answers again.
+func (s *Server) staleToken(entry cachedToken, err error) (*store.Token, *store.User, error) {
+	if s.staleCredentialUsable(entry.verifiedAt) {
+		s.logStaleCredential("token_id", entry.token.ID, err)
+		return entry.token, entry.user, nil
+	}
+	return nil, nil, s.authBackendError(err)
+}
+
+// reloadFailed answers a cache-miss reload that failed on a database error.
+// When the reload replaced an expired entry and the database is unreachable
+// (store.IsUnavailableError), the expired entry is honored by the same rule
+// as a cache hit (staleToken: within tokenStaleGrace of its last
+// confirmation). Without an expired entry, or for any other error, it is
+// ErrAuthUnavailable. A database that answered (not found, revoked,
+// disabled) never reaches this.
+func (s *Server) reloadFailed(expired *cachedToken, err error) (*store.Token, *store.User, error) {
+	if expired != nil && store.IsUnavailableError(err) {
+		return s.staleToken(*expired, err)
+	}
+	return nil, nil, s.authBackendError(err)
+}
+
+// staleCredentialUsable reports whether a cached credential last confirmed
+// at verifiedAt may still be honored while the database cannot be read.
+func (s *Server) staleCredentialUsable(verifiedAt time.Time) bool {
+	return !verifiedAt.IsZero() && time.Since(verifiedAt) < tokenStaleGrace
+}
+
+func (s *Server) logStaleCredential(idKey, id string, err error) {
+	if s.Logger != nil {
+		s.Logger.Warn("database unreachable; honoring recently verified cached credential",
+			idKey, id, "error", err.Error())
+	}
+}
+
+// authBackendError turns a database error met while checking a credential
+// into ErrAuthUnavailable (503 + Retry-After), logging the cause. It never
+// returns a 401: a lookup that failed says nothing about the credential.
+func (s *Server) authBackendError(err error) *APIError {
+	if s.Logger != nil {
+		s.Logger.Warn("credential check failed: database unavailable", "error", err.Error())
+	}
+	return ErrAuthUnavailable()
 }
 
 // touchInterval bounds last_used_at writes per credential per replica. When a
@@ -653,9 +829,57 @@ func (s *Server) Drain(ctx context.Context) error {
 	}
 }
 
+// CutStreams ends every proxied stream still being relayed, and every one
+// that starts later. main.go calls it when the shutdown grace period ran out
+// with streams still open (http.Server.Shutdown does not stop running
+// handlers; the process exiting would). Each stream sends the client an
+// in-band error and records its usage event with the tokens relayed so far;
+// Drain then waits for those writes. Idempotent.
+func (s *Server) CutStreams() {
+	ch := s.streamCutSignal()
+	s.streamCutOnce.Do(func() { close(ch) })
+}
+
+// streamCutSignal is closed by CutStreams.
+func (s *Server) streamCutSignal() chan struct{} {
+	s.streamCutInit.Do(func() { s.streamCut = make(chan struct{}) })
+	return s.streamCut
+}
+
+// BeginDrain marks this replica as shutting down. From now on /readyz answers
+// 503 (liveness /healthz is unaffected, so the kubelet does not restart the
+// pod) and every response carries "Connection: close", while requests are
+// otherwise served normally. main.go calls it on SIGTERM and then waits
+// JANUS_SHUTDOWN_DELAY before closing the listener, which gives Kubernetes
+// time to take the pod out of its endpoints before the port goes away.
+// Idempotent; there is no way back.
+func (s *Server) BeginDrain() {
+	s.draining.Store(true)
+}
+
+// Draining reports whether BeginDrain has been called.
+func (s *Server) Draining() bool {
+	return s.draining.Load()
+}
+
+// drainConnections asks keep-alive clients to reconnect once the replica is
+// draining: HTTP/1.1 closes the connection after the response and HTTP/2
+// sends GOAWAY. A client pinned to this pod (kube-proxy balances per
+// connection) then opens a new connection, which lands on a ready replica,
+// instead of reusing one that Shutdown is about to close under it.
+func (s *Server) drainConnections(next http.Handler) http.Handler {
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if s.draining.Load() {
+			w.Header().Set("Connection", "close")
+		}
+		next.ServeHTTP(w, r)
+	})
+}
+
 // InvalidateTokenCache drops cached credentials so a revocation takes effect at
 // once rather than after the cache TTL.
 func (s *Server) InvalidateTokenCache() {
+	s.principals.clear()
 	s.tokenCache.Range(func(k, _ any) bool {
 		s.tokenCache.Delete(k)
 		return true
@@ -691,7 +915,21 @@ func (s *Server) handleHealthz(w http.ResponseWriter, _ *http.Request) {
 //
 // /auth/health consumes the same OIDC.Healthy verdict, so the two never
 // disagree about the identity provider.
+//
+// Once the replica is draining (BeginDrain, on SIGTERM) the endpoint answers
+// 503 with "draining": true without running any check.
 func (s *Server) handleReadyz(w http.ResponseWriter, r *http.Request) {
+	// A draining replica is unready whatever its dependencies say, and the
+	// answer must be immediate: it is what takes the pod out of the
+	// Service endpoints during JANUS_SHUTDOWN_DELAY.
+	if s.draining.Load() {
+		WriteJSON(w, http.StatusServiceUnavailable, map[string]any{
+			"ready":    false,
+			"draining": true,
+			"checks":   map[string]any{"shutdown": map[string]any{"ok": false, "detail": "draining"}},
+		})
+		return
+	}
 	ctx, cancel := context.WithTimeout(r.Context(), 3*time.Second)
 	defer cancel()
 

@@ -221,7 +221,9 @@ func (s *Server) mediaJobCall(ctx context.Context, ep endpoints.Endpoint, ownerT
 		return func(w http.ResponseWriter, r *http.Request) { WriteError(w, r, errObjectNotFound(ep.Family)) }, modelName
 	}
 	if err != nil {
-		return func(w http.ResponseWriter, r *http.Request) { WriteError(w, r, ErrInternal()) }, modelName
+		return func(w http.ResponseWriter, r *http.Request) {
+			WriteError(w, r, s.lookupError(r.Context(), "media job", err))
+		}, modelName
 	}
 	return func(w http.ResponseWriter, r *http.Request) { s.serveMediaJob(w, r, ep, job) }, job.RequestedModel
 }
@@ -261,7 +263,7 @@ func (s *Server) serveMediaJobList(w http.ResponseWriter, r *http.Request, owner
 	ctx := r.Context()
 	jobs, err := s.Store.MediaJobsForOwner(ctx, ownerType, ownerID, store.MediaKindVideo, nil, 100)
 	if err != nil {
-		WriteError(w, r, ErrInternal())
+		WriteError(w, r, s.lookupError(ctx, "media jobs", err))
 		return
 	}
 	data := make([]map[string]any, 0, len(jobs))
@@ -294,7 +296,7 @@ func (s *Server) serveMediaJobContent(w http.ResponseWriter, r *http.Request, jo
 			return
 		}
 		if err != nil {
-			WriteError(w, r, ErrInternal())
+			WriteError(w, r, s.lookupError(ctx, "media file", err))
 			return
 		}
 		data, err := s.readMediaFile(ctx, f)
@@ -353,7 +355,7 @@ func (s *Server) deleteMediaJob(w http.ResponseWriter, r *http.Request, job *sto
 		}
 	}
 	if err := s.Store.MarkMediaJobDeleted(ctx, job.ID); err != nil {
-		WriteError(w, r, ErrInternal())
+		WriteError(w, r, s.lookupError(ctx, "media job delete", err))
 		return
 	}
 	WriteJSON(w, http.StatusOK, map[string]any{"id": job.ID, "object": "video.deleted", "deleted": true})

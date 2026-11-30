@@ -5,7 +5,7 @@ nameOverride: ""
 fullnameOverride: ""
 image:
   repository: ghcr.io/torvanis/janus
-  tag: "2026.11.3"
+  tag: "2026.11.4"
   digest: sha256:f80c8542effdcb59a4615bfc8118dc19834690be3cc2311935449940bcedae47
   pullPolicy: IfNotPresent
 imagePullSecrets: []
@@ -30,7 +30,7 @@ database:
   # Bound on each new PostgreSQL connection attempt, in seconds
   # (JANUS_DB_CONNECT_TIMEOUT, 1-120). null leaves it out, and the gateway
   # uses its own default (5 s). Applies to bundled and external PostgreSQL.
-  # Needs a gateway release that reads JANUS_DB_CONNECT_TIMEOUT (see README).
+  # Read by Janus 2026.11.4 and later (see README).
   connectTimeoutSeconds: null
 postgresql:
   enabled: true
@@ -116,8 +116,8 @@ lifecycle:
   # Kubernetes >= 1.30. 0 = off.
   preStopSleepSeconds: 0
 # Gateway shutdown timing. null leaves the variable out and keeps the
-# gateway's default. Needs a gateway release that reads these variables (see
-# README "High availability with CloudNativePG").
+# gateway's default. Read by Janus 2026.11.4 and later (see README
+# "High availability with CloudNativePG").
 shutdown:
   # JANUS_SHUTDOWN_DELAY: seconds the gateway keeps serving after SIGTERM with
   # /readyz already 503, so endpoints and the ingress stop routing to it

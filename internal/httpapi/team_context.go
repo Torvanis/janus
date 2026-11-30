@@ -36,6 +36,7 @@ func (s *Server) handleSetActiveTeam(w http.ResponseWriter, r *http.Request) {
 		WriteError(w, r, err)
 		return
 	}
+	s.principals.forgetSession(session.ID)
 	s.audit(r, "active_team_changed", "team", body.TeamID, nil, nil)
 	WriteJSON(w, 200, map[string]any{"active_team_id": body.TeamID})
 }

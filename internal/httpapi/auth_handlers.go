@@ -388,9 +388,9 @@ func deriveName(email string) string {
 	return strings.Join(words, " ")
 }
 
-// principalContext returns the caller's identity plus their group and team ids,
-// which nearly every authorization decision needs.
-func (s *Server) principalContext(ctx context.Context, user *store.User) (groupIDs []string, teamIDs []string, err error) {
+// loadPrincipalContext reads the caller's group and team ids from the
+// database; principalContext wraps it with the outage fallback.
+func (s *Server) loadPrincipalContext(ctx context.Context, user *store.User) (groupIDs []string, teamIDs []string, err error) {
 	groupIDs, err = s.Store.GroupIDsForUser(ctx, user.ID)
 	if err != nil {
 		return nil, nil, err

@@ -43,17 +43,17 @@ to every client.
 
 Product information and licensing: [janusedge.com](https://janusedge.com).
 
-## Release 2026.11.3
+## Release 2026.11.4
 
-Versions use **YEAR.MONTH.RELEASE_NUMBER**. The release tag is `v2026.11.3`.
+Versions use **YEAR.MONTH.RELEASE_NUMBER**. The release tag is `v2026.11.4`.
 
 - [Releases and downloads](https://github.com/torvanis/janus/releases)
-- Container: `ghcr.io/torvanis/janus:2026.11.3` (public, Linux amd64/arm64); alternatively build locally using the Dockerfile below.
-- [Linux server installer and architecture archives](https://github.com/Torvanis/janus/releases/tag/v2026.11.3): see [Install on a Linux server](#install-on-a-linux-server)
+- Container: `ghcr.io/torvanis/janus:2026.11.4` (public, Linux amd64/arm64); alternatively build locally using the Dockerfile below.
+- [Linux server installer and architecture archives](https://github.com/Torvanis/janus/releases/tag/v2026.11.4): see [Install on a Linux server](#install-on-a-linux-server)
 - [Helm chart installation guide](charts/janus-helm-chart/README.md): bundled single-instance PostgreSQL by default, existing PostgreSQL, or SQLite **for evaluation only**.
-- [Download Helm chart 2026.11.3](https://github.com/Torvanis/janus/releases/download/v2026.11.3/janus-helm-chart-2026.11.3.tgz)
-- Offline container images for air-gapped installs: `janus-container-image-2026.11.3-linux-amd64.tar` and `janus-container-image-2026.11.3-linux-arm64.tar` on the [release page](https://github.com/Torvanis/janus/releases/tag/v2026.11.3) (`docker load -i` or `podman load -i`).
-- **Janus FIPS edition** (Business): `ghcr.io/torvanis/janus:2026.11.3-fips`, plus `janus-fips_2026.11.3_linux_<arch>.tar.gz` and `janus-fips-container-image-2026.11.3-linux-<arch>.tar` on the release page. See [FIPS edition and STIG profile](#fips-edition-and-stig-profile).
+- [Download Helm chart 2026.11.4](https://github.com/Torvanis/janus/releases/download/v2026.11.4/janus-helm-chart-2026.11.4.tgz)
+- Offline container images for air-gapped installs: `janus-container-image-2026.11.4-linux-amd64.tar` and `janus-container-image-2026.11.4-linux-arm64.tar` on the [release page](https://github.com/Torvanis/janus/releases/tag/v2026.11.4) (`docker load -i` or `podman load -i`).
+- **Janus FIPS edition** (Business): `ghcr.io/torvanis/janus:2026.11.4-fips`, plus `janus-fips_2026.11.4_linux_<arch>.tar.gz` and `janus-fips-container-image-2026.11.4-linux-<arch>.tar` on the release page. See [FIPS edition and STIG profile](#fips-edition-and-stig-profile).
 - [Release notes](CHANGELOG.md)
 
 Use a versioned image or an immutable digest rather than an unpinned tag.
@@ -64,7 +64,7 @@ On any systemd distribution (tested on Ubuntu 24.04 and Rocky Linux 9) with
 Python 3.9+ and openssl:
 
 ```sh
-curl -fLO https://github.com/Torvanis/janus/releases/download/v2026.11.3/install.py
+curl -fLO https://github.com/Torvanis/janus/releases/download/v2026.11.4/install.py
 sudo python3 install.py --admin-email you@example.com --hostname ai.example.com
 ```
 
@@ -82,11 +82,11 @@ PostgreSQL and offline installation: [deploy/README.md](deploy/README.md#linux-s
 
 ## Quick start with a container
 
-Requires Docker and OpenSSL. Pull `ghcr.io/torvanis/janus:2026.11.3` or build
+Requires Docker and OpenSSL. Pull `ghcr.io/torvanis/janus:2026.11.4` or build
 the image from a checkout of this release (see Build from source):
 
 ```sh
-docker build -t janus:2026.11.3 .
+docker build -t janus:2026.11.4 .
 ```
 
 This starts a **local evaluation** instance;
@@ -105,7 +105,7 @@ docker run -d --name janus \
   --env-file janus.env \
   -e JANUS_PUBLIC_URL=http://localhost:8080 \
   -v janus-data:/data \
-  janus:2026.11.3
+  janus:2026.11.4
 ```
 
 Open **http://localhost:8080** and create the first administrator. There is no
@@ -161,6 +161,9 @@ Janus reads configuration from environment variables. Common settings:
 | `JANUS_PRICE_CATALOG_KEYS` | Extra trusted Ed25519 public keys for catalogs you sign yourself, base64, comma-separated. `janus-price-catalog` (in `cmd/`) builds, signs and verifies catalogs. |
 | `JANUS_PERFORMANCE_MODE` | Business: batch usage writes for the busiest gateways (see below). Defaults to `false`. |
 | `JANUS_DB_MAX_CONNS` | PostgreSQL connections per replica; defaults to 25. Keep replicas × this well under the server's `max_connections`. |
+| `JANUS_DB_CONNECT_TIMEOUT` | Bound on each new PostgreSQL connection attempt, TLS and sign-in included (a duration such as `5s`, 1s–2m); defaults to 5s, so replicas reach a new primary within seconds after a failover. A `connect_timeout` in `JANUS_DATABASE_URL` or `PGCONNECT_TIMEOUT` takes precedence. While the database is unreachable, callers seen in the last 30 seconds keep working from cached credentials and configuration; anything else gets 503 with `Retry-After` (never 401), and usage writes are retried for up to 45 seconds. |
+| `JANUS_SHUTDOWN_DELAY` | How long the gateway keeps serving after SIGTERM with `/readyz` already answering 503 (`"draining": true`), so load balancers stop routing to it before its port closes; defaults to 0 (at most 5m). On Kubernetes with several replicas, about 10s. A second signal ends it early. |
+| `JANUS_SHUTDOWN_GRACE` | How long in-flight requests and streams may run after the listener closes; defaults to 30s (at most 1h). The usage writers then get what is left of it, at least 5s. Keep the pod's `terminationGracePeriodSeconds` above delay + grace + 5s (for example 50 for a 10s delay). |
 | `JANUS_REPORT_WORKERS` | Report runs this replica executes at once; defaults to 1. `0` means this replica runs no reports (when separate report-worker replicas do). |
 | `JANUS_REPORT_MAX_CONCURRENT`, `JANUS_REPORT_SCHEDULE_SLOTS` | Report runs executing at once across every replica (defaults to 2, enforced in the database; set the same value everywhere), and how many of those slots prefer scheduled reports (defaults to 1; at least one slot always stays for reports started by hand). |
 | `JANUS_REPORT_RUN_TIMEOUT`, `JANUS_REPORT_EXPORT_TTL` | Longest time one report run may take before it fails (defaults to `10m`; 30s to 24h), and how long a saved report export is kept (defaults to `720h`; 1h to 366 days). |
@@ -204,11 +207,11 @@ prints the edition, the module and the features it restricts. It needs a
 Business, Enterprise or trial license and PostgreSQL (it refuses SQLite).
 
 ```bash
-docker run --rm ghcr.io/torvanis/janus:2026.11.3-fips --fips-status
+docker run --rm ghcr.io/torvanis/janus:2026.11.4-fips --fips-status
 make build-fips            # from source: GOFIPS140=v1.0.0, -tags fips
 ```
 
-With Helm: `--set image.tag=2026.11.3-fips --set image.digest=` (or that
+With Helm: `--set image.tag=2026.11.4-fips --set image.digest=` (or that
 image's digest).
 
 `JANUS_STIG_PROFILE=true` (either edition, Business) applies the documented
@@ -253,7 +256,7 @@ recorded in the Go module files and `web/package-lock.json`.
 ```sh
 git clone https://github.com/torvanis/janus.git
 cd janus
-git checkout v2026.11.3
+git checkout v2026.11.4
 make web-deps
 make verify
 make build

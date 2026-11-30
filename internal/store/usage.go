@@ -92,6 +92,44 @@ func (s *Store) insertUsageEvent(ctx context.Context, e *UsageEvent) error {
 	})
 }
 
+// InsertUsageEventIfAbsent writes a metering record unless a row with the same
+// ID already exists, and reports whether it wrote one. It is the retry form of
+// InsertUsageEvent: when an earlier attempt failed on a lost connection the
+// commit may or may not have happened, and re-running a plain INSERT would
+// either fail on the primary key or, worse, be retried with a new ID and count
+// the request twice. The event's ID is fixed before the first attempt, so
+// "already there" means that attempt committed; usage_event and its reporting
+// snapshot are written in one transaction, so the snapshot exists too.
+func (s *Store) InsertUsageEventIfAbsent(ctx context.Context, e *UsageEvent) (bool, error) {
+	if e.ID == "" {
+		e.ID = NewID()
+	}
+	if e.CreatedAt.IsZero() {
+		e.CreatedAt = nowUTC()
+	}
+	inserted := false
+	err := s.writeTx(ctx, func(s *Store) error {
+		args := usageArgs(e)
+		res, err := s.runner(ctx).ExecContext(ctx, s.rebind(`INSERT INTO usage_event (`+usageColumns+`) VALUES (`+placeholders(len(args))+`) ON CONFLICT (id) DO NOTHING`), args...)
+		if err != nil {
+			return fmt.Errorf("exec: %w", err)
+		}
+		n, err := res.RowsAffected()
+		if err != nil {
+			return fmt.Errorf("rows affected: %w", err)
+		}
+		if n == 0 {
+			return nil
+		}
+		inserted = true
+		return s.insertReportingFact(ctx, e)
+	})
+	if err != nil {
+		return false, err
+	}
+	return inserted, nil
+}
+
 // usageBatchRows bounds one multi-row INSERT: 58 columns x 200 rows stays far
 // below PostgreSQL's 65535 and SQLite's 32766 bind-parameter limits.
 const usageBatchRows = 200
@@ -1061,7 +1099,7 @@ func (s *Store) SumMetricSince(ctx context.Context, subjectType, subjectID, mode
 // PurgeUsageEvents deletes metering records older than the retention window.
 func (s *Store) PurgeUsageEvents(ctx context.Context, before time.Time) (int64, error) {
 	var n int64
-	err := s.modelTx(ctx, func(s *Store) error {
+	err := s.writeTx(ctx, func(s *Store) error {
 		res, err := s.tx.ExecContext(ctx, s.rebind(`DELETE FROM usage_event WHERE created_at < ?`), FormatTime(before))
 		if err != nil {
 			return err

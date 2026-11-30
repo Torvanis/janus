@@ -62,10 +62,10 @@ describe('generated changelog (gen-docs.mjs)', () => {
   it('ends the public history with the initial public release and leads with the newest', () => {
     expect(CHANGELOG.length).toBeGreaterThanOrEqual(2);
     const latest = CHANGELOG[0];
-    expect(latest?.version).toBe('2026.11.3');
-    expect(latest?.date).toBe('2026-11-29');
-    expect(JSON.stringify(latest)).toContain('AI subscription tools go through Janus');
-    expect(JSON.stringify(latest)).toContain('Reports, rebuilt for large organizations');
+    expect(latest?.version).toBe('2026.11.4');
+    expect(latest?.date).toBe('2026-11-30');
+    expect(JSON.stringify(latest)).toContain('Several gateway replicas ride out restarts and database failovers');
+    expect(JSON.stringify(latest)).toContain('A database outage is a retryable 503, never a sign-out');
     const release = CHANGELOG[CHANGELOG.length - 1];
     expect(release?.version).toBe('2026.9.1');
     expect(release?.date).toBe('2026-09-20');

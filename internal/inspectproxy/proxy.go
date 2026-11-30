@@ -53,7 +53,14 @@ func (p Principal) logID() string {
 }
 
 // Authenticator validates the Janus API key from Proxy-Authorization.
+// It returns an error wrapping ErrAuthUnavailable when the key could not be
+// checked at all (the database is unreachable), so the proxy answers with a
+// retryable 503 instead of asking for credentials again.
 type Authenticator func(ctx context.Context, presented string) (Principal, error)
+
+// ErrAuthUnavailable marks an Authenticator failure that says nothing about
+// the presented key: the credential store could not be read.
+var ErrAuthUnavailable = errors.New("inspect proxy: credential check unavailable")
 
 // Recorder stores one observed call. *store.Store implements it.
 type Recorder interface {
@@ -244,7 +251,12 @@ func (p *Proxy) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	clientIP, _, _ := net.SplitHostPort(r.RemoteAddr)
-	principal, ok := p.authenticate(r)
+	principal, ok, unavailable := p.authenticate(r)
+	if unavailable {
+		w.Header().Set("Retry-After", "2")
+		http.Error(w, "Janus inspecting proxy: credentials cannot be checked right now (database unreachable); retry in a few seconds", http.StatusServiceUnavailable)
+		return
+	}
 	if !ok {
 		w.Header().Set("Proxy-Authenticate", `Basic realm="Janus", charset="UTF-8"`)
 		http.Error(w, "Janus inspecting proxy: a valid Janus API key is required as the proxy password", http.StatusProxyAuthRequired)
@@ -277,17 +289,18 @@ func (p *Proxy) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 // authenticate reads Proxy-Authorization: Basic with the Janus API key as
 // the password (the user name is ignored; a key in the user name with an
 // empty password is accepted too). The presented value is never logged.
-func (p *Proxy) authenticate(r *http.Request) (Principal, bool) {
+// unavailable is true when the key could not be checked (ErrAuthUnavailable).
+func (p *Proxy) authenticate(r *http.Request) (principal Principal, ok, unavailable bool) {
 	raw := r.Header.Get("Proxy-Authorization")
 	scheme, encoded, found := strings.Cut(raw, " ")
 	if !found || !strings.EqualFold(scheme, "Basic") {
 		p.log.Info("inspect proxy auth refused", "reason", "missing", "remote", r.RemoteAddr)
-		return Principal{}, false
+		return Principal{}, false, false
 	}
 	decoded, err := base64.StdEncoding.DecodeString(strings.TrimSpace(encoded))
 	if err != nil {
 		p.log.Info("inspect proxy auth refused", "reason", "malformed", "remote", r.RemoteAddr)
-		return Principal{}, false
+		return Principal{}, false, false
 	}
 	user, pass, _ := strings.Cut(string(decoded), ":")
 	key := pass
@@ -296,14 +309,18 @@ func (p *Proxy) authenticate(r *http.Request) (Principal, bool) {
 	}
 	if key == "" {
 		p.log.Info("inspect proxy auth refused", "reason", "empty_key", "remote", r.RemoteAddr)
-		return Principal{}, false
+		return Principal{}, false, false
 	}
-	principal, err := p.opts.Authenticate(r.Context(), key)
+	got, err := p.opts.Authenticate(r.Context(), key)
+	if errors.Is(err, ErrAuthUnavailable) {
+		p.log.Warn("inspect proxy auth unavailable", "reason", "database_unreachable", "remote", r.RemoteAddr)
+		return Principal{}, false, true
+	}
 	if err != nil {
 		p.log.Info("inspect proxy auth refused", "reason", "invalid_key", "remote", r.RemoteAddr)
-		return Principal{}, false
+		return Principal{}, false, false
 	}
-	return principal, true
+	return got, true, false
 }
 
 func splitTarget(hostport string) (host, port string, err error) {

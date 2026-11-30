@@ -1,8 +1,8 @@
 #!/usr/bin/env bash
 set -euo pipefail
 cd "$(dirname "$0")/.."
-VERSION=${VERSION:-2026.11.3}
-BUILD_DATE=${BUILD_DATE:-2026-11-29}
+VERSION=${VERSION:-2026.11.4}
+BUILD_DATE=${BUILD_DATE:-2026-11-30}
 GO=${GO:-go}
 OUTPUT=${OUTPUT:-bin/janus}
 # EDITION=fips builds the Janus FIPS edition: the Go Cryptographic Module

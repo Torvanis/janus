@@ -60,19 +60,53 @@ func (c *configCache) invalidate() {
 	})
 }
 
+// configStaleGrace is how long past its TTL an expired entry may still be
+// served when reloading it fails because the database is unreachable (a
+// PostgreSQL primary failover). It matches tokenStaleGrace: the outage
+// fallback never extends one replica's view of configuration further than
+// it extends the credentials themselves. Writes are impossible while the
+// database is down, so the only change this can miss is one made on another
+// replica within the last TTL before the outage.
+const configStaleGrace = tokenStaleGrace
+
 // cachedRead returns the cached value for key when fresh, otherwise calls load
 // and caches the result. Load errors are returned as-is and never cached, so a
-// transient database failure does not pin a zero value for a TTL.
+// transient database failure does not pin a zero value for a TTL. When the
+// load fails because the database is unreachable (store.IsUnavailableError),
+// an entry that expired less than configStaleGrace ago is returned instead.
+// Invalidation deletes entries, so nothing an admin write invalidated on this
+// replica is ever served this way.
 func cachedRead[T any](c *configCache, key string, load func() (T, error)) (T, error) {
+	return cachedReadIf(c, key, nil, load)
+}
+
+// cachedReadIf is cachedRead with a currency check: an entry for which
+// current returns false is never served as fresh (it is reloaded), but it
+// still stands in for a reload that fails because the database is
+// unreachable, within the same configStaleGrace. A nil current accepts every
+// entry.
+func cachedReadIf[T any](c *configCache, key string, current func(T) bool, load func() (T, error)) (T, error) {
+	var stale *T
 	if v, ok := c.entries.Load(key); ok {
 		entry := v.(configCacheEntry)
-		if time.Since(entry.cachedAt) < c.effectiveTTL() {
-			return entry.value.(T), nil
+		value, typed := entry.value.(T)
+		age := time.Since(entry.cachedAt)
+		switch {
+		case !typed:
+			c.entries.Delete(key)
+		case age < c.effectiveTTL() && (current == nil || current(value)):
+			return value, nil
+		case age < c.effectiveTTL()+configStaleGrace:
+			stale = &value
+		default:
+			c.entries.Delete(key)
 		}
-		c.entries.Delete(key)
 	}
 	value, err := load()
 	if err != nil {
+		if stale != nil && store.IsUnavailableError(err) {
+			return *stale, nil
+		}
 		var zero T
 		return zero, err
 	}
@@ -80,10 +114,38 @@ func cachedRead[T any](c *configCache, key string, load func() (T, error)) (T, e
 	return value, nil
 }
 
+// fallbackRead always calls load: it is not a cache, the database stays the
+// source of truth on every call. It only remembers the last successful
+// result, so that when load fails because the database is unreachable a
+// result loaded less than configStaleGrace ago can be returned instead. Use
+// it for hot-path reads that must reflect a change at once on every replica
+// in normal operation but need not fail a request during a primary
+// switchover. Invalidation (InvalidateConfigCache) drops the remembered
+// results with the rest of the cache.
+func fallbackRead[T any](c *configCache, key string, load func() (T, error)) (T, error) {
+	key = "fallback|" + key
+	value, err := load()
+	if err == nil {
+		c.entries.Store(key, configCacheEntry{value: value, cachedAt: time.Now()})
+		return value, nil
+	}
+	if store.IsUnavailableError(err) {
+		if v, ok := c.entries.Load(key); ok {
+			entry := v.(configCacheEntry)
+			if remembered, typed := entry.value.(T); typed && time.Since(entry.cachedAt) < configStaleGrace {
+				return remembered, nil
+			}
+		}
+	}
+	var zero T
+	return zero, err
+}
+
 // InvalidateConfigCache drops cached hot-path configuration so an admin write
 // takes effect on this replica at once rather than after the cache TTL.
 func (s *Server) InvalidateConfigCache() {
 	s.configCache.invalidate()
+	s.principals.clear()
 }
 
 // invalidateQuotaRules drops this replica's cached quota rule lists after a
@@ -199,7 +261,12 @@ func (s *Server) cachedGrantedModelIDs(ctx context.Context, userID string, group
 // user can never read each other's grant set.
 func (s *Server) cachedGrantedIDs(ctx context.Context, subject store.GrantSubject) (map[string]string, error) {
 	if subject.TeamID != "" {
-		return s.Store.GrantedIDsFor(ctx, subject)
+		// Team grants are read fresh on every request; only the outage
+		// fallback remembers them, per user, team and group set.
+		key := "grants|team|" + subject.TeamID + "|" + subject.UserID + "|" + subject.ServiceTokenID + "|" + strings.Join(subject.GroupIDs, ",")
+		return fallbackRead(&s.configCache, key, func() (map[string]string, error) {
+			return s.Store.GrantedIDsFor(ctx, subject)
+		})
 	}
 	if subject.IsServiceToken() {
 		key := "grants|svc|" + subject.ServiceTokenID
@@ -210,10 +277,31 @@ func (s *Server) cachedGrantedIDs(ctx context.Context, subject store.GrantSubjec
 	return s.cachedGrantedModelIDs(ctx, subject.UserID, subject.GroupIDs)
 }
 
+// cachedUpstreamByID reads the upstream row a resolved model points at,
+// fresh within the config-cache TTL. When the database is unreachable the
+// expired entry is served within configStaleGrace past its TTL (cachedRead,
+// the same outage fallback the model resolution has), so a primary failover
+// does not become 503 upstream.unavailable for a provider that is up.
+// Callers map a remaining error with upstreamLookupError.
 func (s *Server) cachedUpstreamByID(ctx context.Context, id string) (*store.Upstream, error) {
 	return cachedRead(&s.configCache, "upstream|"+id, func() (*store.Upstream, error) {
 		return s.Store.UpstreamByID(ctx, id)
 	})
+}
+
+// upstreamLookupError maps a failed upstream-row lookup on the proxy path,
+// logging the cause: a database that cannot be reached is the retryable
+// database 503 (ErrDatabaseUnavailable, Retry-After), not a claim that the
+// provider is down; a row that is gone is upstream.unavailable; anything else
+// is upstream.unavailable too, with the error logged.
+func (s *Server) upstreamLookupError(ctx context.Context, upstreamName string, err error) *APIError {
+	if store.IsUnavailableError(err) {
+		return s.databaseUnavailable(ctx, "upstream", err)
+	}
+	if s.Logger != nil {
+		s.Logger.ErrorContext(ctx, "upstream lookup failed", "upstream", upstreamName, "error", err.Error(), "request_id", RequestIDFrom(ctx))
+	}
+	return ErrUpstreamUnavailable(upstreamName)
 }
 
 // cachedRates carries the rate card resolved for a model. A scheduled rate
@@ -251,20 +339,28 @@ func (s *Server) cachedRateCard(ctx context.Context, modelID string) cachedRates
 }
 
 // Revision tags invalidate model and billing caches after scheduled discovery.
-// A load that finishes after a write keeps its old tag and is discarded by the
+// A load that finishes after a write keeps its old tag and is reloaded by the
 // next read, so it cannot undo invalidation by repopulating an old value.
 type modelRevisionCache[T any] struct {
 	revision uint64
 	value    T
 }
 
+// cachedModelRead is cachedRead for catalog data tagged with the store's
+// model revision: an entry from an older revision is reloaded rather than
+// served as fresh. It is not deleted, though: when the reload fails because
+// the database is unreachable, it is still served within configStaleGrace,
+// exactly like an expired entry. The revision moves on any catalog write in
+// this process (scheduled discovery, stale marking), and deleting on a
+// mismatch left the proxy's model resolution with nothing to fall back on in
+// an outage that began shortly after one, which is what turned planned
+// PostgreSQL switchovers into 503s in failover testing. Admin writes on this replica
+// still delete the entries they affect (InvalidateConfigCache,
+// InvalidateResolvedModelCache), so a change made here is never undone by
+// this fallback; a change made on another replica can be missed for at most
+// configStaleGrace more, the bound every other cached read already has.
 func cachedModelRead[T any](cache *configCache, revision uint64, key string, load func() (T, error)) (T, error) {
-	if v, ok := cache.entries.Load(key); ok {
-		if entry, ok := v.(configCacheEntry).value.(modelRevisionCache[T]); !ok || entry.revision != revision {
-			cache.entries.Delete(key)
-		}
-	}
-	entry, err := cachedRead(cache, key, func() (modelRevisionCache[T], error) {
+	entry, err := cachedReadIf(cache, key, func(e modelRevisionCache[T]) bool { return e.revision == revision }, func() (modelRevisionCache[T], error) {
 		value, err := load()
 		return modelRevisionCache[T]{revision: revision, value: value}, err
 	})

@@ -172,7 +172,7 @@ func (s *Store) ReportDefinitionRevisionByNumber(ctx context.Context, reportID s
 // (ErrReportConflict).
 func (s *Store) RestoreReportDefinitionRevision(ctx context.Context, reportID string, n, expectedCurrent int, authorID string) (*ReportDefinition, error) {
 	var out *ReportDefinition
-	err := s.modelTx(ctx, func(tx *Store) error {
+	err := s.writeTx(ctx, func(tx *Store) error {
 		cur, err := tx.ReportDefinitionByID(ctx, reportID)
 		if err != nil {
 			return err
@@ -377,7 +377,7 @@ func (s *Store) purgeOldReportRuns(ctx context.Context, now time.Time, runDays i
 	}
 	cutoff := FormatTime(now.Add(-time.Duration(runDays) * 24 * time.Hour))
 	deleted := 0
-	err := s.modelTx(ctx, func(tx *Store) error {
+	err := s.writeTx(ctx, func(tx *Store) error {
 		ids := []string{}
 		rows, err := tx.query(ctx, `SELECT id FROM report_run r WHERE created_at<? AND status NOT IN ('queued','running') AND NOT EXISTS (SELECT 1 FROM report_export e WHERE e.run_id=r.id AND e.storage_key<>'') ORDER BY created_at LIMIT ?`, cutoff, reportRunPurgeBatch)
 		if err != nil {

@@ -138,7 +138,7 @@ func (s *Store) SaveReportDefinitionBy(ctx context.Context, v *ReportDefinition,
 	now := time.Now().UTC()
 	if v.ID == "" {
 		id := NewID()
-		err = s.modelTx(ctx, func(tx *Store) error {
+		err = s.writeTx(ctx, func(tx *Store) error {
 			if err := tx.exec(ctx, `INSERT INTO report_definition(id,owner_user_id,definition_json,shared,revision,created_at,updated_at) VALUES (?,?,?,?,1,?,?)`, id, v.OwnerUserID, string(b), boolInt(v.Shared), FormatTime(now), FormatTime(now)); err != nil {
 				return err
 			}
@@ -153,7 +153,7 @@ func (s *Store) SaveReportDefinitionBy(ctx context.Context, v *ReportDefinition,
 		return reportError(err)
 	}
 	var revision int
-	err = s.modelTx(ctx, func(tx *Store) error {
+	err = s.writeTx(ctx, func(tx *Store) error {
 		if err := tx.queryRow(ctx, `UPDATE report_definition SET definition_json=?,shared=?,revision=revision+1,updated_at=? WHERE id=? AND owner_user_id=? AND revision=? RETURNING revision`, string(b), boolInt(v.Shared), FormatTime(now), v.ID, v.OwnerUserID, v.Revision).Scan(&revision); err != nil {
 			if errors.Is(err, sql.ErrNoRows) {
 				return ErrReportConflict
@@ -207,7 +207,7 @@ func (s *Store) ListReportDefinitions(ctx context.Context) ([]ReportDefinition, 
 	return out, reportError(rows.Err())
 }
 func (s *Store) DeleteReportDefinition(ctx context.Context, id string) error {
-	return reportError(s.modelTx(ctx, func(tx *Store) error {
+	return reportError(s.writeTx(ctx, func(tx *Store) error {
 		if err := tx.lockReportWorker(ctx); err != nil {
 			return err
 		}
@@ -244,7 +244,7 @@ func (s *Store) EnqueueReportLimited(ctx context.Context, ownerID, reportID stri
 // same transaction once the run row exists.
 func (s *Store) enqueueReportLimited(ctx context.Context, ownerID, reportID string, d reporting.Definition, maxActive int, after func(tx *Store, run *ReportRun) error) (*ReportRun, error) {
 	var out *ReportRun
-	err := s.modelTx(ctx, func(tx *Store) error {
+	err := s.writeTx(ctx, func(tx *Store) error {
 		if maxActive > 0 {
 			if err := tx.lockReportOwner(ctx, ownerID); err != nil {
 				return err
@@ -464,7 +464,7 @@ func (s *Store) finishReportRun(ctx context.Context, id, leaseToken string, resu
 		return ErrReportConflict
 	}
 	var event ReportRunEvent
-	err := s.modelTx(ctx, func(tx *Store) error {
+	err := s.writeTx(ctx, func(tx *Store) error {
 		r, err := tx.ReportRunByID(ctx, id)
 		if err != nil {
 			return err
@@ -528,7 +528,7 @@ func (s *Store) finishReportRun(ctx context.Context, id, leaseToken string, resu
 func (s *Store) CancelReportRun(ctx context.Context, id string) error {
 	var updated, scheduleID string
 	f := reportFailure(ReportCauseCanceled, "")
-	err := s.modelTx(ctx, func(tx *Store) error {
+	err := s.writeTx(ctx, func(tx *Store) error {
 		err := tx.queryRow(ctx, `UPDATE report_run SET status='cancelled',phase=?,error=?,error_code=?,suggested_fix=?,result_json='',lease_token='',lease_until='',completed_at=? WHERE id=? AND status IN ('queued','running') RETURNING id,schedule_id`, ReportPhaseDone, f.Message, f.Code, f.Fix, FormatTime(time.Now()), id).Scan(&updated, &scheduleID)
 		if errors.Is(err, sql.ErrNoRows) {
 			return ErrReportConflict

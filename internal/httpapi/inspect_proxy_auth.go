@@ -2,6 +2,9 @@ package httpapi
 
 import (
 	"context"
+	"errors"
+	"fmt"
+	"net/http"
 	"strings"
 
 	"github.com/torvanis/janus/internal/inspectproxy"
@@ -18,13 +21,24 @@ func (s *Server) AuthenticateProxyCredential(ctx context.Context, presented stri
 	if strings.HasPrefix(presented, store.ServiceTokenPrefix) {
 		svc, err := s.resolveServiceToken(ctx, presented)
 		if err != nil {
-			return inspectproxy.Principal{}, err
+			return inspectproxy.Principal{}, proxyAuthError(err)
 		}
 		return inspectproxy.Principal{ServiceTokenID: svc.ID}, nil
 	}
 	token, user, err := s.resolveToken(ctx, presented)
 	if err != nil {
-		return inspectproxy.Principal{}, err
+		return inspectproxy.Principal{}, proxyAuthError(err)
 	}
 	return inspectproxy.Principal{UserID: user.ID, TokenID: token.ID}, nil
+}
+
+// proxyAuthError marks a credential check that failed on the database (not
+// on the key) with inspectproxy.ErrAuthUnavailable, so the forward proxy
+// answers 503 rather than 407.
+func proxyAuthError(err error) error {
+	var apiErr *APIError
+	if errors.As(err, &apiErr) && apiErr.Status() == http.StatusServiceUnavailable {
+		return fmt.Errorf("%w: %w", inspectproxy.ErrAuthUnavailable, err)
+	}
+	return err
 }

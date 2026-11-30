@@ -58,6 +58,11 @@ type harness struct {
 	// exist so egress tests can make the fake model emit specific text.
 	upstreamReply string
 	streamFrames  []string
+	// streamHold, when set, keeps a streamed reply open after its frames
+	// until it is closed or the gateway goes away (a long generation).
+	// streamSent receives once the frames are flushed.
+	streamHold chan struct{}
+	streamSent chan struct{}
 }
 
 type recordedRequest struct {
@@ -67,6 +72,18 @@ type recordedRequest struct {
 }
 
 func newHarness(t *testing.T) *harness {
+	t.Helper()
+	db, err := store.OpenMigratedSQLite(context.Background(), filepath.Join(t.TempDir(), "janus.db"))
+	if err != nil {
+		t.Fatalf("open store: %v", err)
+	}
+	t.Cleanup(func() { _ = db.Close() })
+	return newHarnessOn(t, db)
+}
+
+// newHarnessOn is newHarness on a migrated store the caller opened (and
+// closes), such as a PostgreSQL schema.
+func newHarnessOn(t *testing.T, db *store.Store) *harness {
 	t.Helper()
 	h := &harness{t: t}
 
@@ -102,6 +119,15 @@ func newHarness(t *testing.T) *harness {
 				_, _ = w.Write([]byte(frame + "\n\n"))
 				flusher.Flush()
 			}
+			if h.streamHold != nil {
+				if h.streamSent != nil {
+					h.streamSent <- struct{}{}
+				}
+				select {
+				case <-h.streamHold:
+				case <-r.Context().Done():
+				}
+			}
 		default:
 			payload := []byte(`{"id":"cmpl-1","choices":[{"message":{"role":"assistant","content":"Hello"},"finish_reason":"stop"}],` +
 				`"usage":{"prompt_tokens":100,"completion_tokens":40,"prompt_tokens_details":{"cached_tokens":20}}}`)
@@ -126,11 +152,6 @@ func newHarness(t *testing.T) *harness {
 	t.Cleanup(h.upstream.Close)
 
 	ctx := context.Background()
-	db, err := store.OpenMigratedSQLite(ctx, filepath.Join(t.TempDir(), "janus.db"))
-	if err != nil {
-		t.Fatalf("open store: %v", err)
-	}
-	t.Cleanup(func() { _ = db.Close() })
 	h.store = db
 
 	key := bytes.Repeat([]byte("k"), 32)

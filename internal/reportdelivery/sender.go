@@ -82,6 +82,14 @@ func fail(retry bool, format string, a ...any) Result {
 	return Result{Err: fmt.Errorf(format, a...), Retry: retry}
 }
 
+// databaseUnavailable is the retryable result for a delivery whose recipient
+// or access could not be read because the database is unreachable (for
+// example during a PostgreSQL switchover). It must never be reported as an
+// inactive account or missing access: that is a permanent answer.
+func databaseUnavailable() Result {
+	return fail(true, "The database was temporarily unreachable; it will be tried again")
+}
+
 // Deliver sends one delivery.
 func (s *Sender) Deliver(ctx context.Context, d *store.ReportDeliveryRow) Result {
 	run, err := s.Store.ReportRunByID(ctx, d.RunID)
@@ -140,7 +148,11 @@ func (s *Sender) deliverInApp(ctx context.Context, d *store.ReportDeliveryRow, r
 	n := &store.Notification{UserID: d.RecipientID, Severity: "info", Title: "Report ready: " + sum.Name,
 		Body: sum.Name + " for " + sum.Period + " is ready: /reports?run=" + run.ID}
 	status := store.ReportDeliverySent
-	if !s.Store.ReportScopeCovers(ctx, d.RecipientID, run) {
+	covered, err := s.Store.ReportScopeCheck(ctx, d.RecipientID, run)
+	if err != nil {
+		return databaseUnavailable()
+	}
+	if !covered {
 		n.Severity, n.Title = "warning", "Report not shared: "+sum.Name
 		n.Body = NoAccessNotice + ", so it was not shared with you. Ask " + s.ownerName(ctx, run) + " if you still need it."
 		status = store.ReportDeliveryNoAccess
@@ -230,6 +242,9 @@ func (s *Sender) deliverEmail(ctx context.Context, d *store.ReportDeliveryRow, r
 		return fail(false, "Email is not set up on this server. Ask an administrator to set the JANUS_SMTP settings")
 	}
 	u, err := s.Store.UserByID(ctx, d.RecipientID)
+	if store.IsUnavailableError(err) {
+		return databaseUnavailable()
+	}
 	if err != nil || !u.IsActive {
 		return fail(false, "This person's account is no longer active")
 	}
@@ -237,7 +252,11 @@ func (s *Sender) deliverEmail(ctx context.Context, d *store.ReportDeliveryRow, r
 		return fail(false, "This person has no email address")
 	}
 	sum := s.summary(run)
-	if !s.Store.ReportScopeCovers(ctx, u.ID, run) {
+	covered, err := s.Store.ReportScopeCheck(ctx, u.ID, run)
+	if err != nil {
+		return databaseUnavailable()
+	}
+	if !covered {
 		body := NoAccessNotice + ", so it was not included in this email.\r\n\r\nIf you still need it, ask " + s.ownerName(ctx, run) + " to check your access.\r\n"
 		msg := BuildEmail(cfg.From, u.Email, sum.Name+": not sent", body, nil)
 		if err := s.send(cfg, []string{u.Email}, msg); err != nil {
@@ -357,7 +376,11 @@ func (s *Sender) deliverWebhook(ctx context.Context, d *store.ReportDeliveryRow,
 	if err != nil {
 		return fail(true, "The webhook destination could not be read; it will be tried again")
 	}
-	if !s.Store.ReportScopeCovers(ctx, run.OwnerUserID, run) {
+	covered, err := s.Store.ReportScopeCheck(ctx, run.OwnerUserID, run)
+	if err != nil {
+		return databaseUnavailable()
+	}
+	if !covered {
 		return fail(false, "The schedule owner no longer has access to this report's data, so nothing was sent")
 	}
 	sum := s.summary(run)

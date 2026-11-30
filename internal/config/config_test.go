@@ -557,3 +557,109 @@ func TestRemovedChatPreviewVariableIsOnlyReported(t *testing.T) {
 		}
 	}
 }
+
+// TestShutdownTiming covers JANUS_SHUTDOWN_DELAY and JANUS_SHUTDOWN_GRACE:
+// defaults that keep the pre-existing behavior (no delay, 30 s grace), both
+// spellings (Go duration or bare seconds), and refusals that name the variable.
+func TestShutdownTiming(t *testing.T) {
+	load := func(t *testing.T, delay, grace string) (*Config, error) {
+		t.Helper()
+		setBaseline(t)
+		setDevAuth(t)
+		t.Setenv("JANUS_PUBLIC_URL", "http://127.0.0.1:8080")
+		t.Setenv("JANUS_SHUTDOWN_DELAY", delay)
+		t.Setenv("JANUS_SHUTDOWN_GRACE", grace)
+		return Load()
+	}
+
+	t.Run("defaults", func(t *testing.T) {
+		c, err := load(t, "", "")
+		if err != nil {
+			t.Fatalf("Load: %v", err)
+		}
+		if c.ShutdownDelay != 0 || c.ShutdownGrace != 30*time.Second {
+			t.Fatalf("defaults = delay %v grace %v, want 0 and 30s", c.ShutdownDelay, c.ShutdownGrace)
+		}
+	})
+
+	t.Run("accepted spellings", func(t *testing.T) {
+		for _, tc := range []struct {
+			delay, grace string
+			wantD, wantG time.Duration
+		}{
+			{"10", "45", 10 * time.Second, 45 * time.Second},
+			{"10s", "1m30s", 10 * time.Second, 90 * time.Second},
+			{"0", "30s", 0, 30 * time.Second},
+			{"0s", "2.5", 0, 2500 * time.Millisecond},
+			{" 5m ", "1h", 5 * time.Minute, time.Hour},
+		} {
+			c, err := load(t, tc.delay, tc.grace)
+			if err != nil {
+				t.Fatalf("delay=%q grace=%q: %v", tc.delay, tc.grace, err)
+			}
+			if c.ShutdownDelay != tc.wantD || c.ShutdownGrace != tc.wantG {
+				t.Fatalf("delay=%q grace=%q parsed as %v / %v, want %v / %v", tc.delay, tc.grace, c.ShutdownDelay, c.ShutdownGrace, tc.wantD, tc.wantG)
+			}
+		}
+	})
+
+	t.Run("refused values name the variable", func(t *testing.T) {
+		for _, tc := range []struct{ delay, grace, name string }{
+			{"-1", "", "JANUS_SHUTDOWN_DELAY"},
+			{"-5s", "", "JANUS_SHUTDOWN_DELAY"},
+			{"ten", "", "JANUS_SHUTDOWN_DELAY"},
+			{"301", "", "JANUS_SHUTDOWN_DELAY"},
+			{"6m", "", "JANUS_SHUTDOWN_DELAY"},
+			{"NaN", "", "JANUS_SHUTDOWN_DELAY"},
+			{"", "0", "JANUS_SHUTDOWN_GRACE"},
+			{"", "0s", "JANUS_SHUTDOWN_GRACE"},
+			{"", "-30", "JANUS_SHUTDOWN_GRACE"},
+			{"", "30000", "JANUS_SHUTDOWN_GRACE"},
+			{"", "2h", "JANUS_SHUTDOWN_GRACE"},
+			{"", "30 seconds", "JANUS_SHUTDOWN_GRACE"},
+		} {
+			_, err := load(t, tc.delay, tc.grace)
+			if err == nil || !strings.Contains(err.Error(), tc.name) {
+				t.Fatalf("delay=%q grace=%q must fail naming %s, got: %v", tc.delay, tc.grace, tc.name, err)
+			}
+		}
+	})
+}
+
+// TestDBConnectTimeout covers JANUS_DB_CONNECT_TIMEOUT: a 5s default, both
+// spellings, and refusals (zero, negative, below 1s, above 2m, garbage) that
+// name the variable.
+func TestDBConnectTimeout(t *testing.T) {
+	load := func(t *testing.T, v string) (*Config, error) {
+		t.Helper()
+		setBaseline(t)
+		setDevAuth(t)
+		t.Setenv("JANUS_PUBLIC_URL", "http://127.0.0.1:8080")
+		t.Setenv("JANUS_DB_CONNECT_TIMEOUT", v)
+		return Load()
+	}
+	c, err := load(t, "")
+	if err != nil {
+		t.Fatalf("Load: %v", err)
+	}
+	if c.DBConnectTimeout != 5*time.Second {
+		t.Fatalf("default = %v, want 5s", c.DBConnectTimeout)
+	}
+	for v, want := range map[string]time.Duration{
+		"5": 5 * time.Second, "10s": 10 * time.Second, "1": time.Second,
+		"2m": 2 * time.Minute, "1.5": 1500 * time.Millisecond, " 30s ": 30 * time.Second,
+	} {
+		c, err := load(t, v)
+		if err != nil {
+			t.Fatalf("%q: %v", v, err)
+		}
+		if c.DBConnectTimeout != want {
+			t.Fatalf("%q parsed as %v, want %v", v, c.DBConnectTimeout, want)
+		}
+	}
+	for _, v := range []string{"0", "0s", "-5", "500ms", "0.5", "121", "3m", "five", "NaN"} {
+		if _, err := load(t, v); err == nil || !strings.Contains(err.Error(), "JANUS_DB_CONNECT_TIMEOUT") {
+			t.Fatalf("%q must fail naming JANUS_DB_CONNECT_TIMEOUT, got: %v", v, err)
+		}
+	}
+}

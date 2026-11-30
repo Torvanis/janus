@@ -164,7 +164,7 @@ func (s *Store) SaveReportSchedule(ctx context.Context, v *ReportSchedule) error
 	if err != nil {
 		return err
 	}
-	err = s.modelTx(ctx, func(tx *Store) error {
+	err = s.writeTx(ctx, func(tx *Store) error {
 		if err := tx.lockReportWorker(ctx); err != nil {
 			return err
 		}
@@ -284,7 +284,7 @@ func (s *Store) listReportSchedules(ctx context.Context, where string, args ...a
 	return out, s.fillReportScheduleParams(ctx, out)
 }
 func (s *Store) DeleteReportSchedule(ctx context.Context, id string) error {
-	return reportError(s.modelTx(ctx, func(tx *Store) error {
+	return reportError(s.writeTx(ctx, func(tx *Store) error {
 		if err := tx.lockReportWorker(ctx); err != nil {
 			return err
 		}
@@ -300,7 +300,7 @@ func (s *Store) DeleteReportSchedule(ctx context.Context, id string) error {
 // freezes definitions and advances next_run_at. One latest missed run is queued.
 func (s *Store) EnqueueDueReports(ctx context.Context, now time.Time) (int, error) {
 	count := 0
-	err := s.modelTx(ctx, func(tx *Store) error {
+	err := s.writeTx(ctx, func(tx *Store) error {
 		if err := tx.lockReportWorker(ctx); err != nil {
 			return err
 		}

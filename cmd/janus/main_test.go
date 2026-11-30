@@ -8,6 +8,7 @@ import (
 	"crypto/x509"
 	"crypto/x509/pkix"
 	"encoding/pem"
+	"errors"
 	"math/big"
 	"net"
 	"net/http"
@@ -160,4 +161,37 @@ func TestProbeHealthz(t *testing.T) {
 			t.Fatal("a non-200 /healthz must fail the probe")
 		}
 	})
+}
+
+func TestWaitShutdownDelay(t *testing.T) {
+	never := make(chan os.Signal)
+	noErr := make(chan error)
+
+	if got := waitShutdownDelay(0, never, noErr); got != "elapsed" {
+		t.Fatalf("zero delay = %q, want elapsed at once", got)
+	}
+
+	start := time.Now()
+	if got := waitShutdownDelay(60*time.Millisecond, never, noErr); got != "elapsed" {
+		t.Fatalf("delay = %q, want elapsed", got)
+	}
+	if waited := time.Since(start); waited < 60*time.Millisecond {
+		t.Fatalf("returned after %v, before the 60ms delay", waited)
+	}
+
+	again := make(chan os.Signal, 1)
+	again <- os.Interrupt
+	start = time.Now()
+	if got := waitShutdownDelay(time.Minute, again, noErr); got != "signal" {
+		t.Fatalf("second signal = %q, want signal", got)
+	}
+	if time.Since(start) > time.Second {
+		t.Fatal("a second signal must end the delay at once")
+	}
+
+	failed := make(chan error, 1)
+	failed <- errors.New("listener died")
+	if got := waitShutdownDelay(time.Minute, never, failed); got != "listener" {
+		t.Fatalf("listener failure = %q, want listener", got)
+	}
 }

@@ -99,6 +99,13 @@ const DefaultMaxConns = 25
 // OpenWithPool is Open with an explicit PostgreSQL pool ceiling (<= 0 uses
 // DefaultMaxConns). SQLite always uses a single writer connection.
 func OpenWithPool(ctx context.Context, url string, maxConns int) (*Store, error) {
+	return OpenWithOptions(ctx, url, PoolOptions{MaxConns: maxConns})
+}
+
+// OpenWithOptions is Open with explicit PostgreSQL pool options (connection
+// ceiling, connect timeout). SQLite always uses a single writer connection.
+func OpenWithOptions(ctx context.Context, url string, opts PoolOptions) (*Store, error) {
+	maxConns := opts.MaxConns
 	if maxConns <= 0 {
 		maxConns = DefaultMaxConns
 	}
@@ -106,7 +113,12 @@ func OpenWithPool(ctx context.Context, url string, maxConns int) (*Store, error)
 	if err != nil {
 		return nil, err
 	}
-	db, err := sql.Open(driver, dsn)
+	var db *sql.DB
+	if dialect == DialectPostgres {
+		db, err = openPostgres(dsn, opts)
+	} else {
+		db, err = sql.Open(driver, dsn)
+	}
 	if err != nil {
 		return nil, fmt.Errorf("open database: %w", err)
 	}
@@ -117,6 +129,7 @@ func OpenWithPool(ctx context.Context, url string, maxConns int) (*Store, error)
 		db.SetMaxOpenConns(maxConns)
 		db.SetMaxIdleConns(min(10, maxConns))
 		db.SetConnMaxLifetime(time.Hour)
+		db.SetConnMaxIdleTime(connMaxIdleTime)
 	}
 	pingCtx, cancel := context.WithTimeout(ctx, 10*time.Second)
 	defer cancel()
@@ -290,8 +303,12 @@ func (s *Store) ModelRevision() uint64 {
 }
 
 // writeTx runs fn in a transaction WITHOUT bumping the model revision. Use it
-// for hot-path writes (metering) that cannot change the model catalog: a bump
-// there flushed every revision-tagged proxy cache on every request.
+// for writes that cannot change the model catalog: metering (a bump there
+// flushed every revision-tagged proxy cache on every request) and background
+// jobs such as the report worker (a bump there, every 2 s on every replica,
+// left the proxy's cached model resolution without a usable entry when the
+// database became unreachable, so requests that could have been served from
+// memory got a 503).
 func (s *Store) writeTx(ctx context.Context, fn func(*Store) error) error {
 	if s.tx != nil {
 		return fn(s)

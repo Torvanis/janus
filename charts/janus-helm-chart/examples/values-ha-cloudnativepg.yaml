@@ -7,9 +7,9 @@
 # CloudNativePG creates janus-db-app (key password) and janus-db-ca (key ca.crt)
 # for a Cluster named janus-db.
 #
-# The shutdown.* and database.connectTimeoutSeconds settings need a gateway
-# release that reads JANUS_SHUTDOWN_DELAY, JANUS_SHUTDOWN_GRACE and
-# JANUS_DB_CONNECT_TIMEOUT; older releases ignore them (see README).
+# The shutdown.* and database.connectTimeoutSeconds settings
+# (JANUS_SHUTDOWN_DELAY, JANUS_SHUTDOWN_GRACE, JANUS_DB_CONNECT_TIMEOUT) are read
+# by Janus 2026.11.4 and later; older images ignore them (see README).
 #
 # helm install janus <chart> -n janus -f values-ha-cloudnativepg.yaml
 replicaCount: 3

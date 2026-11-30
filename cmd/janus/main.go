@@ -51,15 +51,53 @@ import (
 	"github.com/torvanis/janus/web"
 )
 
-// shutdownGrace is how long in-flight requests, including streams, may take to
-// finish after SIGTERM before the process exits.
-const shutdownGrace = 30 * time.Second
+// Shutdown on SIGTERM runs in three phases:
+//
+//  1. delay (JANUS_SHUTDOWN_DELAY, default 0): /readyz answers 503 while the
+//     listener keeps serving, so Kubernetes can take the pod out of its
+//     endpoints before the port closes;
+//  2. grace (JANUS_SHUTDOWN_GRACE, default 30s): the listener is closed and
+//     in-flight requests, streams included, may finish;
+//  3. drain: streams still open are cut (Server.CutStreams: in-band error,
+//     usage recorded for what was relayed), and the usage-event and
+//     quota-ledger writers get whatever is left of the grace period, but at
+//     least drainMinimum.
+//
+// The worst case is therefore delay + grace + drainMinimum, and
+// terminationGracePeriodSeconds must be larger than that.
 
 // drainMinimum is the floor on the post-listener drain of usage-event and
 // quota-ledger writers: even when in-flight streams consumed
-// the entire shutdownGrace, the final metering writes still get this long to
+// the entire shutdown grace, the final metering writes still get this long to
 // land instead of inheriting an already-expired context.
+//
+// The floor is deliberately not the usage writers' full retry budget
+// (httpapi usageWriteTimeout, 45s): that would push the worst case, and so
+// terminationGracePeriodSeconds, up by 40s for every deployment. A writer
+// still retrying through a database outage when the drain ends is lost;
+// operators who restart pods and the database together raise
+// JANUS_SHUTDOWN_GRACE instead (documented with the shutdown settings).
 const drainMinimum = 5 * time.Second
+
+// waitShutdownDelay keeps the process serving for delay after SIGTERM, while
+// /readyz already reports the replica as draining. A second interrupt or
+// SIGTERM, or the listener failing, ends the wait early. It returns why the
+// wait ended: "elapsed", "signal" or "listener".
+func waitShutdownDelay(delay time.Duration, again <-chan os.Signal, serveErr <-chan error) string {
+	if delay <= 0 {
+		return "elapsed"
+	}
+	timer := time.NewTimer(delay)
+	defer timer.Stop()
+	select {
+	case <-timer.C:
+		return "elapsed"
+	case <-again:
+		return "signal"
+	case <-serveErr:
+		return "listener"
+	}
+}
 
 func main() {
 	// Container images ship without a shell or curl, so the binary can probe
@@ -342,7 +380,7 @@ func run() error {
 		return err
 	}
 
-	db, err := store.OpenWithPool(ctx, cfg.DatabaseURL, cfg.DBMaxConns)
+	db, err := store.OpenWithOptions(ctx, cfg.DatabaseURL, store.PoolOptions{MaxConns: cfg.DBMaxConns, ConnectTimeout: cfg.DBConnectTimeout})
 	if err != nil {
 		return err
 	}
@@ -768,14 +806,38 @@ func run() error {
 	case err := <-serveErr:
 		return fmt.Errorf("http server: %w", err)
 	case <-ctx.Done():
-		logger.Info("shutdown signal received; draining in-flight requests", "grace_seconds", int(shutdownGrace.Seconds()))
 	}
 
-	shutdownCtx, cancel := context.WithTimeout(context.Background(), shutdownGrace)
+	// Leave the load balancer first, close the port second: /readyz turns
+	// 503 now and the listener keeps serving for JANUS_SHUTDOWN_DELAY.
+	server.BeginDrain()
+	again := make(chan os.Signal, 1)
+	signal.Notify(again, os.Interrupt, syscall.SIGTERM)
+	defer signal.Stop(again)
+	if cfg.ShutdownDelay > 0 {
+		logger.Info("shutdown signal received; readiness now reports draining, still serving until the shutdown delay ends",
+			"delay_seconds", cfg.ShutdownDelay.Seconds(), "grace_seconds", cfg.ShutdownGrace.Seconds())
+		switch waitShutdownDelay(cfg.ShutdownDelay, again, serveErr) {
+		case "signal":
+			logger.Info("second shutdown signal; skipping the rest of the shutdown delay")
+		case "listener":
+			logger.Error("listener failed during the shutdown delay; shutting down now")
+		}
+	}
+	logger.Info("shutting down: listener closed, draining in-flight requests", "grace_seconds", cfg.ShutdownGrace.Seconds())
+
+	shutdownCtx, cancel := context.WithTimeout(context.Background(), cfg.ShutdownGrace)
 	defer cancel()
 	if err := httpServer.Shutdown(shutdownCtx); err != nil {
 		logger.Error("graceful shutdown incomplete", "error", err.Error())
 	}
+	// Shutdown returns at the end of the grace period without stopping
+	// handlers that are still running (long streams). End those streams
+	// now, so each sends its client an in-band error and queues its usage
+	// event with the tokens relayed so far; the drain below waits for the
+	// writes. Without this the process exited under them and they were
+	// never metered.
+	server.CutStreams()
 	if metricsServer != nil {
 		_ = metricsServer.Close()
 	}

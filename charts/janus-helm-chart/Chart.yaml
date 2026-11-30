@@ -2,8 +2,8 @@ apiVersion: v2
 name: janus-helm-chart
 description: Janus Edge AI gateway with optional single-instance PostgreSQL
 type: application
-version: 2026.11.3
-appVersion: "2026.11.3"
+version: 2026.11.4
+appVersion: "2026.11.4"
 kubeVersion: ">=1.25.0-0"
 home: https://janusedge.com
 sources:

@@ -216,3 +216,51 @@ func TestReadyzLocalAccountsOnly(t *testing.T) {
 		t.Fatalf("identity_provider check = %v", check)
 	}
 }
+
+// TestReadyzDraining: after BeginDrain (SIGTERM) /readyz answers 503 at once
+// with draining=true so Kubernetes removes the pod from its endpoints, while
+// /healthz stays 200 (no liveness restart) and ordinary requests are still
+// served, with "Connection: close" so keep-alive clients move elsewhere.
+func TestReadyzDraining(t *testing.T) {
+	h := newHarness(t)
+
+	if rec := h.get("/readyz"); rec.Code != http.StatusOK {
+		t.Fatalf("/readyz before drain = %d, want 200: %s", rec.Code, rec.Body.String())
+	}
+	if rec := h.get("/healthz"); rec.Header().Get("Connection") == "close" {
+		t.Fatal("Connection: close must not be sent before the replica drains")
+	}
+	if h.server.Draining() {
+		t.Fatal("a new server must not start out draining")
+	}
+
+	h.server.BeginDrain()
+	h.server.BeginDrain() // idempotent
+
+	rec := h.get("/readyz")
+	if rec.Code != http.StatusServiceUnavailable {
+		t.Fatalf("/readyz while draining = %d, want 503", rec.Code)
+	}
+	var body struct {
+		Ready    bool `json:"ready"`
+		Draining bool `json:"draining"`
+	}
+	if err := json.Unmarshal(rec.Body.Bytes(), &body); err != nil {
+		t.Fatalf("decode /readyz: %v (%s)", err, rec.Body.String())
+	}
+	if body.Ready || !body.Draining {
+		t.Fatalf("/readyz body while draining = %s, want ready=false draining=true", rec.Body.String())
+	}
+
+	live := h.get("/healthz")
+	if live.Code != http.StatusOK {
+		t.Fatalf("/healthz while draining = %d, want 200 (liveness must not restart a draining pod)", live.Code)
+	}
+	if got := live.Header().Get("Connection"); got != "close" {
+		t.Fatalf("Connection header while draining = %q, want close", got)
+	}
+	// Real traffic is still served during the delay.
+	if rec := h.get("/api/v1/config"); rec.Code != http.StatusOK {
+		t.Fatalf("public config while draining = %d, want 200: %s", rec.Code, rec.Body.String())
+	}
+}

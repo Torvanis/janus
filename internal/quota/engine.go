@@ -129,6 +129,12 @@ type Engine struct {
 	ruleGen   uint64
 }
 
+// ruleStaleGrace is how long past ruleTTL a cached rule list may still be
+// used when reloading it fails because the database is unreachable. It
+// matches the gateway's stale grace for credentials and configuration
+// (httpapi tokenStaleGrace).
+const ruleStaleGrace = 30 * time.Second
+
 type ruleCacheEntry struct {
 	quotas   []*store.Quota
 	loadedAt time.Time
@@ -168,6 +174,15 @@ func (e *Engine) rulesFor(ctx context.Context, subject Subject) ([]*store.Quota,
 	}
 	quotas, err := load()
 	if err != nil {
+		// While the database is unreachable (a primary failover), a rule
+		// list loaded less than ruleStaleGrace past its TTL is still the
+		// best answer: rules can't change while the database is down. This
+		// only decides WHICH quotas apply; their counters are never served
+		// stale, so a request whose quota can't be counted still fails
+		// closed.
+		if ok && entry.gen == gen && time.Since(entry.loadedAt) < e.ruleTTL+ruleStaleGrace && store.IsUnavailableError(err) {
+			return entry.quotas, nil
+		}
 		return nil, err
 	}
 	e.ruleMu.Lock()

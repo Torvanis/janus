@@ -172,7 +172,7 @@ func (s *Store) PublishReportTemplate(ctx context.Context, in ReportTemplateInpu
 	}
 	id := NewID()
 	now := time.Now().UTC()
-	err = s.modelTx(ctx, func(tx *Store) error {
+	err = s.writeTx(ctx, func(tx *Store) error {
 		if err := tx.exec(ctx, `INSERT INTO report_org_template(id,name,name_key,question,category,definition_json,version,source_report_id,status,created_by,updated_by,created_at,updated_at) VALUES (?,?,?,?,?,?,1,?,'published',?,?,?,?)`,
 			id, in.Name, reportTemplateNameKey(in.Name), in.Question, in.Category, string(b), in.SourceReportID, authorID, authorID, FormatTime(now), FormatTime(now)); err != nil {
 			return err
@@ -199,7 +199,7 @@ func (s *Store) UpdateReportTemplate(ctx context.Context, id string, version int
 		return nil, errReportInvalid
 	}
 	now := time.Now().UTC()
-	err = s.modelTx(ctx, func(tx *Store) error {
+	err = s.writeTx(ctx, func(tx *Store) error {
 		var next int
 		if err := tx.queryRow(ctx, `UPDATE report_org_template SET name=?,name_key=?,question=?,category=?,definition_json=?,source_report_id=?,version=version+1,updated_by=?,updated_at=? WHERE id=? AND version=? AND status='published' RETURNING version`,
 			in.Name, reportTemplateNameKey(in.Name), in.Question, in.Category, string(b), in.SourceReportID, authorID, FormatTime(now), id, version).Scan(&next); err != nil {

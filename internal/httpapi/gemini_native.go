@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
 	"net/http"
 	"strings"
 	"time"
@@ -379,7 +380,11 @@ func (s *Server) geminiListModels(w http.ResponseWriter, r *http.Request, name s
 	}
 	catalog, err := s.grantedCatalog(r.Context(), user, serviceToken)
 	if err != nil {
-		WriteError(w, r, err)
+		var apiErr *APIError
+		if !errors.As(err, &apiErr) {
+			apiErr = s.lookupError(r.Context(), "model catalog", err)
+		}
+		WriteError(w, r, apiErr)
 		return
 	}
 	var noPersonal []map[string]any

@@ -527,7 +527,7 @@ func mustJSON(v any) string {
 // ErrReportScopeDenied) while the schedule's parameter answers are not allowed.
 func (s *Store) ResumeReportSchedule(ctx context.Context, id string) (*ReportSchedule, error) {
 	var out *ReportSchedule
-	err := s.modelTx(ctx, func(tx *Store) error {
+	err := s.writeTx(ctx, func(tx *Store) error {
 		if err := tx.lockReportWorker(ctx); err != nil {
 			return err
 		}
@@ -917,17 +917,32 @@ func (s *Store) RecordReportWebhookTest(ctx context.Context, id, errMsg string) 
 // viewer could run themselves); an organization run needs an
 // administrator.
 func (s *Store) ReportScopeCovers(ctx context.Context, viewerID string, run *ReportRun) bool {
+	ok, _ := s.ReportScopeCheck(ctx, viewerID, run)
+	return ok
+}
+
+// ReportScopeCheck is ReportScopeCovers for callers that act on a "no":
+// when the answer could not be read because the database is unreachable
+// (IsUnavailableError) it returns that error instead of false, so a report
+// delivery retries later rather than telling a recipient they have no access.
+func (s *Store) ReportScopeCheck(ctx context.Context, viewerID string, run *ReportRun) (bool, error) {
 	u, err := s.UserByID(ctx, viewerID)
+	if IsUnavailableError(err) {
+		return false, err
+	}
 	if err != nil || !u.IsActive {
-		return false
+		return false, nil
 	}
 	if u.IsAdmin() {
-		return true
+		return true, nil
 	}
 	if _, err := s.ResolveReportScope(ctx, viewerID, run.Definition); err != nil {
-		return false
+		if IsUnavailableError(err) {
+			return false, err
+		}
+		return false, nil
 	}
-	return run.Definition.Scope != "self" || viewerID == run.OwnerUserID
+	return run.Definition.Scope != "self" || viewerID == run.OwnerUserID, nil
 }
 
 // ReportRecipientCandidate is one person, team or group a viewer may pick

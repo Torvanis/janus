@@ -329,7 +329,11 @@ func (s *Server) handleDecision(w http.ResponseWriter, r *http.Request, inbound 
 
 	// Upstream call, in the dialect the model's provider speaks.
 	upstream, err := s.cachedUpstreamByID(ctx, model.UpstreamID)
-	if err != nil || !upstream.Enabled {
+	if err != nil {
+		s.rejectProxyEvent(w, r, s.upstreamLookupError(ctx, model.UpstreamName, err), event, started)
+		return
+	}
+	if !upstream.Enabled {
 		s.rejectProxyEvent(w, r, ErrUpstreamUnavailable(model.UpstreamName), event, started)
 		return
 	}

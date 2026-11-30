@@ -129,7 +129,7 @@ func reportPolicyTime(t time.Time) string { return t.UTC().Format("2006-01-02T15
 // Baselines deliberately make no claims about policy before initialization.
 // The marker write serializes initializers and quota mutations on both dialects.
 func (s *Store) EnsureReportQuotaHistory(ctx context.Context) error {
-	return s.modelTx(ctx, func(tx *Store) error {
+	return s.writeTx(ctx, func(tx *Store) error {
 		if err := tx.exec(ctx, `INSERT INTO report_policy_state(id, started_at) VALUES ('quota_history', '') ON CONFLICT(id) DO NOTHING`); err != nil {
 			return err
 		}

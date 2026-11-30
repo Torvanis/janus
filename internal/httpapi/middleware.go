@@ -3,6 +3,7 @@ package httpapi
 import (
 	"context"
 	"crypto/subtle"
+	"errors"
 	"log/slog"
 	"net"
 	"net/http"
@@ -21,7 +22,30 @@ const (
 	ctxSession      ctxKey = "session"
 	ctxToken        ctxKey = "token"
 	ctxServiceToken ctxKey = "service_token"
+	// ctxAuthUnavailable carries the *APIError for a credential that could
+	// not be checked because the database was unreachable.
+	ctxAuthUnavailable ctxKey = "auth_unavailable"
 )
+
+// withAuthUnavailable records that the request's credential could not be
+// checked because the database was unreachable, so route guards answer with
+// that retryable 503 instead of "not signed in". Other credential errors
+// (unknown, revoked, expired) leave ctx unchanged.
+func withAuthUnavailable(ctx context.Context, err error) context.Context {
+	var apiErr *APIError
+	if errors.As(err, &apiErr) && apiErr.Status() == http.StatusServiceUnavailable {
+		return context.WithValue(ctx, ctxAuthUnavailable, apiErr)
+	}
+	return ctx
+}
+
+// authUnavailableFrom returns the error recorded by withAuthUnavailable, or nil.
+func authUnavailableFrom(ctx context.Context) *APIError {
+	if v, ok := ctx.Value(ctxAuthUnavailable).(*APIError); ok {
+		return v
+	}
+	return nil
+}
 
 // RequestIDFrom returns the correlation id attached to a request context.
 func RequestIDFrom(ctx context.Context) string {
@@ -232,6 +256,10 @@ func RequireUser(next http.Handler) http.Handler {
 		}
 		user := UserFrom(r.Context())
 		if user == nil {
+			if unavailable := authUnavailableFrom(r.Context()); unavailable != nil {
+				WriteError(w, r, unavailable)
+				return
+			}
 			WriteError(w, r, ErrUnauthenticated())
 			return
 		}
@@ -254,6 +282,10 @@ func RequireAdmin(next http.Handler) http.Handler {
 		}
 		user := UserFrom(r.Context())
 		if user == nil {
+			if unavailable := authUnavailableFrom(r.Context()); unavailable != nil {
+				WriteError(w, r, unavailable)
+				return
+			}
 			WriteError(w, r, ErrUnauthenticated())
 			return
 		}

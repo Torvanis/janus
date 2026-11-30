@@ -93,7 +93,7 @@ func (s *Store) CreateReportExport(ctx context.Context, run *ReportRun, format, 
 	if !expires.After(now) {
 		return nil, false, ErrReportConflict
 	}
-	err = s.modelTx(ctx, func(tx *Store) error {
+	err = s.writeTx(ctx, func(tx *Store) error {
 		if err := tx.lockReportOwner(ctx, run.OwnerUserID); err != nil {
 			return err
 		}
@@ -142,7 +142,7 @@ func (s *Store) ListReportExports(ctx context.Context, runID string) ([]ReportEx
 // lease lapsed). ErrNotFound means nothing is waiting.
 func (s *Store) ClaimReportExport(ctx context.Context, lease time.Duration) (*ReportExport, error) {
 	var out *ReportExport
-	err := s.modelTx(ctx, func(tx *Store) error {
+	err := s.writeTx(ctx, func(tx *Store) error {
 		now := time.Now().UTC()
 		var id string
 		err := tx.queryRow(ctx, `SELECT id FROM report_export WHERE (status='queued' OR (status='running' AND lease_until<?)) AND expires_at>? ORDER BY created_at,id LIMIT 1`+tx.skipLocked("report_export"), FormatTime(now), FormatTime(now)).Scan(&id)

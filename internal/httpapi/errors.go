@@ -144,6 +144,39 @@ func ErrTokenInvalid(detail string) *APIError {
 	return newError(http.StatusUnauthorized, CodeTokenInvalid, "authentication_error", detail)
 }
 
+// authUnavailableRetryAfter is the Retry-After (seconds) sent when a
+// credential could not be checked because the database did not answer. A
+// CloudNativePG switchover or failover takes a few seconds to tens of
+// seconds; a short hint lets clients with backoff ride it out.
+const authUnavailableRetryAfter = 2
+
+// ErrAuthUnavailable reports that a credential (API token, service token or
+// browser session) could not be checked because the database is unreachable,
+// for example while the PostgreSQL primary is switched over. It is a
+// retryable 503, deliberately not a 401: the credential may be perfectly
+// valid, and a client told "your token is no longer active" stops retrying
+// and alarms its operator for nothing.
+func ErrAuthUnavailable() *APIError {
+	e := newError(http.StatusServiceUnavailable, CodeServerError, "server_error",
+		"Janus could not verify your credentials because its database is temporarily unreachable. Retry in a few seconds.")
+	e.RetryAfter = authUnavailableRetryAfter
+	return e
+}
+
+// ErrDatabaseUnavailable reports that a request could not be decided
+// (group and team membership, model grants, quota counters, policy rules)
+// because the database is temporarily unreachable, for example while the
+// PostgreSQL primary fails over. It is the same retryable 503 as
+// ErrAuthUnavailable, not a 500: nothing is wrong with the request or the
+// gateway, and the same request will succeed seconds later. Quotas still
+// fail closed: a request whose quota cannot be checked is refused with this.
+func ErrDatabaseUnavailable() *APIError {
+	e := newError(http.StatusServiceUnavailable, CodeServerError, "server_error",
+		"Janus could not check this request because its database is temporarily unreachable. Retry in a few seconds.")
+	e.RetryAfter = authUnavailableRetryAfter
+	return e
+}
+
 // ErrRateLimited reports a per-endpoint rate-limit breach.
 func ErrRateLimited(message string) *APIError {
 	return newError(http.StatusTooManyRequests, CodeRateLimit, "rate_limit_error", message)

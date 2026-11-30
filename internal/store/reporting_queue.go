@@ -223,7 +223,7 @@ func (s *Store) ClaimReportRunWith(ctx context.Context, o ReportClaimOptions) (*
 		return nil, reportError(err)
 	}
 	var out *ReportRun
-	err := s.modelTx(ctx, func(tx *Store) error {
+	err := s.writeTx(ctx, func(tx *Store) error {
 		now := time.Now().UTC()
 		nowS := FormatTime(now)
 		if err := tx.failExhaustedReportRuns(ctx, now); err != nil {
@@ -398,7 +398,7 @@ func (s *Store) SaveReportRunPlan(ctx context.Context, id, leaseToken string, le
 	if total <= 0 {
 		unit = "chunks"
 	}
-	return reportError(s.modelTx(ctx, func(tx *Store) error {
+	return reportError(s.writeTx(ctx, func(tx *Store) error {
 		now := time.Now().UTC()
 		asOf := ""
 		if info.DataAsOf != nil && !info.DataAsOf.IsZero() {
@@ -461,7 +461,7 @@ func (s *Store) ReportRunChunks(ctx context.Context, runID string) ([]ReportChun
 // its attempt number (counted across claims).
 func (s *Store) StartReportChunk(ctx context.Context, runID, leaseToken string, seq int, lease time.Duration) (int, error) {
 	var attempts int
-	err := s.modelTx(ctx, func(tx *Store) error {
+	err := s.writeTx(ctx, func(tx *Store) error {
 		now := time.Now().UTC()
 		if err := tx.fenceReportRun(ctx, runID, leaseToken, lease, now, ""); err != nil {
 			return err
@@ -490,7 +490,7 @@ func (s *Store) CompleteReportChunk(ctx context.Context, runID, leaseToken strin
 	if rowsScanned < 0 {
 		rowsScanned = 0
 	}
-	err = s.modelTx(ctx, func(tx *Store) error {
+	err = s.writeTx(ctx, func(tx *Store) error {
 		now := time.Now().UTC()
 		var rate float64
 		if err := tx.queryRow(ctx, `SELECT rate_per_sec FROM report_run WHERE id=? AND status='running' AND lease_token=? AND lease_until>?`, runID, leaseToken, FormatTime(now)).Scan(&rate); err != nil {
