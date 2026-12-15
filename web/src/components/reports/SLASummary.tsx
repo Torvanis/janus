@@ -32,6 +32,16 @@ function slaOffenders(rows: ReportRow[]): ReportRow[] {
     );
 }
 
+/** A provider's name as the report tables show it: the reader's current
+ * upstream_label; the upstream id once the upstream is deleted (its label is
+ * "Unknown/deleted: <id>"); "Unknown" when neither is recorded. */
+function providerName(r: ReportRow): string {
+  const label = r.dimensions.upstream_label;
+  if (label && label !== '(unknown)' && !label.startsWith('Unknown/deleted: ')) return label;
+  const id = r.dimensions.upstream;
+  return id && id !== '(unknown)' ? id : 'Unknown';
+}
+
 const SHOWN = 3;
 
 export function SLASummary({ result }: { result: ReportResult }) {
@@ -80,7 +90,7 @@ export function SLASummary({ result }: { result: ReportResult }) {
                 const p95 = num(r.values.latency_p95_ms);
                 return (
                   <li key={`${r.dimensions.upstream}-${i}`}>
-                    <span className="report-finance-flag">{r.dimensions.sla_status}</span> {r.dimensions.upstream || 'Unknown'}
+                    <span className="report-finance-flag">{r.dimensions.sla_status}</span> {providerName(r)}
                     {avail !== null && ` · availability ${percent.format(avail)}`}
                     {p95 !== null &&
                       ` · 95th-percentile latency ${r.approx?.latency_p95_ms ? `≈ ${durationText(p95, true)}` : durationText(p95)}`}

@@ -127,6 +127,8 @@ function rateRelativeChange(column: Column, columns: Column[]): boolean {
 }
 /** Short sub-heading of a column inside its metric's group. */
 const COMPARE_SUBHEADING: Record<string, string> = { _previous: 'Earlier', _change: 'Change', _change_ratio: 'Change %' };
+/** Calendar dimensions whose values are dates ("2026-12-15"). */
+const DATE_DIMENSIONS = new Set(['day', 'week', 'month']);
 /**
  * Header groups of a compared table: each metric with its comparison columns
  * (consecutive, in order) is one group headed by the metric; other columns
@@ -467,6 +469,8 @@ function DataPanel({
   // First column of each metric group: a divider line runs down from its header.
   const groupStart = new Set((groups ?? []).filter((g) => g.key).map((g) => g.columns[0]!.column.key));
   const startClass = (column: Column) => (groupStart.has(column.key) ? ' report-result-group-start' : '');
+  // Dates keep to one line, so the column is never narrower than a date.
+  const dateClass = (column: Column) => (DATE_DIMENSIONS.has(column.key) ? ' report-result-date' : '');
   const scrollRef = useRef<HTMLDivElement>(null);
   const edge = useMoreToTheRight(scrollRef, `${shown.length}:${visible.length}:${groups?.length ?? 0}`);
   const isDimension = (column: Column) => sample.some((row) => Object.hasOwn(row.dimensions, column.key));
@@ -484,7 +488,9 @@ function DataPanel({
       key={column.key}
       scope="col"
       rowSpan={rowSpan}
-      className={(isDimension(column) ? '' : 'report-result-numeric') + startClass(column) || undefined}
+      className={
+        ((isDimension(column) ? '' : 'report-result-numeric') + startClass(column) + dateClass(column)).trim() || undefined
+      }
       aria-sort={sort?.key === column.key ? (sort.descending ? 'descending' : 'ascending') : 'none'}
     >
       <button
@@ -647,10 +653,15 @@ function DataPanel({
                         );
                       if (typeof value === 'string') {
                         const key = drillDimension(row, column);
-                        if (!key) return <td key={column.key}>{value}</td>;
+                        if (!key)
+                          return (
+                            <td key={column.key} className={dateClass(column).trim() || undefined}>
+                              {value}
+                            </td>
+                          );
                         const label = row.dimensions[`${key}_label`] || row.dimensions[key] || value;
                         return (
-                          <td key={column.key}>
+                          <td key={column.key} className={dateClass(column).trim() || undefined}>
                             <button
                               type="button"
                               className="report-row-value"

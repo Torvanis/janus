@@ -72,6 +72,37 @@ func TestPDFSLAVerdictHeadline(t *testing.T) {
 	}
 }
 
+// TestPDFSLAVerdictNamesProviders models a stored SLA result: rows keyed by
+// upstream id and decorated with upstream_label, as the reader stores them.
+func TestPDFSLAVerdictNamesProviders(t *testing.T) {
+	r := slaFixture(true)
+	ids := map[string]string{"shaky-provider": "30b4008f-5c1e-4c2a-9f7e-0d6a1b2c3d4e", "slow-provider": "7a1c2d3e-0000-4000-8000-000000000002"}
+	labels := map[string]string{"shaky-provider": "Openrouter", "slow-provider": "Unknown/deleted: 7a1c2d3e-0000-4000-8000-000000000002"}
+	for i := range r.Sections {
+		if r.Sections[i].ID != "provider_sla" {
+			continue
+		}
+		s := &r.Sections[i]
+		s.Columns = append([]Column{s.Columns[0], {Key: "upstream_label", Label: "Provider name (current)"}}, s.Columns[1:]...)
+		for _, row := range s.Rows {
+			name := row.Dimensions["upstream"]
+			row.Dimensions["upstream_label"] = name
+			if id, ok := ids[name]; ok {
+				row.Dimensions["upstream"], row.Dimensions["upstream_label"] = id, labels[name]
+			}
+		}
+	}
+	_, f := pdfSLAVerdict(r)
+	// A deleted upstream has no name left: its id is all there is.
+	want := "Furthest from target: Openrouter (availability below target, availability 95%, 95th-percentile latency 400 ms); 7a1c2d3e-0000-4000-8000-000000000002 (latency over target, availability 99.8%, 95th-percentile latency 12 s)."
+	if f != want {
+		t.Fatalf("furthest = %q\nwant      %q", f, want)
+	}
+	if text := exportText(t, r, "pdf"); !strings.Contains(text, "Furthest from target: Openrouter") {
+		t.Fatal("the SLA PDF verdict shows the upstream id instead of its name")
+	}
+}
+
 func TestPDFSLARanksByAvailabilityLowestFirst(t *testing.T) {
 	text := exportText(t, slaFixture(true), "pdf")
 	if !strings.Contains(text, "2 of 4 providers missed a target") {

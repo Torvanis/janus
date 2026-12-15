@@ -49,6 +49,7 @@ export const CHANGELOG: ChangelogRelease[] = [
           'The composer\'s tools count listed tools (web search, create images, files, memory) for models that cannot call tools; it now shows only what the model can use.',
           'The provider reliability PDF left every cell of its Share column blank. A ranking by a rate such as availability now shows each group\'s share of the requests, and the column is left out when there is nothing to share.',
           'The custom engine model list was unreadable on a phone (one letter per line); it now shows one card per model.',
+          'The provider reliability report listed the providers furthest from target by internal id instead of by name, on screen and in the PDF; it now shows their names. The Day column of the by-day table beside the chart is no longer cut off.',
         ],
       },
       {

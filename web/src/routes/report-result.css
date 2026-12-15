@@ -234,6 +234,17 @@
 .report-result tbody tr:nth-child(even) > :is(td, th):first-child:not(.report-result-numeric) {
   background: var(--janus-color-bg-sunken);
 }
+/* Dates stay on one line ("2026-12-15", never "202…" over "15"), so the date
+   column is at least as wide as a date and its header is never squeezed. */
+.report-result td.report-result-date {
+  white-space: nowrap;
+  overflow-wrap: normal;
+}
+/* A section table beside the report chart has a third of the width: a
+   phone-sized first column leaves the next column (often the date) in view. */
+.report-result .report-result-visuals tbody :is(td, th):first-child:not(.report-result-numeric) {
+  min-width: 10rem;
+}
 .report-result thead th:first-child {
   left: 0;
   z-index: 2;

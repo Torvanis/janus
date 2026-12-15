@@ -149,6 +149,40 @@ describe('provider reliability (SLA)', () => {
     ]);
   });
 
+  it('names providers in the verdict, not their upstream ids', () => {
+    // A stored SLA result keys rows by upstream id; the reader decorates each
+    // row with upstream_label (the current name, or "Unknown/deleted: <id>").
+    const ids = [
+      '30b4008f-5c1e-4c2a-9f7e-0d6a1b2c3d4e',
+      '7a1c2d3e-0000-4000-8000-000000000002',
+      '9f8e7d6c-0000-4000-8000-000000000003',
+    ];
+    const labels = ['Openrouter', 'Unknown/deleted: 7a1c2d3e-0000-4000-8000-000000000002', ''];
+    const result = sla(true);
+    const section = result.sections[1]!;
+    section.columns = [
+      section.columns[0]!,
+      { key: 'upstream_label', label: 'Provider name (current)', unit: '' },
+      ...section.columns.slice(1),
+    ];
+    section.rows.forEach((row, i) => {
+      row.dimensions = { ...row.dimensions, upstream: ids[i] ?? `id-${i}`, upstream_label: labels[i] ?? 'OpenAI' };
+    });
+    section.rows[2]!.dimensions.upstream = '';
+    render(result);
+    const card = screen.getByRole('region', { name: 'Reliability summary' });
+    const items = within(card)
+      .getAllByRole('listitem')
+      .map((li) => li.textContent);
+    expect(items).toEqual([
+      'Below both targets Openrouter · availability 91.2% · 95th-percentile latency 21 s',
+      // A deleted upstream has no name left: its id is all there is.
+      'Availability below target 7a1c2d3e-0000-4000-8000-000000000002 · availability 97% · 95th-percentile latency 4 s',
+      'Latency over target Unknown · availability 99.9% · 95th-percentile latency 12.5 s',
+    ]);
+    expect(card.textContent).not.toContain('30b4008f');
+  });
+
   it('says calmly when every provider met its targets', () => {
     render(sla(false));
     const card = screen.getByRole('region', { name: 'Reliability summary' });
@@ -355,5 +389,12 @@ describe('sections with several groupings', () => {
     render(result);
     expect(screen.getByText('Grouped by provider, day and status. Each row is one combination.')).toBeTruthy();
     expect(document.body.textContent).not.toMatch(/complete-dimension|measurements are not combined/);
+    // Dates keep to one line, so the Day column is never narrower than a date.
+    const days = [...document.querySelectorAll('td')].filter((td) => td.textContent === '2026-11-01');
+    expect(days.length).toBeGreaterThan(0);
+    for (const td of days) expect(td.classList.contains('report-result-date')).toBe(true);
+    const heads = [...document.querySelectorAll('th')].filter((th) => th.textContent?.startsWith('Day'));
+    expect(heads.length).toBeGreaterThan(0);
+    for (const th of heads) expect(th.classList.contains('report-result-date')).toBe(true);
   });
 });

@@ -94,10 +94,7 @@ func pdfSLAVerdict(r Result) (headline, furthest string) {
 	}
 	list := []string{}
 	for _, row := range offenders[:min(shown, len(offenders))] {
-		name := row.Dimensions["upstream"]
-		if name == "" {
-			name = "Unknown"
-		}
+		name := slaProviderName(row)
 		facts := []string{}
 		if s := row.Dimensions["sla_status"]; s != "" {
 			facts = append(facts, strings.ToLower(s[:1])+s[1:])
@@ -122,6 +119,19 @@ func pdfSLAVerdict(r Result) (headline, furthest string) {
 		furthest = "Furthest from target (" + strconv.Itoa(len(list)) + " of " + grouped(breaching, 0) + "): "
 	}
 	return headline, furthest + strings.Join(list, "; ") + "."
+}
+
+// slaProviderName is a provider's name as the report tables show it: the
+// reader's upstream_label, the upstream id when the upstream no longer exists
+// (its label is "Unknown/deleted: <id>"), and "Unknown" when neither is set.
+func slaProviderName(row Row) string {
+	if v := row.Dimensions["upstream_label"]; v != "" && v != "(unknown)" && !strings.HasPrefix(v, "Unknown/deleted: ") {
+		return v
+	}
+	if v := row.Dimensions["upstream"]; v != "" && v != "(unknown)" {
+		return v
+	}
+	return "Unknown"
 }
 
 // pdfPercent is a ratio as a percentage with up to two decimals: 0.995 →
