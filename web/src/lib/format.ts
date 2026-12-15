@@ -36,6 +36,57 @@ export function formatUSD(nano: number, options?: { compact?: boolean }): string
   }).format(value);
 }
 
+/** One cent in nano-USD: totals below this render as "<$0.01". */
+const NANO_PER_CENT = NANO_PER_USD / 100;
+
+/**
+ * The exact amount, every recorded digit (nano-USD has nine decimals), for
+ * the hover title of a rounded summary figure: $0.0000042, $17.612345.
+ */
+export function formatUSDExact(nano: number): string {
+  return new Intl.NumberFormat(undefined, {
+    style: 'currency',
+    currency: 'USD',
+    minimumFractionDigits: 2,
+    maximumFractionDigits: 9,
+  }).format(usdFromNano(nano));
+}
+
+/**
+ * Money in totals and summaries (dashboards, report tables, charts, quota
+ * bars, spend cards). Cents are enough there, so a non-zero amount under one
+ * cent reads "<$0.01" instead of six decimals; a credit under one cent reads
+ * "-<$0.01" (same hyphen-minus sign as every other negative amount). Zero
+ * stays "$0.00". Per-request figures (request log, detail drawer) and price
+ * comparisons keep formatUSD / formatUSDPrecise; exports keep raw numbers.
+ * Pair the text with usdSummary's title so the exact amount is on hover.
+ */
+export function formatUSDSummary(nano: number, options?: { compact?: boolean }): string {
+  if (nano !== 0 && Math.abs(nano) < NANO_PER_CENT) return nano < 0 ? '-<$0.01' : '<$0.01';
+  if (options?.compact && Math.abs(usdFromNano(nano)) >= 1000) return formatUSD(nano, options);
+  return new Intl.NumberFormat(undefined, {
+    style: 'currency',
+    currency: 'USD',
+    minimumFractionDigits: 2,
+    maximumFractionDigits: 2,
+  }).format(usdFromNano(nano));
+}
+
+/**
+ * Summary text plus the exact amount as a hover title, present only when the
+ * text hides digits ("<$0.01", "$17.61", "$1.2K").
+ */
+export function usdSummary(nano: number, options?: { compact?: boolean }): { text: string; title?: string } {
+  const text = formatUSDSummary(nano, options);
+  const exact = formatUSDExact(nano);
+  return exact === text ? { text } : { text, title: exact };
+}
+
+/** usdSummary for an amount already in dollars (report results carry USD). */
+export function usdSummaryFromDollars(usd: number, options?: { compact?: boolean }): { text: string; title?: string } {
+  return usdSummary(Math.round(usd * NANO_PER_USD), options);
+}
+
 /**
  * Dollars with the digits a price comparison needs: a provider's quote and
  * Janus's price for one call often differ in the third or fourth decimal,
@@ -193,6 +244,19 @@ export function quotaTone(percent: number): 'success' | 'warning' | 'danger' {
 }
 
 /**
+ * A report percentage (the PDF, XLSX and CSV exports format it the same way):
+ * up to `digits` decimals, two within a point of 100 (availability: 99.95%),
+ * and 100% only when the value is exactly 100 — anything else stops at
+ * 99.99% or 100.01%.
+ */
+export function formatReportPercent(percent: number, digits = 1): string {
+  const maximumFractionDigits = Math.abs(percent - 100) < 1 ? Math.max(digits, 2) : digits;
+  let text = new Intl.NumberFormat('en-US', { maximumFractionDigits }).format(percent);
+  if (percent !== 100 && text === '100') text = percent > 100 ? '100.01' : '99.99';
+  return `${text}%`;
+}
+
+/**
  * Error rate for the model catalog: one decimal ("2.5%"), whole numbers
  * without a trailing ".0" ("0%", "100%"). Undefined renders the placeholder.
  */
@@ -229,12 +293,18 @@ export function formatModelRate(
   return model[field] === 0 && known ? `${formatUSD(0)} / Mtok` : formatRate(model[field]);
 }
 
+/** Hover title with the exact amount when formatQuotaValue rounded a dollar value. */
+export function quotaValueTitle(unit: string | undefined, value: number): string | undefined {
+  return unit === 'usd' ? usdSummary(value).title : undefined;
+}
+
 /**
  * A quota value in the unit it is set in: dollars (values in nano-USD),
  * minutes (values in seconds), or a plain count.
  */
 export function formatQuotaValue(unit: string | undefined, value: number): string {
-  if (unit === 'usd') return formatUSD(value);
+  // Quota bars and limits are summaries: sub-cent dollars read "<$0.01".
+  if (unit === 'usd') return formatUSDSummary(value);
   if (unit === 'minutes') {
     // Values are seconds; under a minute reads better in seconds.
     if (value < 60) return `${formatNumber(Math.round(value))} sec`;

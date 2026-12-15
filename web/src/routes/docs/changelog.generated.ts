@@ -17,6 +17,50 @@ export interface ChangelogRelease {
 
 export const CHANGELOG: ChangelogRelease[] = [
   {
+    version: '2026.12.1',
+    date: '2026-12-15',
+    categories: [
+      {
+        name: 'Added',
+        items: [
+          'Custom engines: connect any HTTP inference server. The new Custom engine upstream type serves models from an inference server that does not speak the OpenAI API. Each model is a JSON template that says how to call the engine and where the result is in its answer. Janus translates standard requests at the upstream, so callers, apps and Janus Chat use the normal API, and grants, prices, quotas, routing, rules, the Security Gateway and Child Safety apply as to any other model. - Every kind of work: chat (/v1/chat/completions, answered whole or streamed, from engines that send server-sent events or one JSON object per line), images and image edits, video (engines that answer at once, or that start a job and finish later, which becomes a Janus video job), speech, transcription, embeddings and reranking. When the template points at the usage the engine reports, Janus uses it; otherwise Janus estimates it and marks the record as estimated. - Builder: Administration → Gateway → Upstreams → a Custom engine upstream → Models. Tick what the model takes and makes, drag or tap parameters into the request body, fill a section from a curl command, and pick the result, job id and job state by tapping them in an example answer. Presets cover OpenAI-compatible APIs, Diffusers, Hugging Face Inference Endpoints, TGI and TEI, Ollama, KoboldCpp, Whisper ASR webservice, and Replicate- and fal-style queues. Run test sends one request and is never billed. Insert as → Always a list ({{input|list}}) sends a list to engines that take only lists, even when the caller sends one string. A saved model waits for approval under Models. - Limits: chat models on a custom engine cannot call tools (Janus Chat offers them none, and a request with tools gets 400 tools_unsupported) and take images only when the template says so. Templates run no code and hold no secrets; Janus sends requests only to the upstream\'s host and fetches result links from another host only when the template lists it. - Documented under Self-hosted engines → Custom engines, with an example for each kind of work.',
+        ],
+      },
+      {
+        name: 'Changed',
+        items: [
+          'Switched-off Security Gateway policy sections no longer apply. When several bound policies match a request, they now combine check by check: only the checks a policy has switched on take part. A policy with a section off no longer hides another policy\'s check of that kind (for example, an upstream policy with secrets off no longer stops the organization\'s secrets redaction), a switched-off check never runs, not even in observe, and it never relaxes a mandatory floor. When two policies both switch on the same check, the most specific still wins and a mandatory floor can only be tightened. Explain effective policy lists only switched-on checks and shows, for each policy, which checks it adds.',
+          'An identity-provider outage no longer makes a replica unready. /readyz stays 200 with "degraded": true and the identity provider marked unreachable, so API tokens and existing sessions keep working; it answers 503 only when the database cannot be reached or the replica is shutting down. /auth/health and the sign-in page still report sign-in as unavailable. Each replica logs one warning when the outage is confirmed and one line when the provider is back, never on every probe.',
+          'Totals show amounts under a cent as <$0.01. Dashboards, spend cards, Org pulse, quota bars and limits, report tables, charts and summaries, PDFs and scheduled delivery summaries show "<$0.01" for a non-zero amount under one cent (instead of $0.00, $0.000004 or $0.0042), with the exact amount on hover; a credit under one cent reads "-<$0.01". Per-request figures keep the exact amount: the request log and its details, routing evaluation rows, and per-request columns in reports such as cost per request. The request-log CSV export now writes the exact amount; it used to round costs under a millionth of a dollar.',
+          'Run again on a report re-runs a saved report with its current settings. A one-off run keeps its own settings (same period, filters, grouping and parameters), and a drill-down level keeps its breadcrumbs, so you can still go back up. New API: POST /api/v1/reports/runs/{id}/rerun (409 run_active while the run is queued or running; 403 rerun_not_available on someone else\'s personal report).',
+          'Percentages near 100% keep two decimals. 99.95% availability no longer reads as 100%: values within a point of 100 show two decimals, and only exactly 100 reads as 100%, on screen, in PDFs, Excel downloads and delivery summaries.',
+          'Janus Chat videos: the length asked for (1 to 20 seconds) now reaches self-hosted video engines, the reply states the clip\'s real length, and Chat waits up to 30 minutes for a video instead of 10.',
+          'Self-hosted video jobs are billed for the length the engine made. For vLLM-Omni, Janus reads duration_s, else frames ÷ fps, before the seconds value, which vLLM-Omni leaves at the length asked for; a 17-frame, 16 fps clip is billed as about 1.06 seconds, not 4.',
+          'Upgrading from 2026.11.4 runs migration 0106 (custom_engine_model, a new table for custom engine templates); no existing table changes. No environment variables were added, renamed or removed. Readiness probes: keep the Helm chart\'s settings (/readyz every 10 seconds, 5-second timeout, unready after 3 failures) or use the same elsewhere; they now fail only on database loss or shutdown. Email: JANUS_SMTP_FROM may now carry a display name (Janus <janus@example.com>); see Fixed.',
+        ],
+      },
+      {
+        name: 'Fixed',
+        items: [
+          'Email from Janus failed on real mail servers whenever JANUS_SMTP_FROM had a display name (Name <address>): report emails, test emails and alert emails were all refused (Amazon SES answers 553). The mail envelope now uses the bare address and the From header keeps the name; a JANUS_SMTP_FROM that is not an address fails with a message naming the setting. Alert emails now carry the Date, Message-ID and MIME headers receiving servers expect, so they are less likely to be marked as spam, and an alert title cannot add headers.',
+          'A Janus Chat video on a self-hosted vLLM-Omni engine (Wan 2.2) failed with "prompt Field required": the engine reads only form fields. JSON video requests to self-hosted OpenAI-compatible engines are now sent as a form with the same fields; cloud providers and form requests are unchanged.',
+          'On PostgreSQL, a Janus Chat reply that was making a video was marked interrupted after 30 to 60 seconds, because the reply\'s keep-alive write failed.',
+          'A Stop, or a reply\'s final state, could be lost when the database was slow: the reply never showed Stopped and was later marked interrupted. These writes are now retried for up to 30 seconds instead of dropped.',
+          'The composer\'s tools count listed tools (web search, create images, files, memory) for models that cannot call tools; it now shows only what the model can use.',
+          'The provider reliability PDF left every cell of its Share column blank. A ranking by a rate such as availability now shows each group\'s share of the requests, and the column is left out when there is nothing to share.',
+          'The custom engine model list was unreadable on a phone (one letter per line); it now shows one card per model.',
+        ],
+      },
+      {
+        name: 'Security',
+        items: [
+          'Built with Go 1.26.12 (GO-2026-7037, GO-2026-7039, GO-2026-7049, GO-2026-7051, GO-2026-7052 in net/http and mime/multipart).',
+          'react-router 7.18.7 (open redirect, cross-site scripting in meta refresh, ReDoS in matchPath, prototype pollution, CSRF origin bypass) and DOMPurify 3.5.1 (SAFE_FOR_TEMPLATES bypass, reached through Mermaid diagrams in Chat replies).',
+        ],
+      },
+    ],
+  },
+  {
     version: '2026.11.4',
     date: '2026-11-30',
     categories: [

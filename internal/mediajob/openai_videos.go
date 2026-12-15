@@ -33,7 +33,13 @@ type videoObject struct {
 	Status   string          `json:"status"`
 	Progress json.RawMessage `json:"progress"`
 	Seconds  json.RawMessage `json:"seconds"`
-	Error    *struct {
+	// vLLM-Omni reports what it really made: duration_s, or num_frames
+	// and fps. Its "seconds" can stay at the requested or default length
+	// (4 for a 1.06 s clip), so the real figures win when present.
+	DurationS json.RawMessage `json:"duration_s"`
+	NumFrames json.RawMessage `json:"num_frames"`
+	FPS       json.RawMessage `json:"fps"`
+	Error     *struct {
 		Code    string `json:"code"`
 		Message string `json:"message"`
 	} `json:"error"`
@@ -46,7 +52,7 @@ func parseVideoObject(body []byte) (videoObject, Status, error) {
 	}
 	st := Status{State: normalizeState(v.Status), Object: body}
 	st.Progress = int(clampNumber(v.Progress, 0, 100))
-	st.Seconds = clampNumber(v.Seconds, 0, 24*3600)
+	st.Seconds = videoSeconds(v)
 	if v.Error != nil {
 		st.ErrorCode, st.ErrorMessage = v.Error.Code, v.Error.Message
 	}
@@ -57,6 +63,18 @@ func parseVideoObject(body []byte) (videoObject, Status, error) {
 		st.Progress = 100
 	}
 	return v, st, nil
+}
+
+// videoSeconds is the video's length: duration_s, else num_frames / fps,
+// else the OpenAI "seconds" field.
+func videoSeconds(v videoObject) float64 {
+	if d := clampNumber(v.DurationS, 0, 24*3600); d > 0 {
+		return d
+	}
+	if n, f := clampNumber(v.NumFrames, 0, 1e7), clampNumber(v.FPS, 0, 1000); n > 0 && f > 0 {
+		return math.Min(n/f, 24*3600)
+	}
+	return clampNumber(v.Seconds, 0, 24*3600)
 }
 
 // normalizeState maps engine spellings onto the OpenAI states.

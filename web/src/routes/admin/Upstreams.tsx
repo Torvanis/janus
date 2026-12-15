@@ -1,12 +1,12 @@
 import { Collection } from '../../components/Collection';
-import { useEffect, useRef, useState, type ReactNode } from 'react';
+import { useCallback, useEffect, useRef, useState, type ReactNode } from 'react';
 import { Link, useLocation, useNavigate, useParams } from 'react-router-dom';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import { api, qs } from '../../lib/api';
 import { listAdminModels } from '../../api/client';
 import type { Model, Upstream } from '../../lib/types';
 import { formatDateTime, formatModelRate, formatRelative, titleCase } from '../../lib/format';
-import { AsyncSection, Badge, Drawer, Field, Modal, useToast } from '../../components/ui';
+import { AsyncSection, Badge, ConfirmDialog, Drawer, Field, Modal, useToast } from '../../components/ui';
 import { IconButton, RowActions } from '../../components/IconButton';
 import { Truncate } from '../../components/TableText';
 import { RateCardDialog } from './RateCardDialog';
@@ -16,6 +16,7 @@ import { useLocalOnly } from '../../app/session';
 import { SearchInput, SortHeader, useTableSort } from '../shared';
 import { availablePresets, presetForUpstream, providerLabel, type ProviderPreset } from './providerPresets';
 import { ComfyWorkflows } from './ComfyWorkflows';
+import { CustomEngineModels } from './CustomEngineModels';
 
 interface UpstreamsResponse {
   upstreams: Upstream[];
@@ -33,6 +34,7 @@ const ENGINE_SETUP: Record<string, { note: MessageKey; anchor: string }> = {
   ollama: { note: 'adminUpstreams.engineSetup.ollama', anchor: 'ollama' },
   tei: { note: 'adminUpstreams.engineSetup.tei', anchor: 'hugging-face-tei' },
   comfyui: { note: 'adminUpstreams.engineSetup.comfyui', anchor: 'comfyui' },
+  custom_engine: { note: 'adminUpstreams.engineSetup.customEngine', anchor: 'custom-engines' },
 };
 
 const ADAPTER_HELP_KEYS: Record<string, MessageKey> = {
@@ -46,6 +48,7 @@ const ADAPTER_HELP_KEYS: Record<string, MessageKey> = {
   llama_cpp: 'adminUpstreams.adapterHelp.llamaCpp',
   tei: 'adminUpstreams.adapterHelp.tei',
   comfyui: 'adminUpstreams.adapterHelp.comfyui',
+  custom_engine: 'adminUpstreams.adapterHelp.customEngine',
 };
 
 /** Sort accessors for the upstreams table; see useTableSort. */
@@ -585,9 +588,19 @@ function UpstreamDrawer({
   });
   const untrustedAvailable = trust.data?.untrusted_tls_available ?? false;
   const [initialised, setInitialised] = useState<string | null>(null);
-  // ComfyUI upstreams have a second tab: their workflow templates.
+  // ComfyUI and custom engine upstreams have a second tab: their workflow
+  // templates or their model templates.
   const [tab, setTab] = useState<'settings' | 'workflows'>('settings');
-  const isComfy = existing?.adapter_type === 'comfyui';
+  const isCustomEngine = existing?.adapter_type === 'custom_engine';
+  const isComfy = existing?.adapter_type === 'comfyui' || isCustomEngine;
+  // The custom engine model builder reports unsaved edits (null when clean,
+  // else the model's name) so closing the drawer or switching to Settings can
+  // ask first: both drop the builder and its edits.
+  const [builderDirty, setBuilderDirty] = useState<string | null>(null);
+  const [pendingLeave, setPendingLeave] = useState<'close' | 'settings' | null>(null);
+  const onBuilderDirty = useCallback((dirty: boolean, modelName: string) => {
+    setBuilderDirty(dirty ? modelName : null);
+  }, []);
 
   // Reset the form whenever a different upstream is opened.
   const key = existing?.id ?? (isNew ? 'new' : '');
@@ -603,6 +616,8 @@ function UpstreamDrawer({
     setUntrusted(existing?.allow_untrusted_tls ?? false);
     setTouched(false);
     setTab('settings');
+    setBuilderDirty(null);
+    setPendingLeave(null);
   }
 
   const preset: ProviderPreset | undefined = isNew
@@ -663,6 +678,24 @@ function UpstreamDrawer({
 
   if (!value) return null;
 
+  const builderOpen = isCustomEngine && tab === 'workflows' && builderDirty !== null;
+  const leave = (action: 'close' | 'settings') => {
+    setPendingLeave(null);
+    setBuilderDirty(null);
+    if (action === 'close') onClose();
+    else setTab('settings');
+  };
+  const guardedClose = () => {
+    // While the leave dialog is open, its own Escape/scrim handling applies.
+    if (pendingLeave) return;
+    if (builderOpen) setPendingLeave('close');
+    else onClose();
+  };
+  const chooseTab = (tabKey: 'settings' | 'workflows') => {
+    if (tabKey === 'settings' && builderOpen) setPendingLeave('settings');
+    else setTab(tabKey);
+  };
+
   const title = isNew ? t('adminUpstreams.add') : t('adminUpstreams.drawerEditTitle', { name: existing?.name ?? '' });
   const comfyTabs =
     isComfy && existing ? (
@@ -671,11 +704,17 @@ function UpstreamDrawer({
           <button
             key={tabKey}
             type="button"
+            // Full-size tap targets: these switch the whole drawer, also on a phone.
+            style={{ minHeight: 44 }}
             className={tab === tabKey ? 'btn btn-sm btn-primary' : 'btn btn-sm'}
             aria-current={tab === tabKey ? 'page' : undefined}
-            onClick={() => setTab(tabKey)}
+            onClick={() => chooseTab(tabKey)}
           >
-            {tabKey === 'settings' ? t('adminUpstreams.tabSettings') : t('adminUpstreams.tabWorkflows')}
+            {tabKey === 'settings'
+              ? t('adminUpstreams.tabSettings')
+              : isCustomEngine
+                ? t('adminUpstreams.tabModels')
+                : t('adminUpstreams.tabWorkflows')}
           </button>
         ))}
       </nav>
@@ -684,9 +723,24 @@ function UpstreamDrawer({
     // The settings form stays in this component's state while the
     // Workflows tab shows.
     return (
-      <Drawer open onClose={onClose} wide title={title}>
+      <Drawer open onClose={guardedClose} wide title={title}>
         {comfyTabs}
-        <ComfyWorkflows upstream={existing} />
+        {isCustomEngine ? (
+          <CustomEngineModels upstream={existing} onDirtyChange={onBuilderDirty} />
+        ) : (
+          <ComfyWorkflows upstream={existing} />
+        )}
+        <ConfirmDialog
+          open={pendingLeave !== null}
+          onClose={() => setPendingLeave(null)}
+          onConfirm={() => leave(pendingLeave ?? 'close')}
+          title={t('adminUpstreams.leaveTitle')}
+          consequence={
+            builderDirty ? t('adminUpstreams.leaveBody', { name: builderDirty }) : t('adminUpstreams.leaveBodyUnnamed')
+          }
+          confirmLabel={t('adminUpstreams.leave')}
+          cancelLabel={t('adminUpstreams.keepEditing')}
+        />
       </Drawer>
     );
   }

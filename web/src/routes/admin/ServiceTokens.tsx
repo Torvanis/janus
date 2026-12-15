@@ -4,7 +4,7 @@ import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import { Link, useParams, useNavigate, useLocation } from 'react-router-dom';
 import { api, qs } from '../../lib/api';
 import { isLongRevoked, type ServiceTokenRow } from '../../lib/types';
-import { formatNumber, formatRelative, formatUSD } from '../../lib/format';
+import { formatNumber, formatRelative } from '../../lib/format';
 import { AsyncSection, Badge, ConfirmDialog, EmptyState, Field, Modal, useToast } from '../../components/ui';
 import { IconButton, RowActions } from '../../components/IconButton';
 import { TopModel, Truncate } from '../../components/TableText';
@@ -12,6 +12,7 @@ import { useDebounced, useUrlState, useUrlStateBatch } from '../../lib/hooks';
 import { FilterSelect, SearchInput } from '../shared';
 import { useLocalOnly } from '../../app/session';
 import { t } from '../../lib/i18n';
+import { Money } from '../../components/Money';
 
 /**
  * Sortable fields on GET /admin/service-tokens, sharing the users table's
@@ -318,7 +319,11 @@ export function ServiceTokensPage(): ReactNode {
                               <td className="small muted">
                                 <TopModel name={token.top_model_30d} count={token.model_count_30d} />
                               </td>
-                              {localOnly ? null : <td className="num small">{formatUSD(token.spend_30d_usd * 1_000_000_000)}</td>}
+                              {localOnly ? null : (
+                                <td className="num small">
+                                  <Money nano={token.spend_30d_usd * 1_000_000_000} summary />
+                                </td>
+                              )}
                               <td className="num small">{formatNumber(token.requests_30d)}</td>
                               <td className="num small">{formatNumber(token.tokens_in_30d + token.tokens_out_30d)}</td>
                               <td className="num small">

@@ -201,3 +201,86 @@ func TestResolvePersonalSubscriptionScope(t *testing.T) {
 		t.Fatalf("mandatory floor relaxed by a personal binding: %+v", c)
 	}
 }
+
+// off returns a switched-off section the way the policy editor saves it:
+// every kind is listed, the ones the admin did not turn on carry
+// Enabled=false (and the editor's default mode, observe).
+func off(kind store.SecgwCheckKind) store.SecgwCheck {
+	return store.SecgwCheck{Kind: kind, Enabled: false, Mode: store.SecgwModeObserve, Direction: store.SecgwDirectionIngress}
+}
+
+// Reported bug: an org floor with the secrets section switched off hid an
+// upstream policy's secrets redaction, and explain showed secrets in
+// observe mode even though no policy had it on.
+func TestResolveSwitchedOffSectionNeverMasksAnotherPolicy(t *testing.T) {
+	floor := &store.SecgwPolicy{ID: "p-floor", Name: "floor", Enabled: true, Mandatory: true, Checks: []store.SecgwCheck{
+		off(store.SecgwCheckSecrets), off(store.SecgwCheckPII), check(store.SecgwCheckTerms, store.SecgwModeBlock),
+	}}
+	up := &store.SecgwPolicy{ID: "p-up", Name: "upstream", Enabled: true, Checks: []store.SecgwCheck{
+		check(store.SecgwCheckSecrets, store.SecgwModeRedact), off(store.SecgwCheckPII), off(store.SecgwCheckTerms),
+	}}
+	snap := snapWith([]*store.SecgwPolicy{floor, up}, []*store.SecgwBinding{
+		{ID: "b-floor", PolicyID: "p-floor", ScopeType: store.SecgwScopeOrg},
+		{ID: "b-up", PolicyID: "p-up", ScopeType: store.SecgwScopeUpstream, ScopeID: "u1"},
+	})
+	eff := Resolve(snap, Subject{UserID: "u", UpstreamID: "u1"})
+	sec, ok := eff.Has(store.SecgwCheckSecrets, store.SecgwDirectionIngress)
+	if !ok || sec.Mode != store.SecgwModeRedact || sec.PolicyID != "p-up" || sec.Floor {
+		t.Fatalf("upstream secrets redaction must apply under a floor that has secrets off: %+v ok=%v", sec, ok)
+	}
+	terms, ok := eff.Has(store.SecgwCheckTerms, store.SecgwDirectionIngress)
+	if !ok || terms.PolicyID != "p-floor" || !terms.Floor {
+		t.Fatalf("floor terms must still apply alongside: %+v ok=%v", terms, ok)
+	}
+	// A section no policy enabled is absent: not even observe.
+	if c, ok := eff.Checks[store.SecgwCheckPII]; ok {
+		t.Fatalf("switched-off pii must not appear in the effective set: %+v", c)
+	}
+	if len(eff.Checks) != 2 {
+		t.Fatalf("want exactly secrets+terms, got %+v", eff.Checks)
+	}
+}
+
+// Same bug without a floor: a more specific policy that has a section
+// switched off must not remove a less specific policy's enabled check.
+func TestResolveSwitchedOffSectionDoesNotOverrideLessSpecific(t *testing.T) {
+	org := &store.SecgwPolicy{ID: "p-org", Name: "Secrets", Enabled: true, Checks: []store.SecgwCheck{
+		check(store.SecgwCheckSecrets, store.SecgwModeRedact), off(store.SecgwCheckPromptInjection),
+	}}
+	up := &store.SecgwPolicy{ID: "p-up", Name: "Prompt Injection", Enabled: true, Checks: []store.SecgwCheck{
+		off(store.SecgwCheckSecrets), check(store.SecgwCheckPromptInjection, store.SecgwModeObserve),
+	}}
+	snap := snapWith([]*store.SecgwPolicy{org, up}, []*store.SecgwBinding{
+		{ID: "b-org", PolicyID: "p-org", ScopeType: store.SecgwScopeOrg},
+		{ID: "b-up", PolicyID: "p-up", ScopeType: store.SecgwScopeUpstream, ScopeID: "u1"},
+	})
+	eff := Resolve(snap, Subject{UserID: "u", UpstreamID: "u1"})
+	sec, ok := eff.Has(store.SecgwCheckSecrets, store.SecgwDirectionIngress)
+	if !ok || sec.Mode != store.SecgwModeRedact || sec.PolicyID != "p-org" {
+		t.Fatalf("org secrets redaction must survive a switched-off upstream section: %+v ok=%v", sec, ok)
+	}
+	if pi, ok := eff.Has(store.SecgwCheckPromptInjection, store.SecgwDirectionIngress); !ok || pi.PolicyID != "p-up" {
+		t.Fatalf("upstream prompt injection must apply too: %+v ok=%v", pi, ok)
+	}
+	// The trace names what each policy contributed.
+	got := map[string][]store.SecgwCheckKind{}
+	for _, e := range eff.Trace {
+		got[e.PolicyID] = e.Kinds
+	}
+	if len(got["p-org"]) != 1 || got["p-org"][0] != store.SecgwCheckSecrets || len(got["p-up"]) != 1 || got["p-up"][0] != store.SecgwCheckPromptInjection {
+		t.Fatalf("trace kinds: %+v", got)
+	}
+	// Request-level settings follow the most specific CONTRIBUTING policy.
+	if eff.Policy == nil || eff.Policy.ID != "p-up" {
+		t.Fatalf("effective policy: %+v", eff.Policy)
+	}
+	// A more specific policy with every section off contributes nothing
+	// and does not take over request-level settings.
+	none := &store.SecgwPolicy{ID: "p-none", Name: "none", Enabled: true, Checks: []store.SecgwCheck{off(store.SecgwCheckSecrets)}}
+	snap.Policies["p-none"] = none
+	snap.Bindings = append(snap.Bindings, &store.SecgwBinding{ID: "b-none", PolicyID: "p-none", ScopeType: store.SecgwScopeServiceToken, ScopeID: "t1"})
+	eff = Resolve(snap, Subject{ServiceTokenID: "t1", UpstreamID: "u1"})
+	if _, ok := eff.Has(store.SecgwCheckSecrets, store.SecgwDirectionIngress); !ok || eff.Policy.ID != "p-up" {
+		t.Fatalf("all-off token policy must not mask or own: %+v policy=%s", eff.Checks, eff.Policy.ID)
+	}
+}

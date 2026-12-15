@@ -1,8 +1,8 @@
 GO ?= go
 NPM ?= npm
-VERSION ?= 2026.11.4
-BUILD_DATE ?= 2026-11-30
-GOTOOLCHAIN := go1.26.11
+VERSION ?= 2026.12.1
+BUILD_DATE ?= 2026-12-15
+GOTOOLCHAIN := go1.26.12
 export GO VERSION BUILD_DATE GOTOOLCHAIN
 .DEFAULT_GOAL := build
 .PHONY: web-deps web web-test build build-fips vet test test-fips verify release run packaging-test audit
@@ -29,7 +29,7 @@ test:
 	CGO_ENABLED=1 $(GO) test -race -timeout 25m ./...
 # FIPS edition tests in Go's strict FIPS-only mode.
 test-fips:
-	CGO_ENABLED=0 GOFIPS140=v1.0.0 GODEBUG=fips140=only $(GO) test -tags fips -count=1 ./...
+	CGO_ENABLED=0 GOFIPS140=v1.0.0 GODEBUG=fips140=only $(GO) test -tags fips -count=1 -timeout 25m ./...
 verify:
 	$(MAKE) web
 	$(MAKE) vet test web-test packaging-test

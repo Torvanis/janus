@@ -124,8 +124,9 @@ func pdfSLAVerdict(r Result) (headline, furthest string) {
 	return headline, furthest + strings.Join(list, "; ") + "."
 }
 
-// pdfPercent is a ratio as a percentage with up to two decimals: 0.995 → 99.5%.
-func pdfPercent(v float64) string { return trimmed(v*100, 2) + "%" }
+// pdfPercent is a ratio as a percentage with up to two decimals: 0.995 →
+// 99.5%; only exactly 1 reads as 100%.
+func pdfPercent(v float64) string { return percentText(v*100, 2) }
 
 // pdfDuration is a latency in plain units: "850 ms", "10 s", "1.5 s".
 func pdfDuration(ms float64) string {

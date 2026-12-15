@@ -1,9 +1,9 @@
 # Janus Edge Helm chart
 
-Chart **2026.11.4**, application **2026.11.4**. From 2026.11.2 the chart is
+Chart **2026.12.1**, application **2026.12.1**. From 2026.11.2 the chart is
 versioned with Janus (`YEAR.MONTH.RELEASE_NUMBER`; earlier charts were
 `0.1.x`/`0.2.x`). The default public gateway
-image is pinned to the multiarchitecture digest of `ghcr.io/torvanis/janus:2026.11.4`.
+image is pinned to the multiarchitecture digest of `ghcr.io/torvanis/janus:2026.12.1`.
 A nonempty `image.digest` takes precedence over `image.tag`; clear the digest
 explicitly when selecting a different tag.
 
@@ -17,7 +17,7 @@ point it at the new file.
 
 The Janus FIPS edition image is `ghcr.io/torvanis/janus:<version>-fips`
 (Business; PostgreSQL only). Select it with
-`--set image.tag=2026.11.4-fips --set image.digest=`, or set `image.digest` to
+`--set image.tag=2026.12.1-fips --set image.digest=`, or set `image.digest` to
 that image's digest. Its offline archives are
 `janus-fips-container-image-<version>-linux-<arch>.tar`.
 
@@ -30,11 +30,11 @@ can reach your private registry, push it there, and set `image.repository`
 (and clear `image.digest`, or set it to the digest your registry reports):
 
 ```bash
-podman load -i janus-container-image-2026.11.4-linux-amd64.tar   # or: docker load -i …
-podman tag ghcr.io/torvanis/janus:2026.11.4 registry.example.internal/janus:2026.11.4
-podman push registry.example.internal/janus:2026.11.4
-helm upgrade --install janus ./janus-helm-chart-2026.11.4.tgz --namespace janus \
-  --set image.repository=registry.example.internal/janus --set image.tag=2026.11.4 \
+podman load -i janus-container-image-2026.12.1-linux-amd64.tar   # or: docker load -i …
+podman tag ghcr.io/torvanis/janus:2026.12.1 registry.example.internal/janus:2026.12.1
+podman push registry.example.internal/janus:2026.12.1
+helm upgrade --install janus ./janus-helm-chart-2026.12.1.tgz --namespace janus \
+  --set image.repository=registry.example.internal/janus --set image.tag=2026.12.1 \
   --set image.digest= …
 ```
 
@@ -54,23 +54,23 @@ inside kind), pods stay in `ImagePullBackOff`.
 Preload the image and select it by tag instead:
 
 ```bash
-podman pull ghcr.io/torvanis/janus:2026.11.4       # or: docker pull …
-kind load docker-image ghcr.io/torvanis/janus:2026.11.4 --name <cluster>
-# podman: podman save ghcr.io/torvanis/janus:2026.11.4 -o janus.tar && kind load image-archive janus.tar --name <cluster>
-# or use the release's janus-container-image-2026.11.4-linux-<arch>.tar: kind load image-archive <file> --name <cluster>
+podman pull ghcr.io/torvanis/janus:2026.12.1       # or: docker pull …
+kind load docker-image ghcr.io/torvanis/janus:2026.12.1 --name <cluster>
+# podman: podman save ghcr.io/torvanis/janus:2026.12.1 -o janus.tar && kind load image-archive janus.tar --name <cluster>
+# or use the release's janus-container-image-2026.12.1-linux-<arch>.tar: kind load image-archive <file> --name <cluster>
 ```
 
 ```yaml
 # values-kind.yaml (evaluation only)
 image:
   repository: ghcr.io/torvanis/janus
-  tag: "2026.11.4"
+  tag: "2026.12.1"
   digest: ""              # select by tag: no registry lookup needed
   pullPolicy: Never       # or IfNotPresent: use the preloaded image, never pull
 ```
 
 ```bash
-helm upgrade --install janus ./janus-helm-chart-2026.11.4.tgz --namespace janus --create-namespace \
+helm upgrade --install janus ./janus-helm-chart-2026.12.1.tgz --namespace janus --create-namespace \
   -f values-kind.yaml …   # plus the Secrets from "First installation" below
 ```
 
@@ -145,7 +145,16 @@ replace an existing encryption key to make a startup error disappear.
 Gateway startup may initially retry while PostgreSQL initializes; the gateway
 checks its database and runs migrations at startup. Probes use `/healthz` and
 `/readyz`, with a five-minute startup allowance and 45-second termination grace
-(`terminationGracePeriodSeconds`).
+(`terminationGracePeriodSeconds`). Readiness probes `/readyz` every 10 s with a
+5 s timeout and marks a pod unready after 3 failures; `/readyz` fails (503)
+only when the database is unreachable or the pod is draining for shutdown. An
+identity-provider outage does not fail readiness, because the IdP is shared by
+every replica and failing on it would remove all of them at once: `/readyz`
+stays 200 with `"degraded": true`, `/auth/health` and the sign-in page report
+sign-in as unavailable, API tokens and existing sessions keep working, and each
+pod logs one `WARN` (`identity provider unreachable; replica stays ready
+(degraded)`) when the outage is confirmed and one `INFO` when the IdP answers
+again.
 Single-replica upgrades use `Recreate` (brief downtime). Multi-replica PostgreSQL
 configurations use rolling updates with no surge, so upgrades do not temporarily
 exceed the configured gateway replica count.

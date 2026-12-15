@@ -6,13 +6,17 @@ package alerting
 import (
 	"bytes"
 	"context"
+	"crypto/rand"
 	"crypto/tls"
+	"encoding/hex"
 	"encoding/json"
 	"fmt"
 	"github.com/torvanis/janus/internal/safehttp"
 	"log/slog"
+	"mime"
 	"net"
 	"net/http"
+	"net/mail"
 	"net/smtp"
 	"strings"
 	"time"
@@ -277,10 +281,7 @@ func (d *Dispatcher) sendEmail(ctx context.Context, recipients map[string]bool, 
 	if len(addresses) == 0 {
 		return
 	}
-	msg := []byte("From: " + d.smtp.From + "\r\n" +
-		"To: " + strings.Join(addresses, ", ") + "\r\n" +
-		"Subject: [Janus] " + ev.Title + "\r\n" +
-		"Content-Type: text/plain; charset=utf-8\r\n\r\n" + ev.Body + "\r\n")
+	msg := alertMessage(d.smtp.From, addresses, ev, time.Now())
 
 	if err := SendMail(d.smtp, addresses, msg); err != nil {
 		d.logger.ErrorContext(ctx, "deliver email alert", "error", err.Error())
@@ -288,6 +289,45 @@ func (d *Dispatcher) sendEmail(ctx context.Context, recipients map[string]bool, 
 		return
 	}
 	d.metrics.AlertDispatch.WithLabelValues("email", "ok").Inc()
+}
+
+// alertMessage builds the RFC 5322 alert email. Date, Message-ID and
+// MIME-Version are required or strongly expected by receiving servers (a
+// message without them scores as spam), and a non-ASCII title must be
+// encoded rather than sent raw in the Subject header.
+func alertMessage(from string, to []string, ev Event, now time.Time) []byte {
+	id := make([]byte, 12)
+	_, _ = rand.Read(id)
+	domain := "janus"
+	if a, err := EnvelopeFrom(from); err == nil {
+		if i := strings.LastIndex(a, "@"); i >= 0 {
+			domain = a[i+1:]
+		}
+	}
+	oneLine := func(v string) string { return strings.NewReplacer("\r", " ", "\n", " ").Replace(v) }
+	var b strings.Builder
+	b.WriteString("From: " + oneLine(from) + "\r\n")
+	b.WriteString("To: " + oneLine(strings.Join(to, ", ")) + "\r\n")
+	b.WriteString("Subject: " + mime.QEncoding.Encode("utf-8", "[Janus] "+oneLine(ev.Title)) + "\r\n")
+	b.WriteString("Date: " + now.UTC().Format(time.RFC1123Z) + "\r\n")
+	b.WriteString("Message-ID: <" + hex.EncodeToString(id) + "@" + domain + ">\r\n")
+	b.WriteString("MIME-Version: 1.0\r\n")
+	b.WriteString("Content-Type: text/plain; charset=utf-8\r\n")
+	b.WriteString("Content-Transfer-Encoding: 8bit\r\n\r\n")
+	b.WriteString(strings.ReplaceAll(strings.ReplaceAll(ev.Body, "\r\n", "\n"), "\n", "\r\n") + "\r\n")
+	return []byte(b.String())
+}
+
+// EnvelopeFrom returns the bare address of a configured From value, which
+// may carry a display name ("Janus <janus@example.com>"). The SMTP envelope
+// (MAIL FROM) takes only the address: real servers answer a display-name
+// form with "553 Invalid email address".
+func EnvelopeFrom(from string) (string, error) {
+	a, err := mail.ParseAddress(from)
+	if err != nil {
+		return "", fmt.Errorf("JANUS_SMTP_FROM %q is not a valid email address (use name@example.com or Name <name@example.com>)", from)
+	}
+	return a.Address, nil
 }
 
 // SMTP returns the outbound email settings (report delivery shares them).
@@ -354,7 +394,11 @@ func sendMailWithDeadline(addr string, cfg SMTPConfig, auth smtp.Auth, to []stri
 			return err
 		}
 	}
-	if err := c.Mail(cfg.From); err != nil {
+	envelope, err := EnvelopeFrom(cfg.From)
+	if err != nil {
+		return err
+	}
+	if err := c.Mail(envelope); err != nil {
 		return err
 	}
 	for _, rcpt := range to {

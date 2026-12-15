@@ -539,6 +539,21 @@ func (s *Server) chatModelTakesInput(ctx context.Context, user *store.User, mode
 	return known && takes
 }
 
+// chatModelRefusesTools reports a model whose record says it takes no
+// function tools (known and false); unknown is not a refusal.
+func (s *Server) chatModelRefusesTools(ctx context.Context, user *store.User, model string) bool {
+	if subscription.IsPersonalModel(model) {
+		takes, known := s.planCapabilityProfile(ctx, user, model).Bool(adapter.CapTools)
+		return known && !takes
+	}
+	resolved, err := s.Store.ResolveModelForRequest(ctx, model)
+	if err != nil || resolved.Model == nil {
+		return false
+	}
+	takes, known := resolved.Model.CapabilityProfile().Bool(adapter.CapTools)
+	return known && !takes
+}
+
 // --- history with content parts ----------------------------------------------------
 
 // chatWireMessage is one OpenAI chat message: Content is a string, or a

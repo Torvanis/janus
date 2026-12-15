@@ -26,13 +26,21 @@ vi.mock('../app/session', () => ({
   }),
 }));
 vi.mock('./ReportResultView', () => ({
-  ReportResultView: ({ rowActions }: { rowActions?: import('../components/reports/DrillActions').RowActions }) => {
+  ReportResultView: ({
+    rowActions,
+    onRunAgain,
+  }: {
+    rowActions?: import('../components/reports/DrillActions').RowActions;
+    onRunAgain?: () => void;
+  }) => {
     const target = { table: 'main', dimension: 'model', value: 'm1', label: 'Model One' };
     return (
       <div>
         Completed result<button onClick={() => rowActions?.onOpenBuilder?.('model', 'm1')}>Explore model</button>
         {rowActions?.canDrill && <button onClick={() => rowActions.onDrill(target, 'user')}>Drill by user</button>}
         {rowActions?.requestLink && <a href={rowActions.requestLink(target).href}>See requests</a>}
+        {/* The real view offers Run again once a result was removed after its keep period. */}
+        {onRunAgain && <button onClick={onRunAgain}>Run again</button>}
       </div>
     );
   },
@@ -1558,6 +1566,121 @@ it('drills into a row value as a new run and shows the way back', async () => {
   expect(crumbs.textContent).toContain('Model: Model One');
   await user.click(screen.getByRole('button', { name: 'Usage overview' }));
   await screen.findByRole('button', { name: 'Explore model' });
+  expect(screen.queryByRole('navigation', { name: 'Drill-down path' })).toBeNull();
+});
+
+it('runs a drill level again with its breadcrumbs and filters', async () => {
+  const get = mock.get.getMockImplementation()!;
+  const frozen = { ...definition, period: 'custom', start: '2026-01-01T00:00:00Z', end: '2026-02-01T00:00:00Z' };
+  const level = { ...frozen, dimensions: ['user'], filters: { model: ['m1'] } };
+  const path = (runID: string) => ({
+    parent_run_id: 'root',
+    root_run_id: 'root',
+    root_name: 'Usage overview',
+    path: [{ run_id: runID, dimension: 'model', value: 'm1', label: 'Model One', next_dimension: 'user' }],
+  });
+  const child = {
+    ...baseRun,
+    id: 'child',
+    status: 'complete',
+    definition: level,
+    result: { definition: level },
+    drill: path('child'),
+  };
+  // The server's answers: Run again keeps the drill path; a plain new run of
+  // the same definition would not.
+  const again = { ...baseRun, id: 'again', status: 'queued', definition: level, drill: path('again') };
+  const plain = { ...baseRun, id: 'plain', status: 'queued', definition: level };
+  mock.get.mockImplementation(async (p) => {
+    if (p === '/api/v1/reports/runs/child') return { run: child } as never;
+    if (p === '/api/v1/reports/runs/again') return { run: again } as never;
+    if (p === '/api/v1/reports/runs/plain') return { run: plain } as never;
+    return get(p);
+  });
+  mock.post.mockImplementation(async (p) => {
+    if (p === '/api/v1/reports/runs/child/rerun') return { run: again } as never;
+    if (p === '/api/v1/reports/runs') return { run: plain } as never;
+    throw new Error(`unexpected POST ${p}`);
+  });
+  const user = userEvent.setup();
+  mount('/reports?run=child');
+  expect((await screen.findByRole('navigation', { name: 'Drill-down path' })).textContent).toContain('Model: Model One');
+  await user.click(screen.getByRole('button', { name: 'Run again' }));
+  // The current drill level runs again, not a new top-level report.
+  await waitFor(() => expect(mock.post).toHaveBeenCalledWith('/api/v1/reports/runs/child/rerun', {}));
+  expect(mock.post).not.toHaveBeenCalledWith('/api/v1/reports/runs', expect.anything());
+  // The new run keeps the way back up.
+  await waitFor(() => expect(screen.getByRole('status').textContent).toBe('Waiting in queue'));
+  const crumbs = screen.getByRole('navigation', { name: 'Drill-down path' });
+  expect(crumbs.textContent).toContain('Usage overview');
+  expect(crumbs.textContent).toContain('Model: Model One');
+  expect(crumbs.querySelector('button')?.textContent).toBe('Usage overview');
+});
+
+it("runs a saved report again with its current settings, not the old run's", async () => {
+  const get = mock.get.getMockImplementation()!;
+  const frozen = { ...definition, period: 'custom', start: '2026-01-01T00:00:00Z', end: '2026-02-01T00:00:00Z' };
+  const old = { ...baseRun, id: 'old', report_id: 'r1', status: 'complete', definition: frozen, result: { definition: frozen } };
+  // The owner edited the saved report after the run: a new name and filter.
+  const current = { ...frozen, name: 'Chat usage', source_period: 'last_7_days', filters: { modality: ['chat'] } };
+  const again = { ...baseRun, id: 'again', report_id: 'r1', status: 'queued', definition: current };
+  mock.get.mockImplementation(async (p) => {
+    if (p === '/api/v1/reports/runs/old') return { run: old } as never;
+    if (p === '/api/v1/reports/runs/again') return { run: again } as never;
+    return get(p);
+  });
+  mock.post.mockImplementation(async (p) => {
+    if (p === '/api/v1/reports/runs/old/rerun')
+      return { run: again, rerun: { source: 'saved_report', drill_dropped: false } } as never;
+    throw new Error(`unexpected POST ${p}`);
+  });
+  const user = userEvent.setup();
+  mount('/reports?run=old');
+  await user.click(await screen.findByRole('button', { name: 'Run again' }));
+  // The server picks the saved report's current settings; the SPA never
+  // posts the old frozen definition as a new run.
+  await waitFor(() => expect(mock.post).toHaveBeenCalledWith('/api/v1/reports/runs/old/rerun', {}));
+  expect(mock.post).not.toHaveBeenCalledWith('/api/v1/reports/runs', expect.anything());
+  expect(await screen.findByRole('heading', { name: 'Chat usage' })).toBeTruthy();
+  expect(screen.queryByRole('note')).toBeNull();
+});
+
+it('says why a drill level ran again as the whole report', async () => {
+  const get = mock.get.getMockImplementation()!;
+  const frozen = { ...definition, period: 'custom', start: '2026-01-01T00:00:00Z', end: '2026-02-01T00:00:00Z' };
+  const level = { ...frozen, dimensions: ['user'], filters: { model: ['m1'] } };
+  const child = {
+    ...baseRun,
+    id: 'child',
+    status: 'complete',
+    definition: level,
+    result: { definition: level },
+    drill: {
+      parent_run_id: 'root',
+      root_run_id: 'root',
+      root_name: 'Usage overview',
+      path: [{ run_id: 'child', dimension: 'model', value: 'm1', label: 'Model One', next_dimension: 'user' }],
+    },
+  };
+  // The saved report no longer groups by model: the drill-down was dropped.
+  const whole = { ...baseRun, id: 'whole', report_id: 'r1', status: 'queued', definition: { ...frozen, dimensions: ['team'] } };
+  mock.get.mockImplementation(async (p) => {
+    if (p === '/api/v1/reports/runs/child') return { run: child } as never;
+    if (p === '/api/v1/reports/runs/whole') return { run: whole } as never;
+    return get(p);
+  });
+  mock.post.mockImplementation(async (p) => {
+    if (p === '/api/v1/reports/runs/child/rerun')
+      return { run: whole, rerun: { source: 'saved_report', drill_dropped: true } } as never;
+    throw new Error(`unexpected POST ${p}`);
+  });
+  const user = userEvent.setup();
+  mount('/reports?run=child');
+  await screen.findByRole('navigation', { name: 'Drill-down path' });
+  await user.click(screen.getByRole('button', { name: 'Run again' }));
+  expect((await screen.findByRole('note')).textContent).toBe(
+    "This drill-down doesn't fit the saved report's current settings, so the whole report ran again with them.",
+  );
   expect(screen.queryByRole('navigation', { name: 'Drill-down path' })).toBeNull();
 });
 

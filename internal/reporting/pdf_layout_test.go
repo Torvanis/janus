@@ -35,7 +35,7 @@ func TestPDFSmallSectionsFlowWithoutBlankPages(t *testing.T) {
 	r := fixture()
 	r.Sections = nil
 	for i := 0; i < 6; i++ {
-		r.Sections = append(r.Sections, Section{ID: strconv.Itoa(i), Title: "Related summary", Columns: []Column{{"requests", "Requests", "count"}}, Rows: []Row{{Values: map[string]*float64{"requests": ptr(float64(i))}}}})
+		r.Sections = append(r.Sections, Section{ID: strconv.Itoa(i), Title: "Related summary", Columns: []Column{{Key: "requests", Label: "Requests", Unit: "count"}}, Rows: []Row{{Values: map[string]*float64{"requests": ptr(float64(i))}}}})
 	}
 	var b bytes.Buffer
 	if err := Export(&b, r, "pdf"); err != nil {
@@ -223,7 +223,7 @@ print('PyMuPDF verified %d detail pages: all 120 lines exactly once, neighboring
 func TestPDFRankingPrefersPairedDisplayLabel(t *testing.T) {
 	requirePDF(t)
 	row := Row{Dimensions: map[string]string{"model": "opaque-id-123", "model_label": "Équipe model"}, Values: map[string]*float64{"requests": ptr(1)}}
-	got := pdfRowLabel([]Column{{"model", "Model", ""}, {"model_label", "Model name", ""}}, row, 0)
+	got := pdfRowLabel([]Column{{Key: "model", Label: "Model", Unit: ""}, {Key: "model_label", Label: "Model name", Unit: ""}}, row, 0)
 	if got != "Équipe model" {
 		t.Fatalf("rank label = %q; opaque identity should remain in appendix only", got)
 	}
@@ -233,8 +233,8 @@ func TestPDFChartSelectionDoesNotDependOnSectionOrder(t *testing.T) {
 	r := fixture()
 	r.Rows = nil
 	r.Sections = []Section{
-		{ID: "portfolio_model", Title: "Models", Columns: []Column{{"model", "Model", ""}, {"requests", "Requests", "count"}}, Rows: []Row{{Dimensions: map[string]string{"model": "named model"}, Values: map[string]*float64{"requests": ptr(8)}}}},
-		{ID: "daily", Title: "Daily", Columns: []Column{{"day", "Day", ""}, {"requests", "Requests", "count"}}, Rows: []Row{{Dimensions: map[string]string{"day": "2026-02-20"}, Values: map[string]*float64{"requests": ptr(8)}}}},
+		{ID: "portfolio_model", Title: "Models", Columns: []Column{{Key: "model", Label: "Model", Unit: ""}, {Key: "requests", Label: "Requests", Unit: "count"}}, Rows: []Row{{Dimensions: map[string]string{"model": "named model"}, Values: map[string]*float64{"requests": ptr(8)}}}},
+		{ID: "daily", Title: "Daily", Columns: []Column{{Key: "day", Label: "Day", Unit: ""}, {Key: "requests", Label: "Requests", Unit: "count"}}, Rows: []Row{{Dimensions: map[string]string{"day": "2026-02-20"}, Values: map[string]*float64{"requests": ptr(8)}}}},
 	}
 	text := exportText(t, r, "pdf")
 	if !strings.Contains(text, "Activity over time") {
@@ -248,7 +248,7 @@ func TestPDFPartialClockBoundariesKeepInRangeTimeline(t *testing.T) {
 	r.Start = r.Start.Add(10 * time.Hour)
 	r.End = r.End.Add(10 * time.Hour)
 	r.Sections = nil
-	r.Columns = []Column{{"day", "Day", ""}, {"requests", "Requests", "count"}}
+	r.Columns = []Column{{Key: "day", Label: "Day", Unit: ""}, {Key: "requests", Label: "Requests", Unit: "count"}}
 	r.Rows = []Row{{Dimensions: map[string]string{"day": "2026-02-02"}, Values: map[string]*float64{"requests": ptr(3)}}, {Dimensions: map[string]string{"day": "2026-02-28"}, Values: map[string]*float64{"requests": ptr(7)}}}
 	text := exportText(t, r, "pdf")
 	if !strings.Contains(text, "Activity over time") || !strings.Contains(text, "2 observations") {
@@ -265,7 +265,7 @@ func TestPDFTimeChartRejectsAmbiguousAxes(t *testing.T) {
 		t.Run(kind, func(t *testing.T) {
 			r := fixture()
 			r.Sections = nil
-			r.Columns = []Column{{"day", "Day", ""}, {"requests", "Requests", "count"}}
+			r.Columns = []Column{{Key: "day", Label: "Day", Unit: ""}, {Key: "requests", Label: "Requests", Unit: "count"}}
 			r.Rows = []Row{{Dimensions: map[string]string{"day": "2026-02-01"}, Values: map[string]*float64{"requests": ptr(3)}}}
 			switch kind {
 			case "nonUTC":
@@ -286,7 +286,7 @@ func TestPDFWeeklyDateDimension(t *testing.T) {
 	requirePDF(t)
 	r := fixture()
 	r.Sections = nil
-	r.Columns = []Column{{"week", "Week", ""}, {"requests", "Requests", "count"}}
+	r.Columns = []Column{{Key: "week", Label: "Week", Unit: ""}, {Key: "requests", Label: "Requests", Unit: "count"}}
 	r.Rows = []Row{{Dimensions: map[string]string{"week": "2026-02-02"}, Values: map[string]*float64{"requests": ptr(3)}}}
 	if text := exportText(t, r, "pdf"); !strings.Contains(text, "Activity over time") {
 		t.Fatal("weekly calendar dimension was rendered as a categorical ranking")
@@ -297,7 +297,7 @@ func TestPDFCountChartUsesWholeNumberTicks(t *testing.T) {
 	requirePDF(t)
 	r := fixture()
 	r.Sections = nil
-	r.Columns = []Column{{"day", "Day", ""}, {"requests", "Requests", "count"}}
+	r.Columns = []Column{{Key: "day", Label: "Day", Unit: ""}, {Key: "requests", Label: "Requests", Unit: "count"}}
 	r.Rows = []Row{{Dimensions: map[string]string{"day": "2026-02-20"}, Values: map[string]*float64{"requests": ptr(3)}}}
 	text := strings.Split(exportText(t, r, "pdf"), "Complete report data")[0]
 	if strings.Contains(text, "2.25") || strings.Contains(text, "0.75") {
@@ -310,7 +310,7 @@ func TestPDFFullPeriodCalendarObservations(t *testing.T) {
 	r := fixture()
 	r.Sections = nil
 	r.Rows = nil
-	r.Columns = []Column{{"day", "Day", ""}, {"requests", "Requests", "count"}}
+	r.Columns = []Column{{Key: "day", Label: "Day", Unit: ""}, {Key: "requests", Label: "Requests", Unit: "count"}}
 	for i := 0; i < 28; i++ {
 		if i == 7 {
 			continue
@@ -423,7 +423,7 @@ func TestPDFRollingPeriodKeepsFirstDayAndDisclosesPartialBoundary(t *testing.T) 
 	r.Sections = nil
 	r.Start = r.Start.Add(2 * time.Hour)
 	r.End = r.End.Add(2 * time.Hour)
-	r.Columns = []Column{{"day", "Day", ""}, {"requests", "Requests", "count"}, {"cost_usd", "Cost", "USD"}}
+	r.Columns = []Column{{Key: "day", Label: "Day", Unit: ""}, {Key: "requests", Label: "Requests", Unit: "count"}, {Key: "cost_usd", Label: "Cost", Unit: "USD"}}
 	r.Rows = []Row{{Dimensions: map[string]string{"day": "2026-02-01"}, Values: map[string]*float64{"requests": ptr(3), "cost_usd": ptr(1234.5)}}, {Dimensions: map[string]string{"day": "2026-03-01"}, Values: map[string]*float64{"requests": ptr(7), "cost_usd": ptr(2)}}}
 	text := strings.Split(exportText(t, r, "pdf"), "Complete report data")[0]
 	for _, want := range []string{"Activity over time", "Requests per day", "Cost per day", "partial", "$1,236.50"} {
@@ -440,7 +440,7 @@ func TestPDFReaderPresentation(t *testing.T) {
 	requirePDF(t)
 	r := fixture()
 	r.Sections = nil
-	r.Columns = []Column{{"model", "model", ""}, {"model_label", "model name (current)", ""}, {"requests", "Requests", "count"}, {"cost_usd", "Recorded cost (USD)", "USD"}}
+	r.Columns = []Column{{Key: "model", Label: "model", Unit: ""}, {Key: "model_label", Label: "model name (current)", Unit: ""}, {Key: "requests", Label: "Requests", Unit: "count"}, {Key: "cost_usd", Label: "Recorded cost (USD)", Unit: "USD"}}
 	r.Rows = []Row{{Dimensions: map[string]string{"model": "0b6f1c9e-opaque-id", "model_label": "Claude Sonnet"}, Values: map[string]*float64{"requests": ptr(12345), "cost_usd": ptr(3909.08)}}}
 	r.Totals = map[string]*float64{"requests": ptr(12345), "cost_usd": ptr(3909.08)}
 	r.PreviousTotals = map[string]*float64{"requests": ptr(10000), "cost_usd": ptr(4000)}
@@ -467,8 +467,8 @@ func TestPDFReaderPresentation(t *testing.T) {
 func comparedFixture(n int) Result {
 	r := fixture()
 	r.Definition.Compare = true
-	base := []Column{{"requests", "Requests", "count"}, {"cost_usd", "Recorded cost", "USD"}, {"tokens_out", "Output tokens", "tokens"}}[:n]
-	r.Columns = append([]Column{{"model", "Model", ""}}, CompareColumns(base)...)
+	base := []Column{{Key: "requests", Label: "Requests", Unit: "count"}, {Key: "cost_usd", Label: "Recorded cost", Unit: "USD"}, {Key: "tokens_out", Label: "Output tokens", Unit: "tokens"}}[:n]
+	r.Columns = append([]Column{{Key: "model", Label: "Model", Unit: ""}}, CompareColumns(base)...)
 	r.Rows = nil
 	for i, m := range []string{"claude-sonnet-4-5-20250929", "gpt-5-mini", "llama-3.3-70b-instruct"} {
 		vals := map[string]*float64{}

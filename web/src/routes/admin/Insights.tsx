@@ -21,6 +21,7 @@ import type {
   ClassificationTestResult,
   ClassifierUpstream,
 } from '../../lib/types';
+import { Money } from '../../components/Money';
 
 export const insightsTabs = [
   { id: 'overview', label: 'Overview' },
@@ -318,7 +319,7 @@ function InsightsOverview(): ReactNode {
                   ) : (
                     <Tile
                       label="Classifier cost"
-                      value={formatUSD(h.cost_nanousd)}
+                      value={<Money nano={h.cost_nanousd} summary />}
                       meta={`${formatNumber(h.tokens_in + h.tokens_out, { compact: true })} tokens`}
                     />
                   )}
@@ -611,7 +612,7 @@ function RecentResults({ range, name }: { range: RangeKey; name: (slug: string) 
   );
 }
 
-function Tile({ label, value, meta }: { label: string; value: string; meta?: string }): ReactNode {
+function Tile({ label, value, meta }: { label: string; value: ReactNode; meta?: string }): ReactNode {
   return (
     <article className="tile">
       <div className="overline">{label}</div>

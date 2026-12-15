@@ -6,8 +6,8 @@ import { useSearchParams } from 'react-router-dom';
 import { hasViewParams, viewFromParams, viewParams, type ReportView, type ViewPanel } from '../lib/reportViews';
 import type { ReportApprox, ReportPlan, ReportResult } from '../lib/reports';
 import { useFIPSEdition, useLocalOnly } from '../app/session';
-import { isCostMetric } from '../lib/reports';
-import { formatNumber } from '../lib/format';
+import { isCostMetric, USD_PER_UNIT, valueUnit } from '../lib/reports';
+import { formatNumber, formatReportPercent, formatUSD } from '../lib/format';
 import { changeMark, compareBase, compareToLabel, isRateUnit, pointsMark, pointsText, ratePoints } from '../lib/reportCompare';
 import { api, ApiError } from '../lib/api';
 import {
@@ -32,24 +32,26 @@ import { AreaChart, ShareBar, StackedBarChart, seriesColor, useElementWidth } fr
 import './report-result.css';
 
 type Column = ReportResult['columns'][number];
+// Format a column's values with valueText(v, valueUnit(column)): per-request
+// money columns (column.per_unit) keep the exact amount.
 function valueText(value: number | null | undefined, unit: string): string {
   if (value == null || !Number.isFinite(value)) return 'Unknown';
+  // Per-request amounts (cost per request) are exact, like the request log.
+  if (unit === USD_PER_UNIT) return formatUSD(Math.round(value * 1e9));
   if (/^(?:nano_?usd|USD)$/i.test(unit)) {
     const usd = /nano/i.test(unit) ? value / 1e9 : value;
-    // Small amounts (cost per request) keep four decimals, as the exports do.
-    if (usd !== 0 && Math.abs(usd) < 0.01)
-      return Math.abs(usd) < 0.00005
-        ? `${usd < 0 ? '−' : ''}<$0.0001`
-        : new Intl.NumberFormat('en-US', { style: 'currency', currency: 'USD', maximumFractionDigits: 4 }).format(usd);
+    // Report figures are summaries: under one cent reads "<$0.01" (the exact
+    // value is the cell's title); exports keep the raw number.
+    if (usd !== 0 && Math.abs(usd) < 0.01) return usd < 0 ? '-<$0.01' : '<$0.01';
     return new Intl.NumberFormat('en-US', { style: 'currency', currency: 'USD' }).format(usd);
   }
   if (unit === 'ratio' || unit === 'percent' || unit === '%') {
     const percent = unit === 'ratio' ? value * 100 : value;
     // Keep genuinely tiny measurements visible instead of rounding them to zero.
-    return `${new Intl.NumberFormat(
-      'en-US',
-      Math.abs(percent) > 0 && Math.abs(percent) < 0.1 ? { maximumSignificantDigits: 6 } : { maximumFractionDigits: 1 },
-    ).format(percent)}%`;
+    if (Math.abs(percent) > 0 && Math.abs(percent) < 0.1)
+      return `${new Intl.NumberFormat('en-US', { maximumSignificantDigits: 6 }).format(percent)}%`;
+    // Near 100 keeps two decimals; only exactly 100 reads as 100%.
+    return formatReportPercent(percent);
   }
   const number = Number.isInteger(value)
     ? formatNumber(value)
@@ -86,7 +88,7 @@ function approxText(value: number, unit: string, approx: ReportApprox): { text: 
 /** Display text and tooltip for a numeric value, exact or estimated. */
 function shownValue(value: number | null | undefined, unit: string, approx?: ReportApprox): { text: string; title: string } {
   if (approx && value != null && Number.isFinite(value)) return approxText(value, unit, approx);
-  return { text: valueText(value, unit), title: `${value ?? 'Unknown'} ${unit}`.trim() };
+  return { text: valueText(value, unit), title: `${value ?? 'Unknown'} ${unit === USD_PER_UNIT ? 'USD' : unit}`.trim() };
 }
 // Reader heading: producer labels such as "team name (current)" or "disabled cost
 // requests" become "Team" / "Disabled cost requests"; the unit appears once.
@@ -301,14 +303,14 @@ function CompareCell({
       </td>
     );
   if (kind === '_previous') {
-    const shown = shownValue(value, column.unit || baseUnit, approx);
+    const shown = shownValue(value, valueUnit(column) || baseUnit, approx);
     return (
       <td className={`report-result-numeric report-result-compare${extraClass}`} title={shown.title}>
         {shown.text}
       </td>
     );
   }
-  const unit = kind === '_change_ratio' ? 'ratio' : column.unit || baseUnit;
+  const unit = kind === '_change_ratio' ? 'ratio' : valueUnit(column) || baseUnit;
   // A rate's change reads in percentage points and carries the mark itself.
   const rate = kind === '_change' && isRateUnit(unit);
   const format = (v: number) => (rate ? pointsText(ratePoints(v, unit)) : signedText(v, unit));
@@ -683,12 +685,12 @@ function DataPanel({
                             column={column}
                             value={value}
                             approx={approx}
-                            baseUnit={columns.find((c) => c.key === comparison.metric)?.unit ?? ''}
+                            baseUnit={valueUnit(columns.find((c) => c.key === comparison.metric) ?? {})}
                             highlightPercent={highlightPercent}
                             extraClass={startClass(column)}
                           />
                         );
-                      const estimate = approx && value !== null ? approxText(value, column.unit, approx) : null;
+                      const estimate = approx && value !== null ? approxText(value, valueUnit(column), approx) : null;
                       const peak = heatMax.get(column.key);
                       return (
                         <td
@@ -714,7 +716,7 @@ function DataPanel({
                               <span className="sr-only">. {estimate.title}</span>
                             </>
                           ) : (
-                            valueText(value, column.unit)
+                            valueText(value, valueUnit(column))
                           )}
                         </td>
                       );
@@ -906,7 +908,7 @@ function TimeSplitChart({
       label: `Everything else (${restGroups.length})`,
       values: buckets.map((_, i) => restGroups.reduce((sum, [, g]) => sum + (g.values[i] ?? 0), 0)),
     });
-  const format = (v: number) => valueText(v, metric.unit);
+  const format = (v: number) => valueText(v, valueUnit(metric));
   const label = `${columnTitle(metric)} per ${time.key} by ${split.label}`;
   return (
     <section ref={panelRef} className={`report-result-panel ${placement}`}>
@@ -1216,7 +1218,7 @@ function SummaryChart({
         <div className="report-result-trend">
           <div className="report-result-axis">
             {ticks.map((tick) => (
-              <span key={tick}>{valueText(tick, metric.unit)}</span>
+              <span key={tick}>{valueText(tick, valueUnit(metric))}</span>
             ))}
           </div>
           <svg
@@ -1283,15 +1285,15 @@ function SummaryChart({
         <ShareBar
           label={`${columnTitle(metric)} by ${dimension.label}, share of the total`}
           parts={measured.map((r, i) => ({ key: `${i}`, label: r.label, value: r.value ?? 0 }))}
-          format={(v) => valueText(v, metric.unit)}
+          format={(v) => valueText(v, valueUnit(metric))}
         />
       ) : !temporal && view === 'chart' ? (
         <div role="img" aria-label={`${metric.label} by ${dimension.label} — all rows ranked`} className="report-result-bars">
           {ranked.map((r, i) => (
-            <div key={i} title={`${r.label}: ${shownValue(r.value, metric.unit, r.approx).title}`}>
+            <div key={i} title={`${r.label}: ${shownValue(r.value, valueUnit(metric), r.approx).title}`}>
               <div className="report-result-bar-label">
                 <span>{r.label}</span>
-                <strong>{shownValue(r.value, metric.unit, r.approx).text}</strong>
+                <strong>{shownValue(r.value, valueUnit(metric), r.approx).text}</strong>
               </div>
               <div className="report-result-track">
                 {r.value !== null && (
@@ -1323,7 +1325,7 @@ function SummaryChart({
                   ? measured
                   : ranked
               ).map((r, i) => {
-                const shown = shownValue(r.value, metric.unit, r.approx);
+                const shown = shownValue(r.value, valueUnit(metric), r.approx);
                 return (
                   <tr key={i}>
                     <td>{r.label}</td>
@@ -1695,7 +1697,7 @@ export function ReportResultView({
             <h3>{columnHeading(column)}</h3>
             {(() => {
               const approx = kpiApprox[column.key];
-              const shown = shownValue(kpiValues[column.key], column.unit, approx);
+              const shown = shownValue(kpiValues[column.key], valueUnit(column), approx);
               return (
                 <>
                   <strong title={shown.title}>{shown.text}</strong>
@@ -1713,7 +1715,7 @@ export function ReportResultView({
                   column.key,
                   kpiValues[column.key],
                   result.previous_totals?.[column.key],
-                  column.unit,
+                  valueUnit(column),
                   result.previous_totals_approx?.[column.key],
                 );
                 return (

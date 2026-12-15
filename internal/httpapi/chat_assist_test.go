@@ -3,6 +3,7 @@ package httpapi
 import (
 	"context"
 	"encoding/base64"
+	"encoding/binary"
 	"encoding/json"
 	"fmt"
 	"io"
@@ -36,6 +37,7 @@ type fakeToolUpstream struct {
 	narrate string
 	// video job state (OpenAI-style /v1/videos).
 	videoPolls int
+	videoMP4   []byte // content to serve; nil = a tiny fake file
 	srv        *httptest.Server
 }
 
@@ -51,6 +53,13 @@ func newFakeToolUpstream(t *testing.T, h *harness) *fakeToolUpstream {
 		switch {
 		case r.URL.Path == "/v1/videos" && r.Method == http.MethodPost:
 			w.Header().Set("Content-Type", "application/json")
+			// Like vLLM-Omni: the create is a form; no prompt field, 400.
+			r.Body = io.NopCloser(strings.NewReader(string(b)))
+			if r.ParseMultipartForm(1<<20) != nil || r.FormValue("prompt") == "" {
+				w.WriteHeader(http.StatusBadRequest)
+				_, _ = w.Write([]byte(`{"error":{"message":"body.prompt Field required","code":400}}`))
+				return
+			}
 			_, _ = w.Write([]byte(`{"id":"vid_1","status":"queued"}`))
 			return
 		case r.URL.Path == "/v1/videos/vid_1":
@@ -67,6 +76,13 @@ func newFakeToolUpstream(t *testing.T, h *harness) *fakeToolUpstream {
 			return
 		case r.URL.Path == "/v1/videos/vid_1/content":
 			w.Header().Set("Content-Type", "video/mp4")
+			f.mu.Lock()
+			clip := f.videoMP4
+			f.mu.Unlock()
+			if clip != nil {
+				_, _ = w.Write(clip)
+				break
+			}
 			_, _ = w.Write(append([]byte{0, 0, 0, 0x18}, []byte("ftypmp42 fake video bytes")...))
 			return
 		}
@@ -424,6 +440,51 @@ func TestChatMakesVideoAndMusic(t *testing.T) {
 	if !strings.Contains(f.lastChat(), "Created the track with lyria-test-clip") || !strings.Contains(f.lastChat(), "instrumental") {
 		t.Fatalf("model not told about the track: %s", f.lastChat())
 	}
+}
+
+// The length a person asks for reaches a self-hosted video engine (OpenAI's
+// "seconds", as text), and the model is told the clip's real length, read from
+// the file, so it cannot claim 10 seconds for a 3.4-second clip.
+func TestChatVideoLengthIsSentAndReportedTruthfully(t *testing.T) {
+	h, sess := chatHarness(t)
+	f := newFakeToolUpstream(t, h)
+	addMediaModel(t, h, "test-video", []string{"video"})
+	f.videoMP4 = testMP4Clip(81, 24) // 3.375 s
+
+	f.call = []struct{ name, args string }{{"create_video", `{"prompt":"a cat stalking a bird feeder","seconds":10}`}}
+	_, done := toolChat(t, h, sess, map[string]any{"content": "Make a 10 second video of a cat"})
+	if done["status"] != store.ChatStatusComplete {
+		t.Fatalf("video reply = %v", done)
+	}
+	var create string
+	f.mu.Lock()
+	for i, p := range f.paths {
+		if p == "POST /v1/videos" {
+			create = f.bodies[i]
+		}
+	}
+	f.mu.Unlock()
+	if !strings.Contains(create, `name="seconds"`) || !strings.Contains(create, "\r\n\r\n10\r\n") {
+		t.Fatalf("length not sent to the engine: %q", create)
+	}
+	last := f.lastChat()
+	if !strings.Contains(last, "Created a 3.4-second video with test-video") || !strings.Contains(last, "not the 10 seconds asked for") {
+		t.Fatalf("model not told the real length: %s", last)
+	}
+}
+
+// testMP4Clip is the smallest file MP4Duration reads: ftyp + moov/mvhd (v0).
+func testMP4Clip(frames, fps uint32) []byte {
+	box := func(typ string, payload []byte) []byte {
+		b := make([]byte, 8, 8+len(payload))
+		binary.BigEndian.PutUint32(b, uint32(8+len(payload)))
+		copy(b[4:], typ)
+		return append(b, payload...)
+	}
+	mvhd := make([]byte, 100)
+	binary.BigEndian.PutUint32(mvhd[12:16], fps*1000)
+	binary.BigEndian.PutUint32(mvhd[16:20], frames*1000)
+	return append(box("ftyp", []byte("mp42\x00\x00\x00\x00mp42")), box("moov", box("mvhd", mvhd))...)
 }
 
 // Deep research: more search rounds, the research instructions, and the

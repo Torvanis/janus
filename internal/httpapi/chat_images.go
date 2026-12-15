@@ -119,9 +119,9 @@ func (s *Server) runChatImage(ctx context.Context, run *store.ChatRun, live *cha
 	live.mu.Unlock()
 	s.chatAttachUsage(ctx, m, requestID)
 	s.chatPersist(live, out.caption, "", status)
+	s.chatFinishRun(run.ID, status)
 	bg, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 	defer cancel()
-	_ = s.Store.FinishChatRun(bg, run.ID, status)
 	if status == store.ChatStatusComplete && out.caption != "" {
 		s.chatIndex(bg, user.ID, run.ConversationID, m.ID, out.caption)
 	}

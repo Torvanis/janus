@@ -126,7 +126,7 @@ func (m *MemoryStateStore) Consume(_ context.Context, state string) (*AuthState,
 // The defaults (DefaultHealthCheckOptions) are chosen so that:
 //
 //   - one transient probe failure (a connection refused during an IdP pod
-//     restart, a DNS blip, a dropped packet) never flips a replica unready:
+//     restart, a DNS blip, a dropped packet) never marks the IdP unhealthy:
 //     a failed attempt is retried immediately within the same round, and the
 //     cached verdict only turns unhealthy after FailureThreshold consecutive
 //     failed rounds;
@@ -286,8 +286,8 @@ func (p *OIDCProvider) ConfigureHealthCheck(opts HealthCheckOptions) {
 }
 
 // Healthy reports whether the identity provider currently answers its OIDC
-// discovery endpoint (documented: readiness must fail while the IdP is
-// unavailable).
+// discovery endpoint. /readyz reports an unhealthy verdict as
+// degraded (the replica stays ready) and /auth/health as sign-in unavailable.
 //
 // The verdict is cached so kubelet-frequency probes cannot hammer the
 // provider, and the check is deliberately tolerant of transient faults so a
@@ -382,7 +382,7 @@ func (p *OIDCProvider) Healthy(ctx context.Context) bool {
 		if p.healthOK {
 			// Transition only: the per-attempt warnings above already carry
 			// the error detail for every failed probe.
-			p.logger.WarnContext(ctx, "identity provider marked unreachable; readiness will fail until it answers again",
+			p.logger.WarnContext(ctx, "identity provider marked unreachable; sign-in unavailable until it answers again",
 				"url", discoveryURL,
 				"consecutive_failed_rounds", p.healthFailures,
 				"error", roundErr.Error(),

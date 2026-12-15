@@ -5,7 +5,7 @@ import { Link, useNavigate, useParams } from 'react-router-dom';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import { api, qs } from '../lib/api';
 import { isLongRevoked, isTokenRevoked, type ApiToken, type Breakdown, type Totals, type UsageEvent } from '../lib/types';
-import { formatDateTime, formatNumber, formatRelative, formatUSD } from '../lib/format';
+import { formatDateTime, formatNumber, formatRelative } from '../lib/format';
 import {
   AsyncSection,
   Badge,
@@ -27,6 +27,7 @@ import { useDebounced, useUrlState, useUrlStateBatch } from '../lib/hooks';
 import { useLocalOnly, useMe } from '../app/session';
 import { t } from '../lib/i18n';
 import { DetailRow, FilterSelect, SearchInput, SortHeader } from './shared';
+import { Money } from '../components/Money';
 
 const PAGE_SIZE = 25;
 
@@ -353,7 +354,9 @@ export function TokensPage(): ReactNode {
                           <td className="num small">{formatNumber(token.requests_30d ?? 0)}</td>
                           <td className="num small">{formatNumber((token.tokens_in_30d ?? 0) + (token.tokens_out_30d ?? 0))}</td>
                           {localOnly ? null : (
-                            <td className="num small">{formatUSD((token.spend_30d_usd ?? 0) * 1_000_000_000)}</td>
+                            <td className="num small">
+                              <Money nano={(token.spend_30d_usd ?? 0) * 1_000_000_000} summary />
+                            </td>
                           )}
                           <td className="small muted">
                             <TopModel name={token.top_model_30d} count={token.model_count_30d} />
@@ -853,7 +856,7 @@ function TokenDetailDrawer({ tokenId, onClose }: { tokenId: string | undefined; 
                 <div className="tile">
                   <div className="overline">{t('dashboard.spend')}</div>
                   <div className="tile-value" style={{ fontSize: 'var(--janus-text-xl)' }}>
-                    {formatUSD(data.totals.cost_nanousd)}
+                    <Money nano={data.totals.cost_nanousd} summary />
                   </div>
                 </div>
               )}

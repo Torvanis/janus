@@ -15,6 +15,11 @@ Complete the first-administrator form PRIVATELY before enabling ingress:
 Public URL: {{ .Values.publicURL }}
 Dev authentication is disabled; OIDC is optional. No default administrator password.
 Back up the database AND the unchanged encryption key. Secrets are externally managed.
+Readiness (/readyz) fails only when the database is unreachable or the pod is shutting down. An
+identity-provider outage keeps pods ready with "degraded": true (sign-in reports the outage; API
+tokens and existing sessions keep working). Each pod logs one WARN when the IdP becomes unreachable
+and one INFO when it recovers:
+  kubectl logs -n {{ .Release.Namespace }} -l app.kubernetes.io/instance={{ .Release.Name }} | grep "identity provider"
 {{ if .Values.postgresql.enabled }}Bundled PostgreSQL is ONE instance, not an HA database. Its PVC is retained by the StatefulSet controller after deletion.{{ end }}
 {{ if eq .Values.database.type "sqlite" }}SQLite is evaluation-only: NEVER attach its PVC to multiple writers.{{ end }}
 Check your license's replica entitlement before scaling. See charts/janus-helm-chart/README.md.

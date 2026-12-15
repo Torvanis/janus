@@ -492,7 +492,7 @@ func run() error {
 		// Pending sign-ins live in the database so the OIDC callback can land
 		// on any replica, not just the one that started the flow.
 		oidcProvider.UseStateStore(auth.NewDBOIDCStateStore(db))
-		// Readiness-probe failures against the IdP are logged with
+		// IdP health-probe failures are logged with
 		// the discovery URL and the underlying error so a "connection
 		// refused" incident is diagnosable from the deployment logs.
 		oidcProvider.UseLogger(logger)

@@ -1,9 +1,12 @@
 package httpapi
 
 import (
+	"bytes"
 	"encoding/json"
+	"log/slog"
 	"net/http"
 	"net/http/httptest"
+	"strings"
 	"sync"
 	"testing"
 
@@ -142,47 +145,109 @@ func TestReadyzToleratesTransientIdPFailure(t *testing.T) {
 	}
 }
 
-// TestReadyzFailsOnSustainedIdPOutageAndRecovers: a real
-// outage still flips readiness to 503 with detail "unreachable" once the
-// tolerance window is exhausted, and readiness clears as soon as a probe
-// succeeds again.
-func TestReadyzFailsOnSustainedIdPOutageAndRecovers(t *testing.T) {
+// TestReadyzDegradedOnSustainedIdPOutageAndRecovers: a real
+// IdP outage marks the replica degraded (identity_provider ok=false,
+// detail "unreachable", top-level degraded=true) but keeps it ready (200):
+// the IdP is shared by every replica, so failing readiness on it would pull
+// all of them out at once. Sign-in still reports the outage via
+// /auth/health (503), the transition is logged once (WARN) however often the
+// probe runs, and recovery is logged once (INFO).
+func TestReadyzDegradedOnSustainedIdPOutageAndRecovers(t *testing.T) {
 	h, idp := newOIDCReadyzHarness(t)
+	var logs bytes.Buffer
+	h.server.Logger = slog.New(slog.NewJSONHandler(&logs, nil))
+	const degradedMsg = "identity provider unreachable; replica stays ready (degraded)"
+	const recoveredMsg = "identity provider reachable again"
 	threshold := auth.DefaultHealthCheckOptions().FailureThreshold
 
+	if rec := h.get("/readyz"); rec.Code != http.StatusOK || decodeBody(t, rec)["degraded"] != false {
+		t.Fatalf("/readyz with a healthy IdP = %d %s, want 200 degraded=false", rec.Code, rec.Body.String())
+	}
+
 	idp.setDown(true)
-	// The first threshold-1 rounds are tolerated ...
+	// The first threshold-1 rounds are tolerated: not even degraded yet.
 	for i := 1; i < threshold; i++ {
-		if rec := h.get("/readyz"); rec.Code != http.StatusOK {
-			t.Fatalf("round %d: /readyz flipped to %d before the tolerance window was exhausted: %s", i, rec.Code, rec.Body.String())
+		rec := h.get("/readyz")
+		if rec.Code != http.StatusOK || idpCheck(t, rec)["ok"] != true {
+			t.Fatalf("round %d: /readyz = %d %s before the tolerance window was exhausted", i, rec.Code, rec.Body.String())
 		}
 	}
-	// ... and the one that reaches the threshold confirms the outage.
-	rec := h.get("/readyz")
-	if rec.Code != http.StatusServiceUnavailable {
-		t.Fatalf("/readyz must be 503 during a sustained IdP outage, got %d: %s", rec.Code, rec.Body.String())
-	}
-	check := idpCheck(t, rec)
-	if check["ok"] != false || check["detail"] != "unreachable" {
-		t.Fatalf("identity_provider check = %v, want ok=false detail=unreachable", check)
+	// The round that reaches the threshold confirms the outage: degraded,
+	// still ready. A second unhealthy probe must not log again.
+	var rec *httptest.ResponseRecorder
+	for i := 0; i < 2; i++ {
+		rec = h.get("/readyz")
+		if rec.Code != http.StatusOK {
+			t.Fatalf("/readyz must stay 200 (degraded) during an IdP outage, got %d: %s", rec.Code, rec.Body.String())
+		}
 	}
 	body := decodeBody(t, rec)
+	if body["ready"] != true || body["degraded"] != true {
+		t.Fatalf("/readyz body during IdP outage = %s, want ready=true degraded=true", rec.Body.String())
+	}
+	check := idpCheck(t, rec)
+	if check["ok"] != false || check["detail"] != "unreachable" || check["degraded"] != true {
+		t.Fatalf("identity_provider check = %v, want ok=false detail=unreachable degraded=true", check)
+	}
 	if db, _ := body["checks"].(map[string]any)["database"].(map[string]any); db["ok"] != true {
 		t.Fatalf("the database check must be unaffected by the IdP outage: %s", rec.Body.String())
 	}
+	if n := strings.Count(logs.String(), degradedMsg); n != 1 {
+		t.Fatalf("degraded WARN logged %d times over two unhealthy probes, want exactly 1:\n%s", n, logs.String())
+	}
+	if !strings.Contains(logs.String(), `"level":"WARN"`) || !strings.Contains(logs.String(), `"issuer_host":"`+strings.TrimPrefix(idp.server.URL, "http://")+`"`) {
+		t.Fatalf("degraded log must be WARN and carry the issuer host:\n%s", logs.String())
+	}
+	if strings.Contains(logs.String(), recoveredMsg) {
+		t.Fatalf("no recovery may be logged while the IdP is down:\n%s", logs.String())
+	}
+	// Sign-in keeps reporting the outage.
 	if rec := h.get("/auth/health"); rec.Code != http.StatusServiceUnavailable {
-		t.Fatalf("/auth/health must report the outage too, got %d: %s", rec.Code, rec.Body.String())
+		t.Fatalf("/auth/health must report the outage, got %d: %s", rec.Code, rec.Body.String())
 	}
 
 	// Recovery is immediate on the next probe (the negative verdict is not
-	// pinned for the healthy TTL).
+	// pinned for the healthy TTL) and logged once.
 	idp.setDown(false)
-	rec = h.get("/readyz")
-	if rec.Code != http.StatusOK {
-		t.Fatalf("/readyz must return to 200 once the IdP answers again, got %d: %s", rec.Code, rec.Body.String())
+	for i := 0; i < 2; i++ {
+		rec = h.get("/readyz")
+		if rec.Code != http.StatusOK || decodeBody(t, rec)["degraded"] != false || idpCheck(t, rec)["ok"] != true {
+			t.Fatalf("/readyz after IdP recovery = %d %s, want 200 degraded=false", rec.Code, rec.Body.String())
+		}
+	}
+	if n := strings.Count(logs.String(), recoveredMsg); n != 1 {
+		t.Fatalf("recovery INFO logged %d times, want exactly 1:\n%s", n, logs.String())
+	}
+	if n := strings.Count(logs.String(), degradedMsg); n != 1 {
+		t.Fatalf("degraded WARN re-logged after recovery (%d), want 1:\n%s", n, logs.String())
 	}
 	if rec := h.get("/auth/health"); rec.Code != http.StatusOK {
 		t.Fatalf("/auth/health must clear with the recovered verdict, got %d: %s", rec.Code, rec.Body.String())
+	}
+}
+
+// TestReadyzDatabaseDown: losing the database still fails readiness (503),
+// whether or not the IdP is healthy.
+func TestReadyzDatabaseDown(t *testing.T) {
+	h, _ := newOIDCReadyzHarness(t)
+	if rec := h.get("/readyz"); rec.Code != http.StatusOK {
+		t.Fatalf("/readyz before the database loss = %d: %s", rec.Code, rec.Body.String())
+	}
+	_ = h.server.Store.Close()
+	rec := h.get("/readyz")
+	if rec.Code != http.StatusServiceUnavailable {
+		t.Fatalf("/readyz with the database down = %d, want 503: %s", rec.Code, rec.Body.String())
+	}
+	body := decodeBody(t, rec)
+	if body["ready"] != false || body["degraded"] != false {
+		t.Fatalf("/readyz body with the database down = %s, want ready=false degraded=false", rec.Body.String())
+	}
+	db, _ := body["checks"].(map[string]any)["database"].(map[string]any)
+	if db["ok"] != false || db["detail"] != "unreachable" {
+		t.Fatalf("database check = %v, want ok=false detail=unreachable", db)
+	}
+	if idpCheck(t, rec)["ok"] != true {
+		t.Fatalf("a healthy IdP must still read ok with the database down: %s", rec.Body.String())
 	}
 }
 

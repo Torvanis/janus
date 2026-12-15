@@ -180,6 +180,31 @@ describe('provider reliability (SLA)', () => {
     const visuals = document.querySelector<HTMLElement>('.report-result-visuals')!;
     expect(within(visuals).queryByRole('heading', { name: 'Provider SLA' })).toBeNull();
   });
+
+  it('never rounds an availability just under 100% up to 100%', () => {
+    const result = sla(true);
+    result.sections[0]!.rows[0]!.values.availability = 0.99999;
+    render(result);
+    // 0.9995 is 99.95% on the chart and in every table, as in the PDF and CSV.
+    const panel = screen.getByRole('heading', { name: 'Report chart' }).closest('section')!;
+    const openAI = [...panel.querySelectorAll('.report-result-bar-label')].find((b) => b.textContent?.startsWith('OpenAI'))!;
+    expect(openAI.querySelector('strong')!.textContent).toBe('99.95%');
+    const cells = screen.getAllByRole('cell').map((c) => c.textContent);
+    expect(cells).toContain('99.95%');
+    expect(cells).not.toContain('100%');
+    // The verdict keeps two decimals and stops short of 100%.
+    const card = screen.getByRole('region', { name: 'Reliability summary' });
+    expect(card.textContent).toContain('availability 99.99% vs 99.5% target');
+    expect(card.textContent).not.toContain('100%');
+  });
+
+  it('shows 100% only when availability is exactly 100%', () => {
+    const result = sla(false);
+    result.sections[0]!.rows[0]!.values.availability = 1;
+    render(result);
+    const card = screen.getByRole('region', { name: 'Reliability summary' });
+    expect(card.textContent).toContain('availability 100% vs 99.5% target');
+  });
 });
 
 function forecast(budgets: ReportRow[]): ReportResult {

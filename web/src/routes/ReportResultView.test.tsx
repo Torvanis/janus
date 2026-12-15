@@ -163,7 +163,7 @@ it('formats money semantically without losing exact values or nonmoney units', (
   Object.assign(result.totals, { cost: 17.612345, tiny: 0.000002, latency: 12.5, derived: 3 });
   render(<ReportResultView result={result} runID="money" />);
   expect(screen.getByText('$17.61').getAttribute('title')).toContain('17.612345');
-  expect(screen.getByText('<$0.0001')).toBeTruthy();
+  expect(screen.getByText('<$0.01').getAttribute('title')).toContain('0.000002');
   expect(screen.getByText('12.5 ms')).toBeTruthy();
   expect(screen.getByText('3 tokens/request')).toBeTruthy();
 });

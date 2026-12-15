@@ -3,10 +3,17 @@ import {
   formatBytes,
   formatDuration,
   formatRate,
+  formatReportPercent,
   formatTokenCount,
+  formatQuotaValue,
   formatUSD,
+  formatUSDExact,
   formatUSDPrecise,
+  formatUSDSummary,
   quotaTone,
+  quotaValueTitle,
+  usdSummary,
+  usdSummaryFromDollars,
   statusTone,
   usdFromNano,
 } from './format';
@@ -31,6 +38,40 @@ describe('money formatting', () => {
     expect(formatUSDPrecise(364_800_000)).toBe('$0.3648');
     expect(formatUSDPrecise(1_234_000_000_000)).toBe('$1,234.00');
     expect(formatUSDPrecise(0)).toBe('$0.00');
+  });
+
+  it('shows totals under one cent as <$0.01, never as six decimals', () => {
+    expect(formatUSDSummary(0)).toBe('$0.00');
+    expect(formatUSDSummary(4_200)).toBe('<$0.01'); // $0.0000042
+    expect(formatUSDSummary(9_999_900)).toBe('<$0.01'); // $0.0099999
+    expect(formatUSDSummary(10_000_000)).toBe('$0.01');
+    expect(formatUSDSummary(17_612_345_000)).toBe('$17.61');
+    // Credits: the sign stays, with the same hyphen-minus as other negatives.
+    expect(formatUSDSummary(-4_200)).toBe('-<$0.01');
+    expect(formatUSDSummary(-1_500_000_000)).toBe('-$1.50');
+    expect(formatUSDSummary(1_234_567_000_000_000)).toBe('$1,234,567.00');
+    expect(formatUSDSummary(1_234_567_000_000_000, { compact: true })).toBe('$1.2M');
+    expect(formatUSDSummary(4_200, { compact: true })).toBe('<$0.01');
+  });
+
+  it('carries the exact amount as the hover title only when the summary rounds', () => {
+    expect(formatUSDExact(4_200)).toBe('$0.0000042');
+    expect(usdSummary(4_200)).toEqual({ text: '<$0.01', title: '$0.0000042' });
+    expect(usdSummary(9_999_900)).toEqual({ text: '<$0.01', title: '$0.0099999' });
+    expect(usdSummary(-4_200)).toEqual({ text: '-<$0.01', title: '-$0.0000042' });
+    expect(usdSummary(17_612_345_000)).toEqual({ text: '$17.61', title: '$17.612345' });
+    expect(usdSummary(1_234_567_000_000_000, { compact: true }).title).toBe('$1,234,567.00');
+    expect(usdSummary(0)).toEqual({ text: '$0.00' });
+    expect(usdSummary(10_000_000)).toEqual({ text: '$0.01' });
+    expect(usdSummaryFromDollars(0.000002)).toEqual({ text: '<$0.01', title: '$0.000002' });
+  });
+
+  it('formats dollar quotas as summaries with the exact amount on hover', () => {
+    expect(formatQuotaValue('usd', 1_000)).toBe('<$0.01');
+    expect(quotaValueTitle('usd', 1_000)).toBe('$0.000001');
+    expect(formatQuotaValue('usd', 5_000_000_000)).toBe('$5.00');
+    expect(quotaValueTitle('usd', 5_000_000_000)).toBeUndefined();
+    expect(quotaValueTitle('count', 3)).toBeUndefined();
   });
 
   it('renders rate cards per million tokens', () => {
@@ -90,5 +131,18 @@ describe('token count formatting (context windows)', () => {
     // 1,047,576 exactly, not "1M".
     expect(formatTokenCount(8_191)).toBe(`${new Intl.NumberFormat().format(8191)} tokens`);
     expect(formatTokenCount(1_047_576)).toBe(`${new Intl.NumberFormat().format(1047576)} tokens`);
+  });
+});
+
+describe('report percentages', () => {
+  it('keeps two decimals near 100 and shows 100% only when exact', () => {
+    expect(formatReportPercent(99.95)).toBe('99.95%');
+    expect(formatReportPercent(99.999)).toBe('99.99%');
+    expect(formatReportPercent(100.004)).toBe('100.01%');
+    expect(formatReportPercent(100)).toBe('100%');
+    expect(formatReportPercent(99.5)).toBe('99.5%');
+    expect(formatReportPercent(97.54)).toBe('97.5%');
+    expect(formatReportPercent(97.54, 2)).toBe('97.54%');
+    expect(formatReportPercent(0)).toBe('0%');
   });
 });

@@ -216,7 +216,7 @@ func tableColumns(cols []Column, rows []Row) []Column {
 		if contains(metricIDs, k) {
 			unit = metricUnit(k)
 		}
-		out = append(out, Column{k, label(k), unit})
+		out = append(out, Column{Key: k, Label: label(k), Unit: unit})
 	}
 	return out
 }
@@ -321,7 +321,7 @@ const (
 )
 
 const xlsxStyles = `<?xml version="1.0" encoding="UTF-8"?><styleSheet xmlns="` + spreadsheetNS + `">` +
-	`<numFmts count="7"><numFmt numFmtId="164" formatCode="#,##0"/><numFmt numFmtId="165" formatCode="&quot;$&quot;#,##0.00"/><numFmt numFmtId="166" formatCode="0.0%"/><numFmt numFmtId="167" formatCode="#,##0.00"/><numFmt numFmtId="168" formatCode="#,##0&quot; ms&quot;"/><numFmt numFmtId="169" formatCode="mmm d, yyyy"/><numFmt numFmtId="170" formatCode="+0.0&quot; points&quot;;-0.0&quot; points&quot;;0.0&quot; points&quot;"/></numFmts>` +
+	`<numFmts count="7"><numFmt numFmtId="164" formatCode="#,##0"/><numFmt numFmtId="165" formatCode="&quot;$&quot;#,##0.00"/><numFmt numFmtId="166" formatCode="0.0#%"/><numFmt numFmtId="167" formatCode="#,##0.00"/><numFmt numFmtId="168" formatCode="#,##0&quot; ms&quot;"/><numFmt numFmtId="169" formatCode="mmm d, yyyy"/><numFmt numFmtId="170" formatCode="+0.0&quot; points&quot;;-0.0&quot; points&quot;;0.0&quot; points&quot;"/></numFmts>` +
 	`<fonts count="5"><font><sz val="11"/><name val="Calibri"/><family val="2"/></font><font><b/><sz val="11"/><color rgb="FF1F2937"/><name val="Calibri"/><family val="2"/></font><font><b/><sz val="16"/><color rgb="FF312E81"/><name val="Calibri"/><family val="2"/></font><font><sz val="10"/><color rgb="FF5F6786"/><name val="Calibri"/><family val="2"/></font><font><b/><sz val="12"/><color rgb="FF312E81"/><name val="Calibri"/><family val="2"/></font></fonts>` +
 	`<fills count="3"><fill><patternFill patternType="none"/></fill><fill><patternFill patternType="gray125"/></fill><fill><patternFill patternType="solid"><fgColor rgb="FFEEEDFC"/><bgColor indexed="64"/></patternFill></fill></fills>` +
 	`<borders count="2"><border><left/><right/><top/><bottom/><diagonal/></border><border><left/><right/><top/><bottom style="thin"><color rgb="FFA5A1F0"/></bottom><diagonal/></border></borders>` +

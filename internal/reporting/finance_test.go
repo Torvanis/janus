@@ -107,9 +107,9 @@ func financeFixture() Result {
 		}
 	}
 	r.Definition.Finance = &FinanceOptions{AllocateBy: "cost_center", LineItems: "model", BillTo: "Acme Research", Note: "Questions: finance@example.test"}
-	r.Columns = []Column{{"cost_center", "cost center", ""}, {"requests", "Requests", "count"}, {"cost_usd", "Cost", "USD"}}
+	r.Columns = []Column{{Key: "cost_center", Label: "cost center", Unit: ""}, {Key: "requests", Label: "Requests", Unit: "count"}, {Key: "cost_usd", Label: "Cost", Unit: "USD"}}
 	r.Rows = []Row{{Dimensions: map[string]string{"cost_center": "cc-1"}, Values: map[string]*float64{"requests": ptr(3), "cost_usd": ptr(12.5)}}}
-	cols := []Column{{"cost_center", "cost center", ""}, {"line_type", "Line", ""}, {"model", "model", ""}, {"model_label", "model name (current)", ""}, {"requests", "Requests", "count"}, {"tokens_in", "Input tokens", "tokens"}, {"tokens_out", "Output tokens", "tokens"}, {"cost_usd", "Recorded cost (USD)", "USD"}, {"share", "Share of spend", "ratio"}}
+	cols := []Column{{Key: "cost_center", Label: "cost center", Unit: ""}, {Key: "line_type", Label: "Line", Unit: ""}, {Key: "model", Label: "model", Unit: ""}, {Key: "model_label", Label: "model name (current)", Unit: ""}, {Key: "requests", Label: "Requests", Unit: "count"}, {Key: "tokens_in", Label: "Input tokens", Unit: "tokens"}, {Key: "tokens_out", Label: "Output tokens", Unit: "tokens"}, {Key: "cost_usd", Label: "Recorded cost (USD)", Unit: "USD"}, {Key: "share", Label: "Share of spend", Unit: "ratio"}}
 	row := func(dims map[string]string, req, cost float64) Row {
 		return Row{Dimensions: dims, Values: map[string]*float64{"requests": ptr(req), "tokens_in": ptr(req * 10), "tokens_out": ptr(req), "cost_usd": ptr(cost), "share": ptr(cost / 20)}}
 	}
@@ -121,8 +121,8 @@ func financeFixture() Result {
 			row(map[string]string{"cost_center": "(unknown)", "line_type": LineUnallocated}, 1, 7.5),
 			row(map[string]string{"line_type": LineTotal}, 4, 20),
 		}, Notes: []string{"Unallocated: spend with no cost center recorded on the request."}},
-		{ID: SectionChargebackSummary, Title: "Chargeback summary", Columns: []Column{{"total_cost_usd", "Total spend", "USD"}, {"allocated_cost_usd", "Allocated", "USD"}, {"unallocated_cost_usd", "Unallocated", "USD"}}, Rows: []Row{{Dimensions: map[string]string{}, Values: map[string]*float64{"total_cost_usd": ptr(20), "allocated_cost_usd": ptr(12.5), "unallocated_cost_usd": ptr(7.5)}}}},
-		{ID: SectionForecastBudgets, Title: "Budgets and spending limits", Columns: []Column{{"budget", "Budget", ""}, {"status", "Status", ""}, {"amount_usd", "Budget", "USD"}}, Rows: []Row{{Dimensions: map[string]string{"budget": "Org March", "status": "At risk"}, Values: map[string]*float64{"amount_usd": ptr(15)}}}},
+		{ID: SectionChargebackSummary, Title: "Chargeback summary", Columns: []Column{{Key: "total_cost_usd", Label: "Total spend", Unit: "USD"}, {Key: "allocated_cost_usd", Label: "Allocated", Unit: "USD"}, {Key: "unallocated_cost_usd", Label: "Unallocated", Unit: "USD"}}, Rows: []Row{{Dimensions: map[string]string{}, Values: map[string]*float64{"total_cost_usd": ptr(20), "allocated_cost_usd": ptr(12.5), "unallocated_cost_usd": ptr(7.5)}}}},
+		{ID: SectionForecastBudgets, Title: "Budgets and spending limits", Columns: []Column{{Key: "budget", Label: "Budget", Unit: ""}, {Key: "status", Label: "Status", Unit: ""}, {Key: "amount_usd", Label: "Budget", Unit: "USD"}}, Rows: []Row{{Dimensions: map[string]string{"budget": "Org March", "status": "At risk"}, Values: map[string]*float64{"amount_usd": ptr(15)}}}},
 	}
 	return r
 }

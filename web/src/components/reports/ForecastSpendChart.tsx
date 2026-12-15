@@ -7,10 +7,15 @@
 import { useState, type ReactNode } from 'react';
 import type { ReportRow } from '../../lib/reports';
 import { XAxisLabels, niceAxisMax, seriesColor, shortBucketLabels } from '../charts';
+import { usdSummaryFromDollars } from '../../lib/format';
 import './finance.css';
 
-const usd = new Intl.NumberFormat('en-US', { style: 'currency', currency: 'USD' });
-const money = (v: number | null | undefined) => (typeof v === 'number' && Number.isFinite(v) ? usd.format(v) : 'Unknown');
+// A summary: sub-cent amounts read "<$0.01"; the exact amount is the hover
+// title (and the bar tooltip).
+const shown = (v: number | null | undefined): { text: string; title?: string } =>
+  typeof v === 'number' && Number.isFinite(v) ? usdSummaryFromDollars(v) : { text: 'Unknown' };
+const money = (v: number | null | undefined) => shown(v).text;
+const exactMoney = (v: number | null | undefined) => shown(v).title ?? shown(v).text;
 
 /** The budget a forecast chart draws: only when exactly one applies. */
 export function forecastBudgetLine(budgets: ReportRow[]): { name: string; amount: number } | null {
@@ -84,7 +89,7 @@ export function ForecastSpendChart({
           <div className="report-forecast-plot">
             <div className="report-forecast-axis" aria-hidden="true">
               {[1, 0.75, 0.5, 0.25, 0].map((f) => (
-                <span key={f} style={{ top: `${TOP + (1 - f) * (BOTTOM - TOP)}%` }}>
+                <span key={f} style={{ top: `${TOP + (1 - f) * (BOTTOM - TOP)}%` }} title={shown(max * f).title}>
                   {money(max * f)}
                 </span>
               ))}
@@ -114,7 +119,7 @@ export function ForecastSpendChart({
                     fill={seriesColor(0)}
                   >
                     <title>
-                      {buckets[i]}: {money(v)}
+                      {buckets[i]}: {exactMoney(v)}
                     </title>
                   </rect>
                 ),
@@ -188,8 +193,12 @@ export function ForecastSpendChart({
               {days.map((_, i) => (
                 <tr key={buckets[i]}>
                   <th scope="row">{buckets[i]}</th>
-                  <td className="report-result-numeric">{money(spend[i])}</td>
-                  <td className="report-result-numeric">{money(toDate[i])}</td>
+                  <td className="report-result-numeric" title={shown(spend[i]).title}>
+                    {money(spend[i])}
+                  </td>
+                  <td className="report-result-numeric" title={shown(toDate[i]).title}>
+                    {money(toDate[i])}
+                  </td>
                 </tr>
               ))}
             </tbody>

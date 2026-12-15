@@ -107,6 +107,22 @@ export interface ReportColumn {
   key: string;
   label: string;
   unit: string;
+  /**
+   * A money column of amounts per request (or per token): an average or a
+   * money/count ratio, not a total. It shows the exact amount (formatUSD),
+   * where money totals read "<$0.01".
+   */
+  per_unit?: boolean;
+}
+
+/**
+ * The unit a report column's values are formatted in: USD_PER_UNIT for a
+ * per-request money column (exact amounts), otherwise the column's own unit.
+ */
+export const USD_PER_UNIT = 'usd_per_unit';
+export function valueUnit(column: { unit?: string; per_unit?: boolean }): string {
+  const unit = column.unit ?? '';
+  return column.per_unit && /^USD$/i.test(unit.trim()) ? USD_PER_UNIT : unit;
 }
 export interface ReportRow {
   dimensions: Record<string, string>;

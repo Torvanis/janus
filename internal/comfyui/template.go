@@ -506,11 +506,11 @@ func Fill(g Graph, c Config, in Inputs, prefix string) (Graph, Resolved, error) 
 		case in.Frames != nil:
 			frames = *in.Frames
 		case in.Seconds != nil && fps > 0:
-			frames = framesFor(*in.Seconds, fps, c.Limits)
+			frames = FramesFor(*in.Seconds, fps, c.Limits)
 		case c.Defaults.Frames > 0:
 			frames = c.Defaults.Frames
 		case c.Defaults.Seconds > 0 && fps > 0:
-			frames = framesFor(c.Defaults.Seconds, fps, c.Limits)
+			frames = FramesFor(c.Defaults.Seconds, fps, c.Limits)
 		default:
 			frames = int(current(ParamFrames))
 		}
@@ -579,8 +579,8 @@ func lengthParam(in Inputs) string {
 	return "seconds"
 }
 
-// framesFor turns a length into a frame count the model accepts.
-func framesFor(seconds, fps float64, l Limits) int {
+// FramesFor turns a length into a frame count the model accepts.
+func FramesFor(seconds, fps float64, l Limits) int {
 	if seconds <= 0 || fps <= 0 || math.IsNaN(seconds) {
 		return 0
 	}

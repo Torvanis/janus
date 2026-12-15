@@ -896,6 +896,7 @@ var migrations = []migration{
 	reportDrillMigration,
 	reportCubeGuardsMigration,
 	reportOrgTemplateMigration,
+	customEngineModelMigration,
 }
 
 // migrationAdvisoryLockKey is the pg_advisory_lock key that serializes

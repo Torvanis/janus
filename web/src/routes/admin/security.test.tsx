@@ -458,7 +458,15 @@ describe('security — bindings', () => {
         },
       ],
       trace: [
-        { binding_id: 'b-0', policy_id: 'pol-1', policy_name: 'Baseline', scope_type: 'org', outcome: 'applied' },
+        {
+          binding_id: 'b-0',
+          policy_id: 'pol-1',
+          policy_name: 'Baseline',
+          scope_type: 'org',
+          outcome: 'applied',
+          kinds: ['secrets', 'pii'],
+        },
+        { binding_id: 'b-2', policy_id: 'pol-3', policy_name: 'Empty', scope_type: 'model', outcome: 'applied' },
         {
           binding_id: 'b-1',
           policy_id: 'pol-2',
@@ -498,6 +506,9 @@ describe('security — bindings', () => {
     expect(screen.getByText('Overridden by mandatory')).toBeTruthy();
     expect(screen.getByText('secrets: observe cannot relax block')).toBeTruthy();
     expect(screen.getByText(/1 relaxation refused/)).toBeTruthy();
+    // Each applied policy names what it adds; an all-off policy says so.
+    expect(screen.getByText(/^Adds: .+, .+$/)).toBeTruthy();
+    expect(screen.getByText('Adds nothing: every section is off')).toBeTruthy();
     const call = mocked.get.mock.calls.map(([p]) => p as string).find((p) => p.includes('/secgw/effective'))!;
     expect(call).toContain('user_id=u-alice');
   });

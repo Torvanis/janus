@@ -13,7 +13,7 @@ func slaFixture(breaching bool) Result {
 	r := fixture()
 	r.Definition.Template = FamilyProviderSLA
 	r.Definition.Name = "Provider reliability"
-	r.Columns = []Column{{"upstream", "Provider", ""}, {"requests", "Requests", "count"}, {"success_rate", "Success rate", "ratio"}}
+	r.Columns = []Column{{Key: "upstream", Label: "Provider", Unit: ""}, {Key: "requests", Label: "Requests", Unit: "count"}, {Key: "success_rate", Label: "Success rate", Unit: "ratio"}}
 	type p struct {
 		name     string
 		requests float64
@@ -25,7 +25,7 @@ func slaFixture(breaching bool) Result {
 		providers = []p{{"busy-provider", 9000, 0.999, 800}, {"steady-provider", 700, 0.9995, 600}}
 	}
 	r.Rows = nil
-	sla := Section{ID: "provider_sla", Title: "Provider SLA", Columns: []Column{{"upstream", "Provider", ""}, {"sla_status", "Status", ""}, {"requests", "Requests", "count"}, {"availability", "Availability", "ratio"}, {"latency_p95_ms", "95th-percentile latency", "ms"}, {"availability_breach", "Availability below target (1 = yes)", "count"}, {"latency_breach", "Latency over target (1 = yes)", "count"}}}
+	sla := Section{ID: "provider_sla", Title: "Provider SLA", Columns: []Column{{Key: "upstream", Label: "Provider", Unit: ""}, {Key: "sla_status", Label: "Status", Unit: ""}, {Key: "requests", Label: "Requests", Unit: "count"}, {Key: "availability", Label: "Availability", Unit: "ratio"}, {Key: "latency_p95_ms", Label: "95th-percentile latency", Unit: "ms"}, {Key: "availability_breach", Label: "Availability below target (1 = yes)", Unit: "count"}, {Key: "latency_breach", Label: "Latency over target (1 = yes)", Unit: "count"}}}
 	broken := 0.
 	for _, x := range providers {
 		ab, lb, status := 0., 0., "Meets targets"
@@ -40,7 +40,7 @@ func slaFixture(breaching bool) Result {
 		sla.Rows = append(sla.Rows, Row{Dimensions: map[string]string{"upstream": x.name, "sla_status": status}, Values: map[string]*float64{"requests": ptr(x.requests), "availability": ptr(x.avail), "latency_p95_ms": ptr(x.p95), "availability_breach": ptr(ab), "latency_breach": ptr(lb)}})
 	}
 	r.Sections = []Section{
-		{ID: "provider_sla_summary", Title: "Provider SLA summary", Columns: []Column{{"upstreams", "Providers", "count"}}, Rows: []Row{{Dimensions: map[string]string{}, Values: map[string]*float64{"availability_target": ptr(0.995), "latency_p95_target_ms": ptr(10000), "upstreams": ptr(float64(len(providers))), "upstreams_breaching": ptr(broken), "availability": ptr(0.998)}}}},
+		{ID: "provider_sla_summary", Title: "Provider SLA summary", Columns: []Column{{Key: "upstreams", Label: "Providers", Unit: "count"}}, Rows: []Row{{Dimensions: map[string]string{}, Values: map[string]*float64{"availability_target": ptr(0.995), "latency_p95_target_ms": ptr(10000), "upstreams": ptr(float64(len(providers))), "upstreams_breaching": ptr(broken), "availability": ptr(0.998)}}}},
 		sla,
 	}
 	r.Totals = map[string]*float64{"requests": ptr(10050)}
@@ -97,7 +97,7 @@ func TestPDFFinanceRankings(t *testing.T) {
 	// ranks cost centers by spend, not requests.
 	cb := fixture()
 	cb.Definition.Template = "chargeback"
-	cb.Columns = []Column{{"cost_center", "Cost center", ""}, {"requests", "Requests", "count"}, {"cost_usd", "Recorded cost (USD)", "USD"}}
+	cb.Columns = []Column{{Key: "cost_center", Label: "Cost center", Unit: ""}, {Key: "requests", Label: "Requests", Unit: "count"}, {Key: "cost_usd", Label: "Recorded cost (USD)", Unit: "USD"}}
 	cb.Rows = []Row{
 		{Dimensions: map[string]string{"cost_center": "many-cheap"}, Values: map[string]*float64{"requests": ptr(9000), "cost_usd": ptr(10)}},
 		{Dimensions: map[string]string{"cost_center": "few-costly"}, Values: map[string]*float64{"requests": ptr(10), "cost_usd": ptr(900)}},
@@ -115,14 +115,14 @@ func TestPDFFinanceRankings(t *testing.T) {
 
 	// Forecast budgets rank by spend so far, never by the budget amount; with
 	// no spend to compare, the budget table is not ranked at all.
-	budgets := Section{ID: SectionForecastBudgets, Title: "Budgets and spending limits", Columns: []Column{{"budget", "Budget", ""}, {"amount_usd", "Budget", "USD"}, {"spent_usd", "Spent so far", "USD"}}, Rows: []Row{
+	budgets := Section{ID: SectionForecastBudgets, Title: "Budgets and spending limits", Columns: []Column{{Key: "budget", Label: "Budget", Unit: ""}, {Key: "amount_usd", Label: "Budget", Unit: "USD"}, {Key: "spent_usd", Label: "Spent so far", Unit: "USD"}}, Rows: []Row{
 		{Dimensions: map[string]string{"budget": "big-budget"}, Values: map[string]*float64{"amount_usd": ptr(10000), "spent_usd": ptr(5)}},
 		{Dimensions: map[string]string{"budget": "small-budget"}, Values: map[string]*float64{"amount_usd": ptr(100), "spent_usd": ptr(90)}},
 	}}
 	fc := fixture()
 	fc.Definition.Template = "forecast"
 	fc.Rows = nil
-	fc.Columns = []Column{{"day", "Day", ""}, {"cost_usd", "Recorded cost (USD)", "USD"}}
+	fc.Columns = []Column{{Key: "day", Label: "Day", Unit: ""}, {Key: "cost_usd", Label: "Recorded cost (USD)", Unit: "USD"}}
 	fc.Sections = []Section{budgets}
 	if c, _, ok := pdfRankingMetric(fc, budgets); !ok || c.Key != "spent_usd" {
 		t.Fatalf("budget ranking metric = %+v %v", c, ok)
@@ -141,5 +141,43 @@ func TestPDFFinanceRankings(t *testing.T) {
 	}
 	if text = exportText(t, fc, "pdf"); strings.Contains(text, "Category ranking") {
 		t.Fatal("budgets without spend were ranked by amount")
+	}
+}
+
+// TestPDFSLARankingFillsShareAndKeepsNearHundredPercents: the SLA ranking
+// ranks by availability (a ratio, which cannot be split into shares), so its
+// Share column shows each provider's share of the requests; 99.95%
+// availability never reads as 100%.
+func TestPDFSLARankingFillsShareAndKeepsNearHundredPercents(t *testing.T) {
+	text := exportText(t, slaFixture(true), "pdf")
+	rank := text[strings.Index(text, "Category ranking"):]
+	rank = rank[:strings.Index(rank, "Unavailable is not zero")]
+	// 10,050 requests: busy 9,000, steady 700, slow 300, shaky 50.
+	for _, row := range []struct{ name, avail, share string }{
+		{"shaky-provider", "95%", "0.5%"},
+		{"slow-provider", "99.8%", "3%"},
+		{"busy-provider", "99.9%", "89.6%"},
+		{"steady-provider", "99.95%", "7%"},
+	} {
+		i := strings.Index(rank, row.name+"\n")
+		if i < 0 {
+			t.Fatalf("%s missing from the ranking", row.name)
+		}
+		// Each ranking row reads: rank, provider, availability, share.
+		cells := strings.SplitN(rank[i:], "\n", 4)
+		if cells[1] != row.avail || cells[2] != row.share {
+			t.Fatalf("%s ranking row %q; want availability %s and share %s", row.name, cells[:3], row.avail, row.share)
+		}
+	}
+	if strings.Contains(rank, "100%") {
+		t.Fatalf("the ranking rounds a near-100%% value to 100%%:\n%s", rank)
+	}
+	for v, want := range map[float64]string{.99999: "99.99%", .9995: "99.95%", 1: "100%", .998: "99.8%"} {
+		if got := pdfPercent(v); got != want {
+			t.Errorf("pdfPercent(%v) = %q, want %q", v, got, want)
+		}
+	}
+	if !strings.Contains(rank, "Share is each group's share of all requests") {
+		t.Fatalf("the ranking note does not say what Share measures:\n%s", rank)
 	}
 }

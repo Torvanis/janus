@@ -1183,6 +1183,15 @@ func (s *Server) handleProxy(w http.ResponseWriter, r *http.Request) {
 				callerHeaders.Del("Content-Length")
 			}
 		}
+		// A self-hosted OpenAI videos engine takes the create as a form
+		// (video_create_form.go); a JSON create is sent as the same fields.
+		if !bodyOverflows && personal == nil && isSelfHostedVideoCreate(r.Method, event.EndpointPath, upstream) {
+			if b, ct, ok := videoCreateForm(r.Header.Get("Content-Type"), upstreamBody); ok {
+				upstreamBody = b
+				callerHeaders.Set("Content-Type", ct)
+				callerHeaders.Del("Content-Length")
+			}
+		}
 		adapterReq = &adapter.Request{
 			Method: r.Method, Path: r.URL.Path, Header: callerHeaders,
 			// Model is always the native upstream name: adapters that embed the
@@ -1214,6 +1223,38 @@ func (s *Server) handleProxy(w http.ResponseWriter, r *http.Request) {
 			if resp, apiErr = s.comfySend(ctx, r, upstream, apiKey, model, modelName, event, body); apiErr != nil {
 				s.rejectProxyEvent(w, r, apiErr, event, started)
 				return
+			}
+			break
+		}
+		if isCustomEngineUpstream(upstream) && personal == nil {
+			// A custom engine template: Janus translates the standard
+			// request into the engine's own API (custom_engine.go) and
+			// answers in the OpenAI shape; a video becomes a Janus job.
+			if bodyOverflows {
+				s.rejectProxyEvent(w, r, ErrPayloadTooLarge(maxInMemoryBody), event, started)
+				return
+			}
+			upstreamStart = time.Now()
+			var apiErr *APIError
+			var job mediajob.Adapter
+			var reported *adapter.Usage
+			var chat adapter.Adapter
+			if resp, job, reported, chat, apiErr = s.customEngineSend(ctx, r, upstream, apiKey, model, modelName, event, body); apiErr != nil {
+				s.rejectProxyEvent(w, r, apiErr, event, started)
+				return
+			}
+			if chat != nil {
+				// Chat: the engine's answer is read and translated by
+				// the template-aware adapter (custom_engine_chat.go).
+				providerAdapter = chat
+			}
+			if job != nil {
+				mediaJob = job
+			}
+			if reported != nil {
+				// The engine's own count (tokens, seconds of audio):
+				// the answer is Janus's, so it is not read from there.
+				providerAdapter = customEngineUsage{Adapter: providerAdapter, usage: *reported}
 			}
 			break
 		}

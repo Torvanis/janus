@@ -3,7 +3,7 @@ import { Link } from 'react-router-dom';
 import { useQuery } from '@tanstack/react-query';
 import { api } from '../lib/api';
 import type { QuotaStatus } from '../lib/types';
-import { formatDateTime, formatQuotaValue, formatRelative, quotaTone } from '../lib/format';
+import { formatDateTime, formatQuotaValue, formatRelative, quotaTone, quotaValueTitle } from '../lib/format';
 import { AsyncSection, Badge } from '../components/ui';
 import { t } from '../lib/i18n';
 import { Collection } from '../components/Collection';
@@ -118,6 +118,7 @@ export function QuotaPage(): ReactNode {
 function QuotaCard({ quota }: { quota: QuotaStatus }): ReactNode {
   const tone = quotaTone(quota.percent);
   const format = (value: number) => formatQuotaValue(quota.unit, value);
+  const exact = (value: number) => quotaValueTitle(quota.unit, value);
   const remaining = Math.max(0, quota.limit_value - quota.current_value);
 
   return (
@@ -138,10 +139,16 @@ function QuotaCard({ quota }: { quota: QuotaStatus }): ReactNode {
       </div>
 
       <div className="row-between" style={{ marginBottom: 6 }}>
-        <span className="num" style={{ fontFamily: 'var(--janus-font-mono)', fontSize: 'var(--janus-text-xl)' }}>
+        <span
+          className="num"
+          style={{ fontFamily: 'var(--janus-font-mono)', fontSize: 'var(--janus-text-xl)' }}
+          title={exact(quota.current_value)}
+        >
           {format(quota.current_value)}
         </span>
-        <span className="small muted num">{t('quota.ofLimit', { limit: format(quota.limit_value) })}</span>
+        <span className="small muted num" title={exact(quota.limit_value)}>
+          {t('quota.ofLimit', { limit: format(quota.limit_value) })}
+        </span>
       </div>
       <div className="meter" role="progressbar" aria-valuenow={Math.round(quota.percent)} aria-valuemin={0} aria-valuemax={100}>
         <div
@@ -154,7 +161,7 @@ function QuotaCard({ quota }: { quota: QuotaStatus }): ReactNode {
       <dl className="stack small" style={{ gap: 6, marginTop: 'var(--janus-space-4)' }}>
         <div className="row-between">
           <dt className="muted">{t('quota.remaining')}</dt>
-          <dd className="num" style={{ margin: 0 }}>
+          <dd className="num" style={{ margin: 0 }} title={exact(remaining)}>
             {format(remaining)}
           </dd>
         </div>

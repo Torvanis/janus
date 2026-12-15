@@ -9,10 +9,13 @@ export function BreakdownDetails({
   rows,
   metricLabel,
   format,
+  title,
 }: {
   rows: { key: string; label: string; value: number }[];
   metricLabel: string;
   format: (value: number) => string;
+  /** Optional hover text per value, e.g. the exact cost behind "<$0.01". */
+  title?: (value: number) => string | undefined;
 }): ReactNode {
   const [open, setOpen] = useState(false);
   const [search, setSearch] = useState('');
@@ -96,7 +99,9 @@ export function BreakdownDetails({
                 {ordered.slice(offset, offset + limit).map((row, i) => (
                   <tr key={`${row.key}:${i}`}>
                     <td>{row.label || '—'}</td>
-                    <td className="num">{Number.isFinite(row.value) ? format(row.value) : '—'}</td>
+                    <td className="num" title={Number.isFinite(row.value) ? title?.(row.value) : undefined}>
+                      {Number.isFinite(row.value) ? format(row.value) : '—'}
+                    </td>
                   </tr>
                 ))}
               </tbody>

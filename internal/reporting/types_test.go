@@ -12,9 +12,9 @@ func TestRedactionPreservesOperationalAnalysis(t *testing.T) {
 	r := fixture()
 	r.Sections = nil
 	for _, id := range []string{"portfolio_modality", "portfolio_model_family", "portfolio_provider", "portfolio_hosting", "portfolio_model", "integrations_client_app", "integrations_service_token", "integrations_endpoint", "adoption_users", "executive_users", "executive_models", "reliability_errors"} {
-		r.Sections = append(r.Sections, Section{ID: id, Columns: []Column{{"requests", "Requests", "count"}}, Rows: []Row{{Dimensions: map[string]string{"user_label": "Alice"}, Values: map[string]*float64{"requests": ptr(7), "cost_usd": ptr(987.65)}}}})
+		r.Sections = append(r.Sections, Section{ID: id, Columns: []Column{{Key: "requests", Label: "Requests", Unit: "count"}}, Rows: []Row{{Dimensions: map[string]string{"user_label": "Alice"}, Values: map[string]*float64{"requests": ptr(7), "cost_usd": ptr(987.65)}}}})
 	}
-	r.Sections = append(r.Sections, Section{ID: "adoption", Columns: []Column{{"eligible_users_current", "Eligible", "count"}, {"active_eligible_users", "Active", "count"}, {"adoption_ratio_current_census", "Adoption", "ratio"}}, Rows: []Row{{Values: map[string]*float64{"eligible_users_current": ptr(10), "active_eligible_users": ptr(7), "adoption_ratio_current_census": ptr(.7)}}}})
+	r.Sections = append(r.Sections, Section{ID: "adoption", Columns: []Column{{Key: "eligible_users_current", Label: "Eligible", Unit: "count"}, {Key: "active_eligible_users", Label: "Active", Unit: "count"}, {Key: "adoption_ratio_current_census", Label: "Adoption", Unit: "ratio"}}, Rows: []Row{{Values: map[string]*float64{"eligible_users_current": ptr(10), "active_eligible_users": ptr(7), "adoption_ratio_current_census": ptr(.7)}}}})
 	got := RedactCosts(r)
 	if len(got.Sections) != len(r.Sections) {
 		t.Fatalf("operational sections dropped: got %d want %d", len(got.Sections), len(r.Sections))
@@ -39,15 +39,15 @@ func operationalFixture() Result {
 	r.ComparisonWarnings = []string{"Previous period: recorded spend $987.65", "Previous period: Some historical model classification is unknown."}
 	r.Warnings = []string{"Some quota windows lack complete policy/usage coverage; utilization is null rather than a broad-range/current-limit ratio."}
 	r.Sections = []Section{
-		{ID: "quota_windows", Columns: []Column{{"metric", "Metric", ""}, {"limit", "USD for cost", "count"}, {"observed", "Observed", "count"}, {"utilization", "Utilization", "ratio"}, {"current", "Current", "count"}, {"consumed", "Consumed", "count"}}, Rows: []Row{
+		{ID: "quota_windows", Columns: []Column{{Key: "metric", Label: "Metric", Unit: ""}, {Key: "limit", Label: "USD for cost", Unit: "count"}, {Key: "observed", Label: "Observed", Unit: "count"}, {Key: "utilization", Label: "Utilization", Unit: "ratio"}, {Key: "current", Label: "Current", Unit: "count"}, {Key: "consumed", Label: "Consumed", Unit: "count"}}, Rows: []Row{
 			{Dimensions: map[string]string{"metric": "tokens_in", "quota": "q-tokens", "policy_version": "v1", "window_start": "2026-02-01T00:00:00Z"}, Values: map[string]*float64{"limit": ptr(100), "observed": ptr(40), "utilization": ptr(.4)}},
 			{Dimensions: map[string]string{"metric": "cost_usd", "quota": "q-money"}, Values: map[string]*float64{"limit": ptr(987.65), "current": ptr(987.65), "consumed": ptr(987.65), "utilization": ptr(.98765)}},
 			{Dimensions: map[string]string{"metric": "unknown"}, Values: map[string]*float64{"limit": ptr(987.65)}},
 		}},
-		{ID: "data_quality", Columns: []Column{{"unknown_cost_requests", "Unknown costs", "count"}, {"requests", "Money disguised as requests", "EUR"}}, Rows: []Row{{Values: map[string]*float64{"unknown_cost_requests": ptr(3), "requests": ptr(987.65)}}}, Notes: []string{"Coverage marker retention_before: 2026-02-01T00:00:00Z", "Coverage marker retention_before: $987.65", "Coverage marker money: 2026-02-01T00:00:00Z"}},
+		{ID: "data_quality", Columns: []Column{{Key: "unknown_cost_requests", Label: "Unknown costs", Unit: "count"}, {Key: "requests", Label: "Money disguised as requests", Unit: "EUR"}}, Rows: []Row{{Values: map[string]*float64{"unknown_cost_requests": ptr(3), "requests": ptr(987.65)}}}, Notes: []string{"Coverage marker retention_before: 2026-02-01T00:00:00Z", "Coverage marker retention_before: $987.65", "Coverage marker money: 2026-02-01T00:00:00Z"}},
 		{ID: "cost_coverage", Rows: []Row{{Values: map[string]*float64{"priced_requests": ptr(5), "known_free_requests": ptr(1), "unknown_cost_requests": ptr(3)}}}},
 		{ID: "quota_history_coverage", Rows: []Row{{Values: map[string]*float64{"recorded_policy_versions": ptr(2)}}}},
-		{ID: "efficiency_ratios", Columns: []Column{{"output_input_ratio", "Ratio", "ratio"}}, Rows: []Row{{Values: map[string]*float64{"output_input_ratio": ptr(.5)}}}},
+		{ID: "efficiency_ratios", Columns: []Column{{Key: "output_input_ratio", Label: "Ratio", Unit: "ratio"}}, Rows: []Row{{Values: map[string]*float64{"output_input_ratio": ptr(.5)}}}},
 		{ID: "comparison", Rows: []Row{{Values: map[string]*float64{"requests_relative_change": nil, "requests_outlier": nil, "cost_usd_relative_change": ptr(987.65)}}}},
 		{ID: "budgets", Rows: []Row{{Values: map[string]*float64{"utilization": ptr(.98765)}}}},
 		{ID: "scenario", Rows: []Row{{Values: map[string]*float64{"discount_percent": ptr(98.765)}}}},

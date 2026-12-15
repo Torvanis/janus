@@ -171,6 +171,7 @@ func (s *Server) mountReportRoutes(r chi.Router) {
 	r.Get("/reports/runs/{id}", s.reportRuns)
 	r.Post("/reports/runs/{id}/cancel", s.reportRuns)
 	r.Post("/reports/runs/{id}/retry", s.reportRuns)
+	r.Post("/reports/runs/{id}/rerun", s.reportRuns)
 	r.Get("/reports/runs/{id}/download", s.reportRuns)
 	s.mountReportResultRoutes(r)
 	s.mountReportCalcPivotRoutes(r)
@@ -206,6 +207,12 @@ func (s *Server) reportEnqueue(w http.ResponseWriter, r *http.Request, u *store.
 // path (nil: an ordinary run). The definition is validated against the
 // caller's current access either way.
 func (s *Server) reportEnqueueDrill(w http.ResponseWriter, r *http.Request, u *store.User, reportID string, d reporting.Definition, drill *store.ReportDrill) {
+	s.reportEnqueueReply(w, r, u, reportID, d, drill, nil)
+}
+
+// reportEnqueueReply is reportEnqueueDrill with extra fields in the 202
+// answer next to "run".
+func (s *Server) reportEnqueueReply(w http.ResponseWriter, r *http.Request, u *store.User, reportID string, d reporting.Definition, drill *store.ReportDrill, extra map[string]any) {
 	if !s.reportValid(w, r, u, d) {
 		return
 	}
@@ -244,7 +251,11 @@ func (s *Server) reportEnqueueDrill(w http.ResponseWriter, r *http.Request, u *s
 	}
 	runs := []store.ReportRun{*v}
 	_ = s.Store.FillReportQueuePositions(r.Context(), runs)
-	WriteJSON(w, 202, map[string]any{"run": s.reportRunView(runs[0])})
+	resp := map[string]any{"run": s.reportRunView(runs[0])}
+	for k, x := range extra {
+		resp[k] = x
+	}
+	WriteJSON(w, 202, resp)
 }
 
 // reportRunList serves GET /reports/runs: the caller's runs, newest first,
@@ -390,7 +401,7 @@ func (s *Server) reportRuns(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	// People who see the run through a share may read it, not change it.
-	if share != nil && (strings.HasSuffix(r.URL.Path, "/cancel") || strings.HasSuffix(r.URL.Path, "/retry")) {
+	if share != nil && (strings.HasSuffix(r.URL.Path, "/cancel") || strings.HasSuffix(r.URL.Path, "/retry") || strings.HasSuffix(r.URL.Path, "/rerun")) {
 		reportHTTPError(w, 403, "Only the person who ran this report can change it")
 		return
 	}
@@ -431,6 +442,28 @@ func (s *Server) reportRuns(w http.ResponseWriter, r *http.Request) {
 		}
 		// A retried drill-down keeps its breadcrumbs.
 		s.reportEnqueueDrill(w, r, u, v.ReportID, v.Definition, v.Drill)
+		return
+	} else if strings.HasSuffix(r.URL.Path, "/rerun") {
+		// Run again: a run of a saved report runs the report as it is
+		// saved now; any other run (ad hoc, or its saved report deleted)
+		// runs its frozen definition again. A drill level keeps its
+		// breadcrumbs (the new run takes the last step's place); see
+		// reportRerun.
+		var b struct{}
+		if !reportDecode(w, r, &b) {
+			return
+		}
+		if v.Status == "queued" || v.Status == "running" {
+			reportHTTPErrorCode(w, 409, "run_active", "This report is still running.", map[string]any{"status": v.Status})
+			return
+		}
+		// A personal report covers its owner; run by someone else it would
+		// quietly show their own usage instead.
+		if v.Definition.Scope == "self" && v.OwnerUserID != u.ID {
+			reportHTTPErrorCode(w, 403, "rerun_not_available", "Running someone else's personal report again is not available.", nil)
+			return
+		}
+		s.reportRerun(w, r, u, v)
 		return
 	}
 	runs := []store.ReportRun{*v}

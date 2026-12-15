@@ -3,14 +3,15 @@ import { Link, useParams } from 'react-router-dom';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import { api, qs } from '../lib/api';
 import type { Breakdown, QuotaMetricOption, QuotaStatus, Team, TimePoint, Totals } from '../lib/types';
-import { formatDateTime, formatNumber, formatQuotaValue, formatUSD } from '../lib/format';
-import { AreaChart, BarList, breakdownValue, formatMetric, type MetricKey } from '../components/charts';
+import { formatDateTime, formatNumber, formatQuotaValue, quotaValueTitle } from '../lib/format';
+import { AreaChart, BarList, breakdownValue, formatMetric, metricTitle, type MetricKey } from '../components/charts';
 import { AsyncSection, Badge, EmptyState, Field, useToast } from '../components/ui';
 import { useUrlState } from '../lib/hooks';
 import { t } from '../lib/i18n';
 import { useDefaultMetric, useLocalOnly } from '../app/session';
 import { QuotaMetricOptionList, RangePicker, type RangeKey } from './shared';
 import './team-dashboard.css';
+import { Money } from '../components/Money';
 
 interface TeamDashboard {
   team: Team | null;
@@ -132,7 +133,7 @@ export function TeamPage({
                 value={formatNumber(data.totals.tokens_in + data.totals.tokens_out, { compact: true })}
                 sub={`${formatNumber(data.totals.tokens_in, { compact: true })} in · ${formatNumber(data.totals.tokens_out, { compact: true })} out`}
               />
-              {localOnly ? null : <Stat label={t('dashboard.spend')} value={formatUSD(data.totals.cost_nanousd)} />}
+              {localOnly ? null : <Stat label={t('dashboard.spend')} value={<Money nano={data.totals.cost_nanousd} summary />} />}
               <Stat
                 label="Errors"
                 value={formatNumber(data.totals.error_count)}
@@ -281,7 +282,9 @@ function MemberRoster({
               <span className="roster-bar" aria-hidden="true">
                 <span style={{ width: `${Math.max(3, (row.value / max) * 100)}%` }} />
               </span>
-              <span className="num small muted">{formatMetric(row.value, metric)}</span>
+              <span className="num small muted" title={metricTitle(row.value, metric)}>
+                {formatMetric(row.value, metric)}
+              </span>
             </span>
           ) : row.value === 0 ? (
             <span className="roster-idle">No activity</span>
@@ -438,7 +441,9 @@ export function TeamQuotaManagement({ teamId, readOnly = false }: { teamId?: str
                         onChange={(event) => setEditing({ ...editing, limit: event.target.value })}
                       />
                     ) : (
-                      formatQuotaValue(quota.unit, quota.limit_value)
+                      <span title={quotaValueTitle(quota.unit, quota.limit_value)}>
+                        {formatQuotaValue(quota.unit, quota.limit_value)}
+                      </span>
                     )}
                   </td>
                   <td style={{ minWidth: 140 }}>
@@ -567,7 +572,7 @@ export function TeamQuotaManagement({ teamId, readOnly = false }: { teamId?: str
   );
 }
 
-function Stat({ label, value, sub }: { label: string; value: string; sub?: string }): ReactNode {
+function Stat({ label, value, sub }: { label: string; value: ReactNode; sub?: string }): ReactNode {
   return (
     <div className="team-stat">
       <dt className="overline">{label}</dt>

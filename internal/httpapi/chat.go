@@ -1184,7 +1184,10 @@ func (s *Server) runChat(ctx context.Context, run *store.ChatRun, live *chatLive
 		hosted = append(hosted, t)
 	}
 	box := &chatToolbox{s: s, run: run, live: live, user: user, token: token, plan: plan, search: janusSearch,
-		image: plan.ImageModel != "" && slices.Contains(tools, store.ChatToolImage), maxSearch: chatMaxSearchRounds, borrowed: map[string]bool{}}
+		image: plan.ImageModel != "" && slices.Contains(tools, store.ChatToolImage), maxSearch: chatMaxSearchRounds, borrowed: map[string]bool{},
+		// A model known to take no function tools is not offered Janus's
+		// (the 400 retry below stays as the fallback for unknown ones).
+		functionsOff: s.chatModelRefusesTools(ctx, user, model)}
 	box.judge = s.chatToolJudgeFor(ctx, user, plan, live)
 	// Sound and video this model cannot take become text first.
 	box.convertMedia(ctx, history)
@@ -1338,15 +1341,13 @@ func (s *Server) runChat(ctx context.Context, run *store.ChatRun, live *chatLive
 		// run): the usage of what was generated before it is attached
 		// below, which can take a few seconds.
 		s.chatPersist(live, content, reasoning, status)
-		sbg, scancel := context.WithTimeout(context.Background(), 5*time.Second)
-		_ = s.Store.FinishChatRun(sbg, run.ID, status)
-		scancel()
+		s.chatFinishRun(run.ID, status)
 	}
 	s.chatAttachUsage(ctx, m, requestID)
 	s.chatPersist(live, content, reasoning, status)
+	s.chatFinishRun(run.ID, status)
 	bg, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 	defer cancel()
-	_ = s.Store.FinishChatRun(bg, run.ID, status)
 	// Only finished replies are searchable; streaming flushes never index.
 	if status == store.ChatStatusComplete || status == store.ChatStatusStopped {
 		s.chatIndex(bg, user.ID, run.ConversationID, m.ID, content)
@@ -1458,6 +1459,14 @@ func (s *Server) chatPersist(live *chatLiveRun, content, reasoning, status strin
 	if enc := s.chatEncodeExtras(&live.extras); enc != "" {
 		m.ExtrasEnc = enc
 	}
+	if status != store.ChatStatusStreaming {
+		// The reply's final state is retried until it lands (a flush
+		// is not: the next one, or this, supersedes it).
+		s.chatFinalWrite("reply", m.ID, func(ctx context.Context, st chatFinalStore) error {
+			return st.FinishChatMessage(ctx, m)
+		})
+		return
+	}
 	bg, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 	defer cancel()
 	if err := s.Store.UpdateChatMessage(bg, m); err != nil {
@@ -1465,10 +1474,100 @@ func (s *Server) chatPersist(live *chatLiveRun, content, reasoning, status strin
 	}
 }
 
+// chatFinishRun records a run's terminal status, retried like the reply's.
+func (s *Server) chatFinishRun(runID, status string) {
+	s.chatFinalWrite("run", runID, func(ctx context.Context, st chatFinalStore) error {
+		return st.FinishChatRun(ctx, runID, status)
+	})
+}
+
+// A reply's final writes (its stopped, complete, blocked or error state, on
+// the message and on the run) must not be lost to one slow commit: a SQLite
+// writer stalled on fsync can hold a write past its timeout, and a dropped
+// "stopped" left the reply streaming until the reaper called it
+// interrupted. Each attempt gets chatFinalWriteTimeout on a fresh context
+// (the run's own is cancelled by a stop); failed attempts are retried with
+// backoff for up to chatFinalWriteBudget. The store's Finish* writes are
+// idempotent and conditional, so a retry after an attempt that committed
+// anyway changes nothing, and a late one cannot revive a deleted reply or
+// overwrite a different final state.
+const (
+	chatFinalWriteTimeout = 5 * time.Second
+	chatFinalWriteBudget  = 30 * time.Second
+	chatFinalWriteBackoff = 250 * time.Millisecond
+	chatFinalWriteMaxWait = 4 * time.Second
+)
+
+// chatFinalStore is where a reply's final writes go: the store, or a test's
+// wrapper around it.
+type chatFinalStore interface {
+	FinishChatMessage(ctx context.Context, m *store.ChatMessage) error
+	FinishChatRun(ctx context.Context, id, status string) error
+}
+
+// chatFinalWrites is how a reply's final writes are made; the zero value
+// means the store with the chatFinalWrite* timings.
+type chatFinalWrites struct {
+	store            chatFinalStore
+	attempt, budget  time.Duration
+	backoff, maxWait time.Duration
+}
+
+func (s *Server) chatFinalWriter() chatFinalWrites {
+	fw := s.chatFinal
+	if fw.store == nil {
+		fw.store = s.Store
+	}
+	if fw.attempt <= 0 {
+		fw.attempt = chatFinalWriteTimeout
+	}
+	if fw.budget <= 0 {
+		fw.budget = chatFinalWriteBudget
+	}
+	if fw.backoff <= 0 {
+		fw.backoff = chatFinalWriteBackoff
+	}
+	if fw.maxWait <= 0 {
+		fw.maxWait = chatFinalWriteMaxWait
+	}
+	return fw
+}
+
+// chatFinalWrite runs write until it succeeds or the budget is spent,
+// logging each failed attempt, and reports whether it landed. It runs on the
+// reply's goroutine, after the response was sent, so the retries keep the
+// final writes in order (the stopped state, then its usage); shutdown's
+// Drain waits for one in progress.
+func (s *Server) chatFinalWrite(what, id string, write func(context.Context, chatFinalStore) error) bool {
+	fw := s.chatFinalWriter()
+	s.pending.Add(1)
+	defer s.pending.Done()
+	start, wait := time.Now(), fw.backoff
+	for attempt := 1; ; attempt++ {
+		ctx, cancel := context.WithTimeout(context.Background(), fw.attempt)
+		err := write(ctx, fw.store)
+		cancel()
+		if err == nil {
+			if attempt > 1 {
+				s.Logger.Info("chat final write landed after retrying", "what", what, "id", id, "attempts", attempt)
+			}
+			return true
+		}
+		s.Logger.Warn("chat final write failed", "what", what, "id", id, "attempt", attempt, "error", err.Error())
+		if time.Since(start)+wait > fw.budget {
+			s.Logger.Error("chat final write gave up", "what", what, "id", id, "attempts", attempt,
+				"elapsed", time.Since(start).Round(time.Millisecond).String(), "error", err.Error())
+			return false
+		}
+		time.Sleep(wait)
+		wait = min(wait*2, fw.maxWait)
+	}
+}
+
 func (s *Server) chatFail(run *store.ChatRun, live *chatLiveRun, code, msg string) {
 	live.msg.ErrorCode, live.msg.ErrorMessage = code, msg
 	s.chatPersist(live, "", "", store.ChatStatusError)
-	_ = s.Store.FinishChatRun(context.Background(), run.ID, store.ChatStatusError)
+	s.chatFinishRun(run.ID, store.ChatStatusError)
 }
 
 // --- events ------------------------------------------------------------------

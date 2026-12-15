@@ -191,3 +191,87 @@ func TestReportDrillHTTPScopeIsRechecked(t *testing.T) {
 		t.Fatalf("demoted drill: %d %s", code, body)
 	}
 }
+
+// TestReportRerunHTTPKeepsDrillPath: Run again on a drill level re-runs that
+// level's frozen definition (filters, grouping, period) and keeps the whole
+// breadcrumb path, so the reader can still go back up.
+func TestReportRerunHTTPKeepsDrillPath(t *testing.T) {
+	g := newDeliveryHTTPRig(t)
+	h := g.h
+	ctx := context.Background()
+	d := reportDefinitionHTTP()
+	d.Name = "Executive overview"
+	root, err := h.store.EnqueueReport(ctx, g.owner.ID, "", d)
+	if err != nil {
+		t.Fatal(err)
+	}
+	finishDrillRun(t, h, root.ID)
+	code, first, body := drillRun(t, h, g.owner, root.ID, "team", "t-eng", "model")
+	if code != 202 {
+		t.Fatalf("first level: %d %s", code, body)
+	}
+	finishDrillRun(t, h, first.ID)
+	code, second, body := drillRun(t, h, g.owner, first.ID, "model", "gpt-x", "user")
+	if code != 202 {
+		t.Fatalf("second level: %d %s", code, body)
+	}
+	// Still running: nothing to run again yet.
+	if rr := reportingRequest(t, h, g.owner, "POST", "/reports/runs/"+second.ID+"/rerun", map[string]any{}); rr.Code != 409 {
+		t.Fatalf("queued rerun: %d %s", rr.Code, rr.Body)
+	}
+	finishDrillRun(t, h, second.ID)
+
+	rr := reportingRequest(t, h, g.owner, "POST", "/reports/runs/"+second.ID+"/rerun", map[string]any{})
+	var again struct {
+		Run store.ReportRun `json:"run"`
+	}
+	if rr.Code != 202 || json.Unmarshal(rr.Body.Bytes(), &again) != nil {
+		t.Fatalf("rerun: %d %s", rr.Code, rr.Body)
+	}
+	run := again.Run
+	if run.ID == second.ID || run.OwnerUserID != g.owner.ID || run.Drill == nil {
+		t.Fatalf("rerun lost its drill path: %+v", run)
+	}
+	if run.Drill.RootRunID != root.ID || run.Drill.RootName != "Executive overview" || run.Drill.ParentRunID != first.ID || len(run.Drill.Path) != 2 {
+		t.Fatalf("rerun path: %+v", run.Drill)
+	}
+	if p := run.Drill.Path; p[0].RunID != first.ID || p[0].Dimension != "team" || p[0].Value != "t-eng" || p[0].Label != "Engineering" ||
+		p[1].RunID != run.ID || p[1].Dimension != "model" || p[1].Value != "gpt-x" || p[1].NextDimension != "user" {
+		t.Fatalf("rerun crumbs: %+v", p)
+	}
+	// The same level with the same parameters: filters, grouping and period.
+	if run.Definition.Period != second.Definition.Period || run.Definition.Start != second.Definition.Start || run.Definition.End != second.Definition.End ||
+		len(run.Definition.Dimensions) != 1 || run.Definition.Dimensions[0] != "user" ||
+		len(run.Definition.Filters["team"]) != 1 || run.Definition.Filters["team"][0] != "t-eng" ||
+		len(run.Definition.Filters["model"]) != 1 || run.Definition.Filters["model"][0] != "gpt-x" {
+		t.Fatalf("rerun definition: %+v", run.Definition)
+	}
+	// A reload of the new run keeps every crumb.
+	rr = reportingRequest(t, h, g.owner, "GET", "/reports/runs/"+run.ID, nil)
+	var got struct {
+		Run store.ReportRun `json:"run"`
+	}
+	if rr.Code != 200 || json.Unmarshal(rr.Body.Bytes(), &got) != nil || got.Run.Drill == nil || len(got.Run.Drill.Path) != 2 || got.Run.Drill.Path[1].RunID != run.ID {
+		t.Fatalf("read rerun: %d %s", rr.Code, rr.Body)
+	}
+
+	// An ordinary run runs again as an ordinary run of the same definition.
+	rr = reportingRequest(t, h, g.owner, "POST", "/reports/runs/"+root.ID+"/rerun", map[string]any{})
+	var plain struct {
+		Run store.ReportRun `json:"run"`
+	}
+	if rr.Code != 202 || json.Unmarshal(rr.Body.Bytes(), &plain) != nil || plain.Run.Drill != nil || plain.Run.Definition.Name != "Executive overview" || plain.Run.Definition.Start != root.Definition.Start {
+		t.Fatalf("plain rerun: %d %s", rr.Code, rr.Body)
+	}
+	// Someone else cannot run the owner's report again; an administrator
+	// would see their own usage in a personal report, so that is refused too.
+	if rr := reportingRequest(t, h, g.viewer, "POST", "/reports/runs/"+second.ID+"/rerun", map[string]any{}); rr.Code != 403 && rr.Code != 404 {
+		t.Fatalf("viewer rerun: %d %s", rr.Code, rr.Body)
+	}
+	if rr := reportingRequest(t, h, g.admin, "POST", "/reports/runs/"+second.ID+"/rerun", map[string]any{}); rr.Code != 403 {
+		t.Fatalf("admin rerun of a personal report: %d %s", rr.Code, rr.Body)
+	}
+	if rr := reportingRequest(t, h, g.owner, "POST", "/reports/runs/"+second.ID+"/rerun", map[string]any{"definition": map[string]any{}}); rr.Code != 400 {
+		t.Fatalf("rerun with a body: %d %s", rr.Code, rr.Body)
+	}
+}

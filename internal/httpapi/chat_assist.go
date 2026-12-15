@@ -9,11 +9,13 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"math"
 	"net/http"
 	"net/url"
 	"path"
 	"regexp"
 	"slices"
+	"strconv"
 	"strings"
 	"time"
 	"unicode/utf8"
@@ -88,8 +90,9 @@ const (
 	// chatMaxFilesPerReply / chatMaxFileBytes bound create_file.
 	chatMaxFilesPerReply = 10
 	chatMaxFileBytes     = 2 << 20
-	// chatMediaWait bounds a video job.
-	chatMediaWait     = 10 * time.Minute
+	// chatMediaWait bounds a video job. Self-hosted engines on one GPU take
+	// several minutes per clip at full size, more when jobs queue.
+	chatMediaWait     = 30 * time.Minute
 	chatMediaMaxBytes = 64 << 20
 	// chatMemoryPromptChars bounds the memories put in the system message.
 	chatMemoryPromptChars = 8000
@@ -133,7 +136,7 @@ var chatVideoToolDef = fnTool(store.ChatToolVideo,
 	"Make a short video from a detailed description. Use it when the user asks for a video, clip or animation. It takes a minute or more; the video is shown to the user when it is ready. Afterwards reply briefly about it.",
 	map[string]any{
 		"prompt":  map[string]any{"type": "string", "description": "A detailed description of the video: subject, action, setting, camera, style."},
-		"seconds": map[string]any{"type": "integer", "description": "Length in seconds (optional, 4 to 10)."},
+		"seconds": map[string]any{"type": "integer", "description": "Length in seconds (optional). Some video models cap the length; the result says the real length."},
 	}, "prompt")
 
 var chatMusicToolDef = fnTool(store.ChatToolMusic,
@@ -759,7 +762,12 @@ func sinkFailed(k *chatSink) string {
 func (b *chatToolbox) keepAlive() {
 	bg, cancel := context.WithTimeout(context.Background(), 3*time.Second)
 	defer cancel()
-	if stop, err := b.s.Store.HeartbeatChatRun(bg, b.run.ID, time.Now().UnixMilli()); err == nil && stop {
+	stop, err := b.s.Store.KeepChatRunAlive(bg, b.run.ID)
+	if err != nil {
+		b.s.Logger.Warn("chat media wait: heartbeat", "run", b.run.ID, "error", err.Error())
+		return
+	}
+	if stop {
 		b.live.cancel()
 	}
 }
@@ -796,6 +804,39 @@ func (s *Server) videoIsXAI(ctx context.Context, model string) bool {
 	return err == nil && strings.HasSuffix(strings.ToLower(u.Hostname()), "x.ai")
 }
 
+// videoIsSelfHosted: the video model runs on a self-hosted OpenAI-compatible
+// engine (the engines Janus runs media jobs for), not a cloud provider.
+func (s *Server) videoIsSelfHosted(ctx context.Context, model string) bool {
+	if _, _, ok := subscription.ParseModel(model); ok {
+		return false
+	}
+	resolved, err := s.Store.ResolveModelForRequest(ctx, model)
+	if err != nil || resolved.Model == nil {
+		return false
+	}
+	up, err := s.cachedUpstreamByID(ctx, resolved.Model.UpstreamID)
+	if err != nil || up == nil {
+		return false
+	}
+	return selfHostedJobAdapters[up.AdapterType] && adapter.MetadataProvider(up.AdapterType, up.BaseURL) == ""
+}
+
+// chatVideoMadeNote tells the model what was made, with the real length read
+// from the file, so it never promises a length the engine did not deliver.
+func chatVideoMadeNote(model string, asked int, data []byte) string {
+	msg := fmt.Sprintf("Created the video with %s; it is shown to the user with a player above your reply.", model)
+	d, ok := store.MP4Duration(data)
+	if !ok {
+		return msg
+	}
+	secs := d.Seconds()
+	msg = fmt.Sprintf("Created a %.1f-second video with %s; it is shown to the user with a player above your reply.", secs, model)
+	if asked > 0 && math.Abs(secs-float64(asked)) >= 1 {
+		msg += fmt.Sprintf(" It is %.1f seconds long, not the %d seconds asked for: this model limits the length. Tell the user the real length.", secs, asked)
+	}
+	return msg
+}
+
 func (b *chatToolbox) createVideo(ctx context.Context, args string) string {
 	prompt := argString(args, "prompt")
 	model := b.plan.Assist.VideoModel
@@ -829,7 +870,7 @@ func (b *chatToolbox) createVideo(ctx context.Context, args string) string {
 		b.s.Logger.Warn("chat create_video: store", "error", err.Error())
 		return end("it could not be saved", "The video was made but could not be saved. Tell the user.")
 	}
-	return done(fmt.Sprintf("Created the video with %s; it is shown to the user with a player above your reply.", model))
+	return done(chatVideoMadeNote(model, argInt(args, "seconds"), data))
 }
 
 func (b *chatToolbox) makeVideo(ctx context.Context, model, prompt string, seconds int) ([]byte, error) {
@@ -837,6 +878,12 @@ func (b *chatToolbox) makeVideo(ctx context.Context, model, prompt string, secon
 	xai := b.s.videoIsXAI(ctx, model)
 	body := map[string]any{"model": model, "prompt": prompt}
 	createPath := "/v1/videos"
+	// A self-hosted engine (vLLM-Omni and the like) takes the length as
+	// OpenAI's "seconds" (a string) and turns it into frames. Cloud
+	// providers keep their own defaults: each allows only a few lengths.
+	if !xai && seconds > 0 && b.s.videoIsSelfHosted(ctx, model) {
+		body["seconds"] = strconv.Itoa(min(max(seconds, 1), 20))
+	}
 	if xai {
 		createPath = "/v1/videos/generations"
 		if seconds < 1 || seconds > 15 {
@@ -912,7 +959,7 @@ func (b *chatToolbox) makeVideo(ctx context.Context, model, prompt string, secon
 			return slices.Clone(data), nil
 		}
 	}
-	return nil, errors.New("it took longer than 10 minutes")
+	return nil, fmt.Errorf("it took longer than %d minutes", int(chatMediaWait/time.Minute))
 }
 
 // cancelVideo asks the gateway to cancel a video job (DELETE /v1/videos/{id}).

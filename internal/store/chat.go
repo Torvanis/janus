@@ -344,6 +344,23 @@ func (s *Store) UpdateChatMessage(ctx context.Context, m *ChatMessage) error {
 		m.ContextDropped, m.ExtrasEnc, FormatTime(m.UpdatedAt), m.ID)
 }
 
+// FinishChatMessage is UpdateChatMessage for a reply's terminal write (its
+// status is the final one). Safe to retry: it rewrites only a reply that is
+// still streaming, that the reaper marked interrupted while its owner was
+// waiting on the database, or that already holds this status (the second
+// write of a stopped reply adds its usage), so a late retry never
+// overwrites a different final state; a deleted reply stays deleted.
+func (s *Store) FinishChatMessage(ctx context.Context, m *ChatMessage) error {
+	m.UpdatedAt = nowUTC()
+	return s.exec(ctx, `UPDATE chat_message SET content_enc = ?, reasoning_enc = ?, served_model = ?, request_id = ?, status = ?,
+		error_code = ?, error_message = ?, tokens_in = ?, tokens_out = ?, tokens_cached = ?, cost_nano = ?,
+		tokens_out_per_second = ?, latency_ms = ?, ttfb_ms = ?, context_dropped = ?, extras_enc = ?, updated_at = ?
+		WHERE id = ? AND status IN (?, ?, ?)`,
+		m.ContentEnc, m.ReasoningEnc, m.ServedModel, m.RequestID, m.Status, m.ErrorCode, m.ErrorMessage,
+		m.TokensIn, m.TokensOut, m.TokensCached, m.CostNano, m.TokensOutPerSecond, m.LatencyMs, m.TTFBMs,
+		m.ContextDropped, m.ExtrasEnc, FormatTime(m.UpdatedAt), m.ID, ChatStatusStreaming, ChatStatusInterrupted, m.Status)
+}
+
 // ChatMessage loads one message.
 func (s *Store) ChatMessage(ctx context.Context, id string) (*ChatMessage, error) {
 	m, err := scanChatMessage(s.queryRow(ctx, `SELECT `+chatMessageColumns+` FROM chat_message WHERE id = ?`, id).Scan)
@@ -438,9 +455,29 @@ func (s *Store) HeartbeatChatRun(ctx context.Context, id string, seq int64) (can
 	return cancel == 1, nil
 }
 
-// FinishChatRun records a run's terminal status.
+// KeepChatRunAlive bumps only the liveness clock (the sequence belongs to the
+// run's flush loop) and reports whether someone asked for the run to stop.
+// Media tools call it while they wait on a job, so the reaper does not take a
+// quiet run for a dead one.
+func (s *Store) KeepChatRunAlive(ctx context.Context, id string) (cancelRequested bool, err error) {
+	if err := s.exec(ctx, `UPDATE chat_run SET heartbeat_at = ? WHERE id = ?`, FormatTime(nowUTC()), id); err != nil {
+		return false, err
+	}
+	var cancel int
+	if err := s.queryRow(ctx, `SELECT cancel_requested FROM chat_run WHERE id = ?`, id).Scan(&cancel); err != nil {
+		return false, err
+	}
+	return cancel == 1, nil
+}
+
+// FinishChatRun records a run's terminal status. Like FinishChatMessage it
+// may be retried after a timeout whose write in fact committed: it only
+// moves a run that is still streaming, that the reaper took for dead
+// (interrupted) while its owner was waiting on the database, or that
+// already holds this status; a deleted run stays deleted.
 func (s *Store) FinishChatRun(ctx context.Context, id, status string) error {
-	return s.exec(ctx, `UPDATE chat_run SET status = ?, heartbeat_at = ? WHERE id = ?`, status, FormatTime(nowUTC()), id)
+	return s.exec(ctx, `UPDATE chat_run SET status = ?, heartbeat_at = ? WHERE id = ? AND status IN (?, ?, ?)`,
+		status, FormatTime(nowUTC()), id, ChatStatusStreaming, ChatStatusInterrupted, status)
 }
 
 // RequestChatRunCancel asks the owning pod to stop a run.

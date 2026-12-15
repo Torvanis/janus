@@ -4,15 +4,19 @@
  * totals. Reads only the frozen result's finance sections; renders nothing
  * when they are absent (for example when costs are turned off).
  */
+import type { ReactNode } from 'react';
 import { Link } from 'react-router-dom';
+import { formatReportPercent, usdSummaryFromDollars } from '../../lib/format';
 import type { ReportResult, ReportSection } from '../../lib/reports';
 import './finance.css';
 
-const usd = new Intl.NumberFormat('en-US', { style: 'currency', currency: 'USD', maximumFractionDigits: 2 });
-const percent = new Intl.NumberFormat('en-US', { style: 'percent', maximumFractionDigits: 1 });
+const percent = { format: (ratio: number) => formatReportPercent(ratio * 100) };
 
-function money(v: number | null | undefined) {
-  return typeof v === 'number' && Number.isFinite(v) ? usd.format(v) : 'Unavailable';
+/** A summary amount: sub-cent reads "<$0.01", with the exact amount on hover. */
+function money(v: number | null | undefined): ReactNode {
+  if (typeof v !== 'number' || !Number.isFinite(v)) return 'Unavailable';
+  const { text, title } = usdSummaryFromDollars(v);
+  return title ? <span title={title}>{text}</span> : text;
 }
 
 function section(result: ReportResult, id: string): ReportSection | undefined {
@@ -37,9 +41,13 @@ export function FinanceSummary({ result }: { result: ReportResult }) {
               <>
                 Projected by the end of the period:{' '}
                 <strong>
-                  {forecast.projected_low_usd === forecast.projected_high_usd
-                    ? money(forecast.projected_high_usd)
-                    : `${money(forecast.projected_low_usd)} to ${money(forecast.projected_high_usd)}`}
+                  {forecast.projected_low_usd === forecast.projected_high_usd ? (
+                    money(forecast.projected_high_usd)
+                  ) : (
+                    <>
+                      {money(forecast.projected_low_usd)} to {money(forecast.projected_high_usd)}
+                    </>
+                  )}
                 </strong>
                 .
               </>

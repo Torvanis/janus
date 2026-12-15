@@ -110,6 +110,7 @@ describe('i18n catalog', () => {
         action: 'x',
         model: 'x',
         metric: 'x',
+        raw: 'x',
         revoked: 1,
         failed: 1,
         list: 'x',

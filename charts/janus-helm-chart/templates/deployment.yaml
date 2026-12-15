@@ -148,6 +148,11 @@ spec:
             periodSeconds: 5
             timeoutSeconds: 2
             failureThreshold: 60
+          # /readyz fails only on database loss or shutdown (draining). An
+          # identity-provider outage does NOT fail it: the IdP is shared by every
+          # replica, so /readyz stays 200 with "degraded": true (sign-in
+          # unavailable; API tokens and sessions keep working) and the pod log
+          # says so once per transition. Every 10 s, 5 s timeout, unready after 3.
           readinessProbe:
             httpGet: {path: /readyz, port: http}
             periodSeconds: 10

@@ -256,7 +256,7 @@ func (d *reportPDF) cover(r Result) {
 			p.Rect(x, y+4, .9, 21, "F")
 			p.SetFont("Go", "", 8)
 			d.atc(x+4, y+3, cw-10, 5, d.fit(headerWithUnit(c, false), cw-10), 8, false, pdfMuted, "L")
-			val := compactValue(totals[k], c.Unit)
+			val := compactValue(totals[k], c.valueUnit())
 			size := 20.0
 			p.SetFont("Go", "B", size)
 			for p.GetStringWidth(d.text(val)) > cw-10 && size > 10 {
@@ -265,7 +265,7 @@ func (d *reportPDF) cover(r Result) {
 			}
 			d.at(x+4, y+10, cw-10, 10, val, size, true)
 			if len(r.PreviousTotals) > 0 || r.Definition.Compare {
-				text, dir := changeSummary(totals[k], r.PreviousTotals[k], c.Unit)
+				text, dir := changeSummary(totals[k], r.PreviousTotals[k], c.valueUnit())
 				col := pdfMuted
 				if unreliable {
 					text, dir = "Change not assessed", 0
@@ -437,7 +437,8 @@ func (d *reportPDF) timeline(r Result, s Section, c Column, col rgb) {
 	p := d.p
 	title := columnTitle(c) + " per day"
 	sub := fmt.Sprintf("%d observations", len(points))
-	if have > 0 && !strings.Contains(c.Key, "active") && !strings.Contains(c.Key, "rate") && !strings.EqualFold(c.Unit, "ratio") {
+	// Per-unit amounts (cost per request) do not add up across days.
+	if have > 0 && !c.PerUnit && !strings.Contains(c.Key, "active") && !strings.Contains(c.Key, "rate") && !strings.EqualFold(c.Unit, "ratio") {
 		v := total
 		sub = "Total " + formatValue(&v, c.Unit) + " · " + sub
 	}
@@ -491,7 +492,7 @@ func (d *reportPDF) timeline(r Result, s Section, c Column, col rgb) {
 		yy := py(v)
 		d.draw(pdfLine)
 		p.Line(x, yy, x+cw, yy)
-		d.atc(16, yy-2, 12.5, 4, axisValue(v, c.Unit), 6.5, false, pdfMuted, "R")
+		d.atc(16, yy-2, 12.5, 4, axisValue(v, c.valueUnit()), 6.5, false, pdfMuted, "R")
 	}
 	slot := cw / math.Max(1, span/math.Max(1, day.Seconds()))
 	bw := math.Max(.4, slot*.72)
@@ -562,9 +563,21 @@ func (d *reportPDF) ranking(s Section, c Column, ascending bool) {
 		return *a > *b
 	})
 	shown := min(len(indices), 8)
+	// Share splits the ranked measure across the groups. A rate (availability,
+	// success rate) cannot be split, so a ranking by rate shows each group's
+	// share of the requests instead; without either, there is no Share column.
+	shareKey, shareNote := c.Key, "Share is of all groups in this breakdown."
+	if strings.EqualFold(c.Unit, "ratio") {
+		shareKey, shareNote = "", ""
+		for _, col := range s.Columns {
+			if col.Key == "requests" && !strings.EqualFold(col.Unit, "ratio") {
+				shareKey, shareNote = col.Key, "Share is each group's share of all requests in this breakdown."
+			}
+		}
+	}
 	var total float64
 	for _, i := range indices {
-		if v := s.Rows[i].Values[c.Key]; v != nil {
+		if v := s.Rows[i].Values[shareKey]; v != nil && shareKey != "" {
 			total += *v
 		}
 	}
@@ -587,12 +600,17 @@ func (d *reportPDF) ranking(s Section, c Column, ascending bool) {
 	}
 	p := d.p
 	rankW, labelW, valueW, shareW := 7.0, 56.0, 28.0, 14.0
+	if shareKey == "" {
+		shareW = 0
+	}
 	barW := d.width() - rankW - labelW - valueW - shareW - 6
 	head := func() {
 		y := p.GetY()
 		d.atc(16+rankW, y, labelW, 4, columnTitle(pdfRowColumn(s)), 7.5, true, pdfMuted, "L")
 		d.atc(16+d.width()-valueW-shareW, y, valueW, 4, headerWithUnit(c, false), 7.5, true, pdfMuted, "R")
-		d.atc(16+d.width()-shareW, y, shareW, 4, "Share", 7.5, true, pdfMuted, "R")
+		if shareW > 0 {
+			d.atc(16+d.width()-shareW, y, shareW, 4, "Share", 7.5, true, pdfMuted, "R")
+		}
 		d.draw(pdfLine)
 		p.SetLineWidth(.15)
 		p.Line(16, y+5, 16+d.width(), y+5)
@@ -625,16 +643,22 @@ func (d *reportPDF) ranking(s Section, c Column, ascending bool) {
 				p.Rect(bx, y+1.5, math.Max(.4, *v/high*barW), 3.2, "F")
 			}
 		}
-		d.atc(16+d.width()-valueW-shareW, y+1, valueW, 4, pdfNumber(v, c.Unit), 8.5, true, pdfInk, "R")
-		share := ""
-		if v != nil && total > 0 && *v >= 0 && !strings.EqualFold(c.Unit, "ratio") {
-			share = trimmed(*v/total*100, 1) + "%"
+		d.atc(16+d.width()-valueW-shareW, y+1, valueW, 4, pdfNumber(v, c.valueUnit()), 8.5, true, pdfInk, "R")
+		if shareW > 0 {
+			share := ""
+			if part := s.Rows[i].Values[shareKey]; part != nil && total > 0 && *part >= 0 {
+				share = percentText(*part/total*100, 1)
+			}
+			d.atc(16+d.width()-shareW, y+1, shareW, 4, share, 8.5, false, pdfMuted, "R")
 		}
-		d.atc(16+d.width()-shareW, y+1, shareW, 4, share, 8.5, false, pdfMuted, "R")
 		p.SetY(y + h)
 	}
 	p.SetY(p.GetY() + 1)
-	d.paragraph("Bars are scaled to the largest value shown. Share is of all groups in this breakdown. Unavailable is not zero.", 7.5)
+	note := "Bars are scaled to the largest value shown."
+	if shareNote != "" {
+		note += " " + shareNote
+	}
+	d.paragraph(note+" Unavailable is not zero.", 7.5)
 }
 
 // section routes one result section to the right reader layout.
@@ -669,7 +693,7 @@ func (d *reportPDF) facts(s Section) {
 	d.aligns = []string{"L", "R"}
 	d.cells([]string{"Measure", "Value"}, widths, 8.5, true, 0)
 	for i, c := range cols {
-		d.rowFragments([]string{columnTitle(c), pdfNumber(s.Rows[0].Values[c.Key], c.Unit)}, widths, 8.5, i, func() {
+		d.rowFragments([]string{columnTitle(c), pdfNumber(s.Rows[0].Values[c.Key], c.valueUnit())}, widths, 8.5, i, func() {
 			d.cells([]string{"Measure", "Value"}, widths, 8.5, true, 0)
 		}, sectionTitle(s))
 	}
@@ -705,7 +729,7 @@ func (d *reportPDF) comparison(r Result, s Section) {
 			}
 		}
 		cur := totals[l.Key]
-		d.rowFragments([]string{l.Label, pdfNumber(cur, c.Unit), pdfNumber(r.PreviousTotals[l.Key], c.Unit), change, flag}, widths, 8.5, i, func() {
+		d.rowFragments([]string{l.Label, pdfNumber(cur, c.valueUnit()), pdfNumber(r.PreviousTotals[l.Key], c.valueUnit()), change, flag}, widths, 8.5, i, func() {
 			d.cells(header, widths, 8.5, true, 0)
 		}, "Change vs prior period")
 	}
@@ -1035,11 +1059,11 @@ func (d *reportPDF) about(r Result) {
 	d.cells(header, widths, 8.5, true, 0)
 	for i, k := range headlineKeys(all, len(all)) {
 		c := pdfMetric(r, k)
-		prior := pdfNumber(r.PreviousTotals[k], c.Unit)
+		prior := pdfNumber(r.PreviousTotals[k], c.valueUnit())
 		if len(r.PreviousTotals) == 0 {
 			prior = "—"
 		}
-		d.rowFragments([]string{headerWithUnit(c, false), pdfNumber(all[k], c.Unit), prior}, widths, 8.5, i, func() {
+		d.rowFragments([]string{headerWithUnit(c, false), pdfNumber(all[k], c.valueUnit()), prior}, widths, 8.5, i, func() {
 			d.cells(header, widths, 8.5, true, 0)
 		}, "Totals")
 	}
@@ -1113,12 +1137,12 @@ func pdfCell(row Row, c Column, folded map[string]string, highlight float64) (st
 		// A rate's change is in points; the threshold reads as points too.
 		if pointsColumn(c) && change != nil {
 			if mark := pdfChangeMark(ratePoints(*change, c.Unit)/100, highlight); mark != "" {
-				return mark + " " + pdfNumber(change, c.Unit), true
+				return mark + " " + pdfNumber(change, c.valueUnit()), true
 			}
 		}
-		return pdfNumber(change, c.Unit), false
+		return pdfNumber(change, c.valueUnit()), false
 	}
-	s := formatValue(change, c.Unit)
+	s := formatValue(change, c.valueUnit())
 	if *change > 0 {
 		s = "+" + s
 	}
@@ -1285,7 +1309,21 @@ func axisValue(v float64, unit string) string {
 		if math.Abs(v) >= 1000 {
 			return "$" + trimmed(v/1000, 1) + "k"
 		}
+		// A sub-dollar scale keeps cents; under one cent reads "<$0.01"
+		// rather than "$0" for a tick that is not zero.
+		if v != 0 && math.Abs(v) < 1 {
+			return summaryUSD(v)
+		}
 		return "$" + trimmed(v, 0)
+	case unitUSDPerUnit:
+		// Per-request amounts keep their sub-cent digits on the scale too.
+		if math.Abs(v) >= 1000 {
+			return "$" + trimmed(v/1000, 1) + "k"
+		}
+		if v != 0 && math.Abs(v) < .01 {
+			return perUnitUSD(v)
+		}
+		return "$" + trimmed(v, 2)
 	case "ratio":
 		return trimmed(v*100, 0) + "%"
 	}

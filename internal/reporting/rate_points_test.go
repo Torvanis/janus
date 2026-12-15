@@ -15,7 +15,7 @@ func comparedRateFixture() Result {
 	r := fixture()
 	r.Definition.Compare = true
 	r.Definition.CompareHighlightPercent = 10
-	r.Columns = CompareColumns([]Column{{"model", "Model", ""}, {"requests", "Requests", "count"}, {"success_rate", "Success rate", "ratio"}})
+	r.Columns = CompareColumns([]Column{{Key: "model", Label: "Model", Unit: ""}, {Key: "requests", Label: "Requests", Unit: "count"}, {Key: "success_rate", Label: "Success rate", Unit: "ratio"}})
 	r.Rows = []Row{{Dimensions: map[string]string{"model": "gpt"}, Values: map[string]*float64{"requests": ptr(150), "success_rate": ptr(.931)}}}
 	ApplyRowCompare(r.Rows, []map[string]*float64{{"requests": ptr(100), "success_rate": ptr(.991)}}, []map[string]Approx{{}}, []string{"requests", "success_rate"}, true)
 	r.Totals = map[string]*float64{"requests": ptr(150), "success_rate": ptr(.931)}

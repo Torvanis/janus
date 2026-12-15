@@ -391,3 +391,14 @@ func TestCapabilityProbeRunsOnceAtATime(t *testing.T) {
 		t.Errorf("audit rows: %d", len(entries))
 	}
 }
+
+func TestProbeSkipReasonCustomEngine(t *testing.T) {
+	chat := &store.Model{Modalities: []string{"chat"}, AdapterType: "openai_compatible"}
+	if got := probeSkipReason(chat); got != "" {
+		t.Fatalf("plain chat model skipped: %q", got)
+	}
+	custom := &store.Model{Modalities: []string{"chat"}, AdapterType: adapter.CustomEngineType}
+	if got := probeSkipReason(custom); got != "custom engine models are described by their template, not measured" {
+		t.Fatalf("custom engine chat model reason = %q", got)
+	}
+}

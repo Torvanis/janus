@@ -10,6 +10,7 @@ import (
 	"io/fs"
 	"log/slog"
 	"net/http"
+	"net/url"
 	"strconv"
 	"strings"
 	"sync"
@@ -116,6 +117,8 @@ type Server struct {
 	// finished its own in-flight handlers. Without this a SIGTERM landing
 	// between the response and the async insert silently loses the event.
 	pending sync.WaitGroup
+	// chatFinal overrides how a reply's final writes are made (tests).
+	chatFinal chatFinalWrites
 	// streamCut is closed by CutStreams (streamCutSignal creates it).
 	streamCut     chan struct{}
 	streamCutInit sync.Once
@@ -133,6 +136,10 @@ type Server struct {
 	// the replica leaves the load balancer while it keeps serving, and
 	// responses ask clients to close their keep-alive connections.
 	draining atomic.Bool
+	// idpDegraded remembers the last identity-provider verdict /readyz saw,
+	// so the degraded/recovered log lines fire once per transition rather
+	// than on every kubelet probe.
+	idpDegraded atomic.Bool
 
 	// upstreamClient is the pooled client for every upstream call, tagged
 	// with the timeout set it was built for. The proxy compares that tag with
@@ -892,29 +899,27 @@ func (s *Server) handleHealthz(w http.ResponseWriter, _ *http.Request) {
 	WriteJSON(w, http.StatusOK, map[string]any{"status": "ok"})
 }
 
-// handleReadyz is the Kubernetes readiness probe. It answers 200 only
-// when every dependency the replica needs to serve traffic is usable, and 503
-// otherwise, with a per-dependency `checks` map explaining which one failed.
+// handleReadyz is the Kubernetes readiness probe. It answers 503 only
+// when this replica cannot serve traffic — its database is unreachable or it
+// is draining — and 200 otherwise, with a per-dependency `checks` map and a
+// top-level `degraded` flag.
 //
-// Three checks run, each bounded by a shared 3 s deadline so a slow dependency
-// cannot stall the kubelet:
+// Checks run under a shared 3 s deadline so a slow dependency cannot stall
+// the kubelet:
 //
 //   - database: a single Store.Ping. Deliberately not retried or cached — the
 //     database is local to the deployment and a failed ping is a real signal.
+//     Unreachable means not ready (503).
 //   - identity_provider: in dev-auth mode always ok ("local evaluation
-//     sign-in"); otherwise OIDC.Healthy, whose verdict is cached and tolerant
-//     of transient faults. One failed discovery probe is retried immediately
-//     and never flips the replica unready; only consecutive failed probe
-//     rounds report "unreachable". A genuine outage therefore turns this
-//     endpoint to 503 within the bounded window documented on
-//     auth.HealthCheckOptions (≈40 s from the IdP going down with the
-//     defaults, ≈8 s after the first probe that observes it), and a
-//     recovered IdP clears the 503 within the shorter unhealthy re-check
-//     interval (≈5 s) rather than the 30 s healthy cache TTL. Every failed
-//     probe is logged at WARN with the discovery URL and error.
+//     sign-in"), with no IdP configured always ok ("local accounts");
+//     otherwise OIDC.Healthy, whose verdict is cached and tolerant of
+//     transient faults (see auth.HealthCheckOptions). An unreachable IdP
+//     marks the replica degraded, never unready: see the comment in the
+//     handler body for why.
 //
-// /auth/health consumes the same OIDC.Healthy verdict, so the two never
-// disagree about the identity provider.
+// /auth/health consumes the same OIDC.Healthy verdict and still answers 503
+// during an IdP outage, so the sign-in page keeps reporting sign-in as
+// unavailable while API traffic continues.
 //
 // Once the replica is draining (BeginDrain, on SIGTERM) the endpoint answers
 // 503 with "draining": true without running any check.
@@ -935,6 +940,7 @@ func (s *Server) handleReadyz(w http.ResponseWriter, r *http.Request) {
 
 	checks := map[string]any{}
 	ready := true
+	degraded := false
 
 	// Database: single-shot, uncached (see the doc comment above).
 	if err := s.Store.Ping(ctx); err != nil {
@@ -952,19 +958,57 @@ func (s *Server) handleReadyz(w http.ResponseWriter, r *http.Request) {
 		// whether that path can work.
 		checks["identity_provider"] = map[string]any{"ok": true, "detail": "local accounts"}
 	} else if !s.OIDC.Healthy(ctx) {
-		// a replica whose IdP is unreachable cannot sign users in and
-		// must be rotated out rather than serve failing logins.
-		checks["identity_provider"] = map[string]any{"ok": false, "detail": "unreachable"}
-		ready = false
+		// An unreachable IdP degrades the replica but does not make
+		// it unready. The IdP is shared by every replica, so failing
+		// readiness on it would pull ALL replicas out of the Service at
+		// once and take down API-token and existing-session traffic that
+		// never touches the IdP. Only new sign-ins need it, and those
+		// already report the outage themselves: /auth/health answers 503
+		// and the login page says sign-in is unavailable.
+		checks["identity_provider"] = map[string]any{"ok": false, "detail": "unreachable", "degraded": true}
+		degraded = true
+		s.noteIdPReadiness(r.Context(), false)
 	} else {
 		checks["identity_provider"] = map[string]any{"ok": true}
+		s.noteIdPReadiness(r.Context(), true)
 	}
 
 	status := http.StatusOK
 	if !ready {
 		status = http.StatusServiceUnavailable
 	}
-	WriteJSON(w, status, map[string]any{"ready": ready, "checks": checks})
+	WriteJSON(w, status, map[string]any{"ready": ready, "degraded": degraded, "checks": checks})
+}
+
+// noteIdPReadiness logs the identity-provider verdict /readyz acts on, once
+// per transition: a WARN when the IdP becomes unreachable and an INFO when it
+// answers again. Readiness is probed every few seconds, so logging on every
+// probe would flood the pod log.
+func (s *Server) noteIdPReadiness(ctx context.Context, healthy bool) {
+	if healthy {
+		if s.idpDegraded.CompareAndSwap(true, false) && s.Logger != nil {
+			s.Logger.InfoContext(ctx, "identity provider reachable again; sign-in available, replica no longer degraded",
+				"issuer_host", s.idpIssuerHost())
+		}
+		return
+	}
+	if s.idpDegraded.CompareAndSwap(false, true) && s.Logger != nil {
+		s.Logger.WarnContext(ctx, "identity provider unreachable; replica stays ready (degraded): sign-in unavailable, API tokens and existing sessions keep working",
+			"issuer_host", s.idpIssuerHost())
+	}
+}
+
+// idpIssuerHost is the configured issuer's host, for log lines (never the
+// full URL, which may carry a tenant path or query).
+func (s *Server) idpIssuerHost() string {
+	if s.OIDC == nil {
+		return ""
+	}
+	issuer := s.OIDC.Metadata().Issuer
+	if u, err := url.Parse(issuer); err == nil && u.Host != "" {
+		return u.Host
+	}
+	return ""
 }
 
 func (s *Server) handlePublicConfig(w http.ResponseWriter, r *http.Request) {

@@ -21,7 +21,7 @@ import (
 
 func ptr(v float64) *float64 { return &v }
 func fixture() Result {
-	return Result{Version: 1, Definition: GetCatalog().Templates[0], GeneratedAt: time.Date(2026, 3, 10, 12, 0, 0, 0, time.UTC), DataCutoff: time.Date(2026, 3, 10, 11, 0, 0, 0, time.UTC), Start: time.Date(2026, 2, 1, 0, 0, 0, 0, time.UTC), End: time.Date(2026, 3, 1, 0, 0, 0, 0, time.UTC), Columns: []Column{{"user", "User", ""}, {"requests", "Requests", "count"}, {"cost_usd", "Cost", "USD"}}, Rows: []Row{{Dimensions: map[string]string{"user": "\t=HYPERLINK(\"evil\")"}, Values: map[string]*float64{"requests": ptr(7), "cost_usd": nil}}}, Totals: map[string]*float64{"requests": ptr(7)}, PreviousTotals: map[string]*float64{"requests": ptr(4)}, Warnings: []string{"warning-one", "warning-two"}, Sections: []Section{{ID: "usage", Title: "Usage", Columns: []Column{{"model", "Model", ""}, {"requests", "Requests", "count"}}, Rows: []Row{{Dimensions: map[string]string{"model": "模型"}, Values: map[string]*float64{"requests": ptr(7)}}}, Notes: []string{"section-note"}}}, SourceRows: 7}
+	return Result{Version: 1, Definition: GetCatalog().Templates[0], GeneratedAt: time.Date(2026, 3, 10, 12, 0, 0, 0, time.UTC), DataCutoff: time.Date(2026, 3, 10, 11, 0, 0, 0, time.UTC), Start: time.Date(2026, 2, 1, 0, 0, 0, 0, time.UTC), End: time.Date(2026, 3, 1, 0, 0, 0, 0, time.UTC), Columns: []Column{{Key: "user", Label: "User", Unit: ""}, {Key: "requests", Label: "Requests", Unit: "count"}, {Key: "cost_usd", Label: "Cost", Unit: "USD"}}, Rows: []Row{{Dimensions: map[string]string{"user": "\t=HYPERLINK(\"evil\")"}, Values: map[string]*float64{"requests": ptr(7), "cost_usd": nil}}}, Totals: map[string]*float64{"requests": ptr(7)}, PreviousTotals: map[string]*float64{"requests": ptr(4)}, Warnings: []string{"warning-one", "warning-two"}, Sections: []Section{{ID: "usage", Title: "Usage", Columns: []Column{{Key: "model", Label: "Model", Unit: ""}, {Key: "requests", Label: "Requests", Unit: "count"}}, Rows: []Row{{Dimensions: map[string]string{"model": "模型"}, Values: map[string]*float64{"requests": ptr(7)}}}, Notes: []string{"section-note"}}}, SourceRows: 7}
 }
 
 type brokenWriter struct{}
@@ -154,7 +154,7 @@ func TestXLSXRealWorkbookAllData(t *testing.T) {
 
 func TestSummaryUsesDeclaredMonetaryUnits(t *testing.T) {
 	r := fixture()
-	r.Columns = append(r.Columns, Column{"remaining", "Remaining", "USD"})
+	r.Columns = append(r.Columns, Column{Key: "remaining", Label: "Remaining", Unit: "USD"})
 	r.Totals["remaining"] = ptr(12)
 	text := exportText(t, r, "pdf")
 	for _, want := range []string{"Remaining", "$12.00", "USD"} {
@@ -168,7 +168,7 @@ func TestPDFMainDataChartPreservesCompleteDetail(t *testing.T) {
 	requirePDF(t)
 	r := fixture()
 	r.Rows = nil
-	r.Columns = []Column{{"user", "User", ""}, {"missing", "Missing", "count"}, {"requests", "Requests", "count"}}
+	r.Columns = []Column{{Key: "user", Label: "User", Unit: ""}, {Key: "missing", Label: "Missing", Unit: "count"}, {Key: "requests", Label: "Requests", Unit: "count"}}
 	for i := 1; i <= 160; i++ {
 		r.Rows = append(r.Rows, Row{Dimensions: map[string]string{"user": fmt.Sprintf("group-%03d", i)}, Values: map[string]*float64{"missing": nil, "requests": ptr(float64(i))}})
 	}
@@ -371,7 +371,7 @@ func TestRedactCostsDeepCopyAndNoMonetaryLeak(t *testing.T) {
 	r.Totals["cost_usd"] = ptr(987.65)
 	r.PreviousTotals["cost_usd"] = ptr(987.65)
 	r.Rows[0].Values["cost_usd"] = ptr(987.65)
-	r.Sections[0].Columns = append(r.Sections[0].Columns, Column{"remaining", "Remaining", "USD"}, Column{"budget_percent", "Budget used", "ratio"})
+	r.Sections[0].Columns = append(r.Sections[0].Columns, Column{Key: "remaining", Label: "Remaining", Unit: "USD"}, Column{Key: "budget_percent", Label: "Budget used", Unit: "ratio"})
 	r.Sections[0].Rows[0].Values["remaining"] = ptr(987.65)
 	r.Sections[0].Rows[0].Values["budget_percent"] = ptr(20)
 	r.Sections[0].Notes = []string{"987.65 remaining", "Scenario saves 987.65"}
@@ -584,9 +584,9 @@ func TestLocalOnlyOperationalFrozenExports(t *testing.T) {
 					if contains("client_app service_token endpoint", dim) {
 						family = "integrations_"
 					}
-					original.Sections = append(original.Sections, Section{ID: family + dim, Columns: []Column{{dim, label(dim), ""}, {"requests", "Requests", "count"}, {"cost_usd", "Cost", "USD"}}, Rows: []Row{{Dimensions: map[string]string{dim: "entity-" + dim}, Values: map[string]*float64{"requests": ptr(7), "cost_usd": ptr(987.65)}}}})
+					original.Sections = append(original.Sections, Section{ID: family + dim, Columns: []Column{{Key: dim, Label: label(dim), Unit: ""}, {Key: "requests", Label: "Requests", Unit: "count"}, {Key: "cost_usd", Label: "Cost", Unit: "USD"}}, Rows: []Row{{Dimensions: map[string]string{dim: "entity-" + dim}, Values: map[string]*float64{"requests": ptr(7), "cost_usd": ptr(987.65)}}}})
 				}
-				original.Sections = append(original.Sections, Section{ID: "adoption", Columns: []Column{{"eligible_users_current", "Eligible", "count"}, {"active_eligible_users", "Active", "count"}, {"adoption_ratio_current_census", "Adoption", "ratio"}}, Rows: []Row{{Values: map[string]*float64{"eligible_users_current": ptr(10), "active_eligible_users": ptr(7), "adoption_ratio_current_census": ptr(.7)}}}})
+				original.Sections = append(original.Sections, Section{ID: "adoption", Columns: []Column{{Key: "eligible_users_current", Label: "Eligible", Unit: "count"}, {Key: "active_eligible_users", Label: "Active", Unit: "count"}, {Key: "adoption_ratio_current_census", Label: "Adoption", Unit: "ratio"}}, Rows: []Row{{Values: map[string]*float64{"eligible_users_current": ptr(10), "active_eligible_users": ptr(7), "adoption_ratio_current_census": ptr(.7)}}}})
 				before, _ := json.Marshal(original)
 				r := RedactCosts(original)
 				text := exportText(t, r, format)

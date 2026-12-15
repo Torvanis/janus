@@ -251,7 +251,10 @@ func stopFromOtherReplica(t *testing.T, h *harness, sess *auth.Session, u *stopU
 	msgID := sent["assistant_message"].(map[string]any)["id"].(string)
 	select {
 	case <-u.started:
-	case <-time.After(10 * time.Second):
+	// Reaching the slow phase (a model turn, a tool call, then the media
+	// job) is harness setup, not what is measured: the stop budget starts
+	// after it. A loaded FIPS runner needed more than 10 s here.
+	case <-time.After(60 * time.Second):
 		t.Fatal("the slow phase never started")
 	}
 	time.Sleep(150 * time.Millisecond)

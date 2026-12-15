@@ -11,7 +11,7 @@ import {
   type ManagedModelRow,
   type Model,
 } from '../../lib/types';
-import { formatNumber, formatRelative, formatUSD } from '../../lib/format';
+import { formatNumber, formatRelative } from '../../lib/format';
 import { AsyncSection, Badge, ConfirmDialog, Drawer, EmptyState, Field, useToast } from '../../components/ui';
 import { IconButton, RowActions } from '../../components/IconButton';
 import { Truncate } from '../../components/TableText';
@@ -20,6 +20,7 @@ import { FilterSelect, SearchInput } from '../shared';
 import { useLicensed, useLocalOnly } from '../../app/session';
 import { t } from '../../lib/i18n';
 import { PoolEditor, PoolHealthPanel, isLoadBalanced, poolDraftFrom, type PoolDraft } from './PoolEditor';
+import { Money } from '../../components/Money';
 
 type ManagedSortField = 'name' | 'created' | 'spend' | 'requests' | 'tokens' | 'users' | 'grants';
 
@@ -309,7 +310,11 @@ export function ManagedModelsPage(): ReactNode {
                                 <span className="muted">{t('adminManagedModels.noFallback')}</span>
                               )}
                             </td>
-                            {localOnly ? null : <td className="num small">{formatUSD(m.spend_30d_usd * 1_000_000_000)}</td>}
+                            {localOnly ? null : (
+                              <td className="num small">
+                                <Money nano={m.spend_30d_usd * 1_000_000_000} summary />
+                              </td>
+                            )}
                             <td className="num small">{formatNumber(m.requests_30d)}</td>
                             <td className="num small">{formatNumber(m.tokens_in_30d + m.tokens_out_30d)}</td>
                             <td className="num small" title={t('adminManagedModels.callersHint')}>

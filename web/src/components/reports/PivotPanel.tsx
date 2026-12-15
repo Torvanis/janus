@@ -10,6 +10,7 @@ import { api, ApiError, qs } from '../../lib/api';
 import { useUrlState } from '../../lib/hooks';
 import type { DrillTarget } from '../../lib/reportDrill';
 import type { PivotSpec } from '../../lib/reportCalc';
+import { valueUnit } from '../../lib/reports';
 import { RowActionSheet, type RowActions } from './DrillActions';
 import './pivot.css';
 
@@ -17,6 +18,8 @@ export interface PivotColumn {
   key: string;
   label: string;
   unit?: string;
+  /** Per-request money (see ReportColumn.per_unit). */
+  per_unit?: boolean;
 }
 export interface PivotHeader {
   key: string;
@@ -199,7 +202,7 @@ export function PivotPanel({
       data-heat={shade(v, other) ? '' : undefined}
       title={v === null ? 'No value' : `Exact value: ${v} ${unit}`.trim()}
     >
-      {v === null ? '—' : format(v, unit)}
+      {v === null ? '—' : format(v, valueUnit(data.metric))}
     </td>
   );
   const [a, b] = query.data.dimensions;

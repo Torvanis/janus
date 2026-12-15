@@ -62,6 +62,7 @@ func (s *Server) mountAdminRoutes(r chi.Router) {
 	r.Get("/admin/upstreams/{id}/dependents", s.handleUpstreamDependents)
 	r.Post("/admin/upstreams/{id}/refresh", s.handleRefreshUpstream)
 	s.mountComfyAdminRoutes(r)
+	s.mountCustomEngineAdminRoutes(r)
 
 	r.Get("/admin/models", s.handleAdminListModels)
 	r.Patch("/admin/models/{id}", s.handlePatchModel)

@@ -2,6 +2,7 @@ package reporting
 
 import (
 	"fmt"
+	"slices"
 	"strings"
 	"unicode/utf8"
 )
@@ -59,4 +60,44 @@ func DrillDefinition(parent Definition, dim, value, next string) Definition {
 	}
 	d.Parameters = nil
 	return d
+}
+
+// DrillStep is one level of a drill-down path: Dimension narrowed to
+// Value, then grouped by NextDimension.
+type DrillStep struct {
+	Dimension     string
+	Value         string
+	NextDimension string
+}
+
+// ReapplyDrill re-applies a drill-down path on top of current, a saved
+// report's current definition (run-time parameters already answered);
+// frozenRoot is the definition the path was first drilled from. It reports
+// false when the current definition rules a step out: the grouping the
+// first step drilled on is no longer in the report (or, for a step taken in
+// a section table, the report has no sections any more), the current
+// filters exclude a drilled value, a step fails ValidateDrill, or the
+// result is not a valid definition. Callers then run the whole report.
+func ReapplyDrill(current, frozenRoot Definition, steps []DrillStep) (Definition, bool) {
+	if len(steps) == 0 || len(steps) > DrillMaxDepth {
+		return current, false
+	}
+	first := steps[0].Dimension
+	if !slices.Contains(current.Dimensions, first) && (slices.Contains(frozenRoot.Dimensions, first) || len(current.Sections) == 0) {
+		return current, false
+	}
+	d := current
+	for _, s := range steps {
+		if ValidateDrill(d, s.Dimension, s.Value, s.NextDimension) != nil {
+			return current, false
+		}
+		if f := d.Filters[s.Dimension]; len(f) > 0 && !slices.Contains(f, s.Value) {
+			return current, false
+		}
+		d = DrillDefinition(d, s.Dimension, s.Value, s.NextDimension)
+	}
+	if Validate(d) != nil {
+		return current, false
+	}
+	return d, true
 }

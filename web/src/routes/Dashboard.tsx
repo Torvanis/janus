@@ -4,7 +4,7 @@ import { Link } from 'react-router-dom';
 import { useQuery } from '@tanstack/react-query';
 import { api, qs } from '../lib/api';
 import type { PersonalDashboard, QuotaStatus } from '../lib/types';
-import { formatDateTime, formatDuration, formatNumber, formatQuotaValue, formatUSD } from '../lib/format';
+import { formatDateTime, formatDuration, formatNumber, formatQuotaValue, formatUSD, quotaValueTitle } from '../lib/format';
 import { cacheMeta } from '../lib/cache';
 import { AreaChart, BarList, DonutChart, QuotaRing } from '../components/charts';
 import { AsyncSection, EmptyState, SkeletonRows } from '../components/ui';
@@ -15,6 +15,7 @@ import { useUrlState } from '../lib/hooks';
 import { t } from '../lib/i18n';
 import { useDefaultMetric, useLocalOnly, useMe, type DashboardMetric } from '../app/session';
 import { RangePicker, TokenDirectionPicker, tokenDirectionSeries, type RangeKey, type TokenDirection } from './shared';
+import { Money } from '../components/Money';
 
 export function DashboardPage(): ReactNode {
   const me = useMe();
@@ -95,7 +96,7 @@ export function DashboardPage(): ReactNode {
               {localOnly ? null : (
                 <MetricTile
                   label={t('dashboard.spend')}
-                  value={formatUSD(data.totals.cost_nanousd)}
+                  value={<Money nano={data.totals.cost_nanousd} summary />}
                   meta={t('dashboard.spendMeta')}
                 />
               )}
@@ -173,6 +174,7 @@ export function DashboardPage(): ReactNode {
                                 limit: formatQuotaValue(quota.unit, quota.limit_value),
                                 time: formatDateTime(quota.reset_at),
                               })}
+                              captionTitle={quotaCaptionTitle(quota.unit, quota.current_value, quota.limit_value)}
                             />
                           ))}
                       </div>
@@ -274,7 +276,7 @@ function MetricTile({
   tone,
 }: {
   label: string;
-  value: string;
+  value: ReactNode;
   meta?: string;
   tone?: 'warning' | 'danger';
 }): ReactNode {
@@ -289,4 +291,12 @@ function MetricTile({
       ) : null}
     </article>
   );
+}
+
+/** Exact amounts behind a dollar quota caption, when it rounds either one. */
+function quotaCaptionTitle(unit: string | undefined, current: number, limit: number): string | undefined {
+  const exactCurrent = quotaValueTitle(unit, current);
+  const exactLimit = quotaValueTitle(unit, limit);
+  if (!exactCurrent && !exactLimit) return undefined;
+  return `${exactCurrent ?? formatQuotaValue(unit, current)} of ${exactLimit ?? formatQuotaValue(unit, limit)}`;
 }

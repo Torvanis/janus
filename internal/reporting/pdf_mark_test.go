@@ -47,7 +47,7 @@ func TestPDFRateChangeMarkedByPoints(t *testing.T) {
 		t.Fatalf("6 points over a 5 threshold: %q %v", text, marked)
 	}
 	// Requests keep their folded relative change.
-	if text, _ := pdfCell(r.Rows[0], Column{"requests_change", "Requests change", "count"}, folded, 10); text != "+50\n▲ +50%" {
+	if text, _ := pdfCell(r.Rows[0], Column{Key: "requests_change", Label: "Requests change", Unit: "count"}, folded, 10); text != "+50\n▲ +50%" {
 		t.Fatalf("requests change %q", text)
 	}
 }

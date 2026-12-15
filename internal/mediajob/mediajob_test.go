@@ -21,6 +21,25 @@ func (f *fakeCaller) Do(_ context.Context, method, path string) (*http.Response,
 		Body: io.NopCloser(bytes.NewReader([]byte(f.body))), ContentLength: int64(len(f.body))}, nil
 }
 
+func TestOpenAIVideosActualLength(t *testing.T) {
+	// The vLLM-Omni completed object seen on the Wan 2.2 host: "seconds"
+	// stayed "4" although the clip is 17 frames at 16 fps (1.0625 s).
+	a := OpenAIVideos{}
+	for body, want := range map[string]float64{
+		`{"id":"v","status":"completed","seconds":"4","duration_s":1.0625,"num_frames":17,"fps":16.0}`: 1.0625,
+		`{"id":"v","status":"completed","seconds":"4","num_frames":17,"fps":16}`:                       1.0625,
+		`{"id":"v","status":"completed","seconds":"4","num_frames":17,"fps":0}`:                        4,
+		`{"id":"v","status":"completed","seconds":"4","duration_s":null}`:                              4,
+		`{"id":"v","status":"queued","seconds":"8"}`:                                                   8,
+	} {
+		c := &fakeCaller{status: 200, body: body}
+		st, err := a.Poll(context.Background(), c, "v")
+		if err != nil || st.Seconds != want {
+			t.Errorf("%s: seconds = %v (%v), want %v", body, st.Seconds, err, want)
+		}
+	}
+}
+
 func TestOpenAIVideosAdoptAndPoll(t *testing.T) {
 	a := OpenAIVideos{}
 	id, st, err := a.Adopt([]byte(`{"id":"video_1","status":"queued","seconds":"8"}`))

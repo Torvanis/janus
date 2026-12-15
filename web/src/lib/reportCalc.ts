@@ -53,7 +53,7 @@ export const CALC_UNITS: { id: CalcUnit; label: string }[] = [
 export function unitPreview(unit: CalcUnit): string {
   switch (unit) {
     case 'currency':
-      return 'Shows as dollars, for example $0.0042 or $1,250.00.';
+      return 'Shows as dollars. A per-request amount (cost_usd / requests) is exact, for example $0.004200; a total shows cents, for example $1,250.00.';
     case 'percent':
       return 'Shows the value with a % sign: 12.5 reads 12.5%.';
     case 'ratio':

@@ -195,12 +195,20 @@ func (s *Server) handleChatCatalog(w http.ResponseWriter, r *http.Request) {
 		if !hasImage || s.chatImageModel(ctx, name) || chatPlanImageModel(name) {
 			t = slices.DeleteFunc(t, func(id string) bool { return id == store.ChatToolImage })
 		}
+		// A model known to take no function tools is sent none of
+		// Janus's (runChat's functionsOff): only its provider's own stay.
+		if s.chatModelRefusesTools(ctx, user, name) {
+			janusSearch := s.chatJanusSearch(ctx, name, t)
+			t = slices.DeleteFunc(t, func(id string) bool {
+				return id == store.ChatToolImage || (id == store.ChatToolWebSearch && janusSearch)
+			})
+		}
 		return t
 	}
 	// assistFor: the Janus-run assistant tools a chat model may call
 	// (files, video, music, memory), listed apart from the provider's own.
 	assistFor := func(name string) []string {
-		if s.chatImageModel(ctx, name) || chatPlanImageModel(name) {
+		if s.chatImageModel(ctx, name) || chatPlanImageModel(name) || s.chatModelRefusesTools(ctx, user, name) {
 			return nil
 		}
 		var t []string

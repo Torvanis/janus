@@ -340,6 +340,7 @@ export function ConfirmDialog({
   title,
   consequence,
   confirmLabel,
+  cancelLabel,
   requireTyped,
   danger = true,
   busy = false,
@@ -352,6 +353,8 @@ export function ConfirmDialog({
   title: string;
   consequence: string;
   confirmLabel?: string;
+  /** Label of the button that keeps things as they are (default: Cancel). */
+  cancelLabel?: string;
   requireTyped?: string;
   danger?: boolean;
   busy?: boolean;
@@ -380,7 +383,7 @@ export function ConfirmDialog({
       footer={
         <>
           <button type="button" className="btn" onClick={onClose} disabled={busy}>
-            {t('common.cancel')}
+            {cancelLabel ?? t('common.cancel')}
           </button>
           <button
             type="button"

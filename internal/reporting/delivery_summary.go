@@ -39,7 +39,7 @@ func Summarize(r Result, max int) DeliverySummary {
 				break
 			}
 		}
-		out.Totals = append(out.Totals, SummaryTotal{Key: k, Label: columnTitle(col), Value: formatValue(totals[k], col.Unit)})
+		out.Totals = append(out.Totals, SummaryTotal{Key: k, Label: columnTitle(col), Value: formatValue(totals[k], col.valueUnit())})
 	}
 	var through time.Time
 	if r.DataAsOf != nil {

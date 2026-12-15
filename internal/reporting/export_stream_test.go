@@ -19,17 +19,17 @@ func streamFixtures() map[string]Result {
 	rich := fixture()
 	at := time.Date(2026, 3, 10, 10, 30, 0, 0, time.UTC)
 	rich.DataAsOf = &at
-	rich.Columns = []Column{{"day", "Day", ""}, {"user", "User", ""}, {"requests", "Requests", "count"}, {"cost_usd", "Cost", "USD"}, {"success_rate", "Success", "ratio"}}
+	rich.Columns = []Column{{Key: "day", Label: "Day", Unit: ""}, {Key: "user", Label: "User", Unit: ""}, {Key: "requests", Label: "Requests", Unit: "count"}, {Key: "cost_usd", Label: "Cost", Unit: "USD"}, {Key: "success_rate", Label: "Success", Unit: "ratio"}}
 	rich.Rows = nil
 	for i := 0; i < 37; i++ {
 		rich.Rows = append(rich.Rows, Row{Dimensions: map[string]string{"day": fmt.Sprintf("2026-02-%02d", i%28+1), "user": fmt.Sprintf("u%d", i), "user_label": strings.Repeat("Name ", i%12)},
 			Values: map[string]*float64{"requests": ptr(float64(i * 7)), "cost_usd": ptr(float64(i) / 3), "success_rate": ptr(0.5)}})
 	}
 	rich.Sections = append(rich.Sections,
-		Section{ID: "cost_coverage", Title: "Cost", Columns: []Column{{"priced_requests", "Priced", "count"}}, Rows: []Row{{Dimensions: map[string]string{}, Values: map[string]*float64{"priced_requests": ptr(3)}}}, Notes: []string{"fact"}},
-		Section{ID: "comparison", Columns: []Column{{"requests_relative_change", "Change", "ratio"}}, Rows: []Row{{Dimensions: map[string]string{}, Values: map[string]*float64{"requests_relative_change": ptr(0.25), "requests_outlier": ptr(0)}}}},
-		Section{ID: "executive_users", Title: "Users", Columns: []Column{{"user", "User", ""}, {"requests", "Requests", "count"}}, Rows: []Row{}, Notes: []string{"No matching recorded requests in this interval."}},
-		Section{ID: "usage", Title: "Usage again", Columns: []Column{{"model", "Model", ""}, {"requests", "Requests", "count"}}, Rows: []Row{{Dimensions: map[string]string{"model": "m", "extra": "x"}, Values: map[string]*float64{"requests": ptr(1.5), "tokens_in": ptr(4)}}}},
+		Section{ID: "cost_coverage", Title: "Cost", Columns: []Column{{Key: "priced_requests", Label: "Priced", Unit: "count"}}, Rows: []Row{{Dimensions: map[string]string{}, Values: map[string]*float64{"priced_requests": ptr(3)}}}, Notes: []string{"fact"}},
+		Section{ID: "comparison", Columns: []Column{{Key: "requests_relative_change", Label: "Change", Unit: "ratio"}}, Rows: []Row{{Dimensions: map[string]string{}, Values: map[string]*float64{"requests_relative_change": ptr(0.25), "requests_outlier": ptr(0)}}}},
+		Section{ID: "executive_users", Title: "Users", Columns: []Column{{Key: "user", Label: "User", Unit: ""}, {Key: "requests", Label: "Requests", Unit: "count"}}, Rows: []Row{}, Notes: []string{"No matching recorded requests in this interval."}},
+		Section{ID: "usage", Title: "Usage again", Columns: []Column{{Key: "model", Label: "Model", Unit: ""}, {Key: "requests", Label: "Requests", Unit: "count"}}, Rows: []Row{{Dimensions: map[string]string{"model": "m", "extra": "x"}, Values: map[string]*float64{"requests": ptr(1.5), "tokens_in": ptr(4)}}}},
 	)
 	noMain := fixture()
 	noMain.Columns, noMain.Rows = nil, nil

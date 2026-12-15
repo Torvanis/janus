@@ -13,6 +13,7 @@ import (
 	"time"
 
 	"github.com/torvanis/janus/internal/adapter"
+	"github.com/torvanis/janus/internal/customengine"
 	"github.com/torvanis/janus/internal/endpoints"
 	"github.com/torvanis/janus/internal/mediajob"
 	"github.com/torvanis/janus/internal/quota"
@@ -73,6 +74,12 @@ func (s *Server) mediaJobAdapterFor(ctx context.Context, method, path string, up
 		a, _ := mediajob.Get(mediajob.ComfyUIName)
 		return a
 	}
+	if isCustomEngineUpstream(upstream) {
+		// Custom engine videos are always Janus jobs too; customEngineSend
+		// swaps in the adapter bound to the template's job part.
+		a, _ := mediajob.Get(mediajob.CustomEngineName)
+		return a
+	}
 	if !selfHostedJobAdapters[upstream.AdapterType] || adapter.MetadataProvider(upstream.AdapterType, upstream.BaseURL) != "" {
 		return nil
 	}
@@ -120,6 +127,12 @@ func (s *Server) adoptMediaJob(ctx context.Context, a mediajob.Adapter, t *objec
 		b, _ := json.Marshal(event.Measured)
 		measured = string(b)
 	}
+	object := string(payload)
+	ce, _ := a.(*customEngineJob)
+	if ce != nil {
+		// Janus's own object: the engine's answer is never shown.
+		object = string(ce.object)
+	}
 	status := st.State
 	if store.MediaJobTerminal(status) {
 		// An engine that finished at once is still followed up once, so
@@ -130,7 +143,7 @@ func (s *Server) adoptMediaJob(ctx context.Context, a mediajob.Adapter, t *objec
 		ID: janusVideoIDPrefix + strings.ReplaceAll(store.NewID(), "-", ""), OwnerType: t.ownerType, OwnerID: t.ownerID,
 		Kind: store.MediaKindVideo, Adapter: a.Name(), UpstreamID: model.UpstreamID, ModelID: model.ID, AccessID: accessID,
 		RequestedModel: requestedModel, UpstreamJobID: upstreamID, Status: status, Progress: st.Progress,
-		Measured: measured, Detail: string(detail), Object: string(payload),
+		Measured: measured, Detail: string(detail), Object: object,
 	}
 	if err := s.Store.InsertMediaJob(context.WithoutCancel(ctx), job); err != nil {
 		return fallback("record the job: " + err.Error())
@@ -144,6 +157,18 @@ func (s *Server) adoptMediaJob(ctx context.Context, a mediajob.Adapter, t *objec
 			s.Logger.WarnContext(ctx, "hand a video's media quota hold to its job", "error", err.Error(), "job_id", job.ID)
 		} else {
 			event.QuotaHoldRef = ""
+		}
+	}
+	if preloaded(a) {
+		// A sync engine answered with the video itself: finish the job
+		// now (kept, judged and billed in the usual place), before the
+		// follower could reach it.
+		bg := context.WithoutCancel(ctx)
+		if ok, err := s.Store.ClaimMediaJob(bg, job.ID, mediaJobClaimHold); err == nil && ok {
+			s.completeMediaJob(bg, job, a, model, mediajob.Status{State: mediajob.StateCompleted, Progress: 100, Seconds: ce.seconds})
+		}
+		if fresh, err := s.Store.MediaJobByID(bg, job.ID); err == nil {
+			job = fresh
 		}
 	}
 	body, _ := json.Marshal(s.videoObject(ctx, job))
@@ -160,7 +185,9 @@ var engineOnlyFields = []string{"url", "urls", "download_url", "file_path", "out
 // videoObject is the OpenAI video object for a Janus job.
 func (s *Server) videoObject(ctx context.Context, job *store.MediaJob) map[string]any {
 	out := map[string]any{}
-	if job.Object != "" {
+	if job.Adapter == mediajob.CustomEngineName {
+		out = customEngineVideoObject(job.Object)
+	} else if job.Object != "" {
 		_ = json.Unmarshal([]byte(job.Object), &out)
 	}
 	for _, k := range engineOnlyFields {
@@ -426,6 +453,16 @@ func (c mediaCaller) DoBody(ctx context.Context, method, path, contentType strin
 	return c.s.upstreamDoBody(ctx, c.model, method, path, contentType, body)
 }
 
+// BaseURL implements mediajob.BaseURLer (the custom engine adapter tells
+// result URLs on the upstream's own host from others).
+func (c mediaCaller) BaseURL(ctx context.Context) (string, error) {
+	up, err := c.s.cachedUpstreamByID(ctx, c.model.UpstreamID)
+	if err != nil {
+		return "", err
+	}
+	return up.BaseURL, nil
+}
+
 func (s *Server) mediaCaller(model *store.Model) mediajob.Caller {
 	return mediaCaller{s: s, model: model}
 }
@@ -514,6 +551,11 @@ func (s *Server) followMediaJobWith(ctx, pollCtx context.Context, job *store.Med
 	caller := s.mediaCaller(model)
 	timedOut := time.Since(job.CreatedAt) > mediaJobTimeout
 	st, err := a.Poll(pollCtx, caller, job.UpstreamJobID)
+	if job.Adapter == mediajob.CustomEngineName {
+		// A custom engine's answers are its own shape: never recorded
+		// as the job's OpenAI object.
+		st.Object = nil
+	}
 	switch {
 	case err != nil && pollCtx.Err() != nil && ctx.Err() == nil:
 		// The caller went away mid-poll: nothing was learned. Hand the job
@@ -569,9 +611,24 @@ func (s *Server) completeMediaJob(ctx context.Context, job *store.MediaJob, a me
 	video := detail.VideoSafety
 	var observed []secgw.Violation
 	var file *store.MediaFile
+	// A sync custom engine video exists nowhere else: it is always kept.
+	if preloaded(a) {
+		setting.StoreFiles = true
+	} else if job.Adapter == mediajob.CustomEngineName {
+		if ref, err := customengine.DecodeJobRef(job.UpstreamJobID); err == nil && ref.Sync {
+			setting.StoreFiles = true // reaches the ErrSyncResult case below
+		}
+	}
 	if setting.StoreFiles || video != nil {
 		res, err := a.Download(ctx, caller, job.UpstreamJobID)
 		switch {
+		case errors.Is(err, mediajob.ErrSyncResult):
+			// The create answer held the video and finishing it then
+			// failed: nothing is left to download.
+			if time.Since(job.CreatedAt) > time.Minute {
+				return s.failMediaJob(ctx, job, "result_not_kept", "The engine's video could not be kept. Start the video again.")
+			}
+			return false
 		case errors.Is(err, mediajob.ErrGone):
 			return s.failMediaJob(ctx, job, "engine_lost_job", "The engine finished the video but no longer has it. Start the video again.")
 		case err != nil:

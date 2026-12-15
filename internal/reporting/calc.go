@@ -599,6 +599,59 @@ func ValidateCalculated(fields []CalculatedField, metrics []string) CalcErrors {
 	return errs
 }
 
+// calcVolumeMetrics are the metrics that grow with traffic (counts and
+// money summed over requests). Rates, percentiles and latencies do not.
+const calcVolumeMetrics = "requests tokens_in tokens_out tokens_cached cost_usd errors active_users quota_denials security_blocks fallbacks estimated_requests unpriced_requests"
+
+// PerUnit reports whether the formula is an amount per unit of traffic (cost
+// per request, cost per token): its volume degree is zero (or below), as for
+// a sum divided by a count. A formula that grows with traffic (cost_usd * 1.2), a
+// plain constant or a sum of mixed degrees is not.
+func (e *CalcExpr) PerUnit() bool {
+	deg, free, ok := e.root.volume()
+	return ok && !free && deg <= 0
+}
+
+// volume is the node's degree in traffic volume (dimensional analysis: a
+// volume metric is 1, a rate 0, a/b is deg a - deg b); free is true for a
+// constant, which takes the degree of what it is combined with. ok is false
+// when terms of different degrees are added.
+func (n *calcNode) volume() (deg int, free, ok bool) {
+	switch n.op {
+	case 'n':
+		return 0, true, true
+	case 'm':
+		if contains(calcVolumeMetrics, n.name) {
+			return 1, false, true
+		}
+		return 0, false, true
+	case 'u':
+		return n.args[0].volume()
+	case '*', '/':
+		a, af, aok := n.args[0].volume()
+		b, bf, bok := n.args[1].volume()
+		if n.op == '/' {
+			b = -b
+		}
+		return a + b, af && bf, aok && bok
+	}
+	// '+', '-' and the functions (abs, min, max): every argument has one degree.
+	deg, free, ok = 0, true, true
+	for _, a := range n.args {
+		d, f, aok := a.volume()
+		switch {
+		case !aok:
+			return 0, false, false
+		case f:
+		case free:
+			deg, free = d, false
+		case d != deg:
+			return 0, false, false
+		}
+	}
+	return deg, free, ok
+}
+
 // calcCompiled is a definition's calculated columns, parsed.
 type calcCompiled struct {
 	field CalculatedField
@@ -655,6 +708,7 @@ func ApplyCalculated(r *Result) {
 	keys := make([]string, 0, len(calcs))
 	for _, c := range calcs {
 		col := Column{Key: c.field.Key, Label: strings.TrimSpace(c.field.Label), Unit: CalcColumnUnit(c.field.Unit)}
+		col.PerUnit = c.field.Unit == CalcUnitCurrency && c.expr.PerUnit()
 		if compared {
 			r.Columns = append(r.Columns, CompareColumns([]Column{col})...)
 		} else {

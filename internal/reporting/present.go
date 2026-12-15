@@ -396,6 +396,23 @@ func grouped(n float64, decimals int) string {
 	return sign + intPart + frac
 }
 
+// percentText formats a percentage with up to decimals decimals. Values
+// within a point of 100 keep two (availability: 99.95%), and only exactly
+// 100 reads as 100%: anything else stops at 99.99% or 100.01%.
+func percentText(pct float64, decimals int) string {
+	if math.Abs(pct-100) < 1 {
+		decimals = max(decimals, 2)
+	}
+	s := trimmed(pct, decimals)
+	if pct != 100 && s == "100" {
+		s = "99.99"
+		if pct > 100 {
+			s = "100.01"
+		}
+	}
+	return s + "%"
+}
+
 // trimmed formats with up to max decimals, dropping trailing zeros.
 func trimmed(n float64, max int) string {
 	s := grouped(n, max)
@@ -412,16 +429,15 @@ func formatValue(v *float64, unit string) string {
 	n := *v
 	switch strings.ToLower(unit) {
 	case "usd":
-		if n != 0 && math.Abs(n) < .01 {
-			return signed(n, "$"+grouped(math.Abs(n), 4))
-		}
-		return signed(n, "$"+grouped(math.Abs(n), 2))
+		return summaryUSD(n)
+	case unitUSDPerUnit:
+		return perUnitUSD(n)
 	case "eur":
 		return signed(n, "€"+grouped(math.Abs(n), 2))
 	case "ratio":
-		return trimmed(n*100, 1) + "%"
+		return percentText(n*100, 1)
 	case "percent", "%":
-		return trimmed(n, 1) + "%"
+		return percentText(n, 1)
 	case unitRatioPoints, unitPoints:
 		return signedPoints(ratePoints(n, unit))
 	case "ms":
@@ -438,6 +454,33 @@ func formatValue(v *float64, unit string) string {
 		}
 	}
 	return trimmed(n, 2)
+}
+
+// summaryUSD is a dollar amount in a summary (PDF reports, delivery totals):
+// cents, and a non-zero amount under one cent reads "<$0.01" ("-<$0.01" for a
+// credit) instead of sub-cent digits. A PDF has no hover to carry the exact
+// figure; the CSV/XLSX exports keep the raw number. This matches the web
+// app's formatUSDSummary.
+func summaryUSD(n float64) string {
+	if n != 0 && math.Abs(n) < .01 {
+		return signed(n, "<$0.01")
+	}
+	return signed(n, "$"+grouped(math.Abs(n), 2))
+}
+
+// unitUSDPerUnit is the formatting unit of a per-unit money column
+// (Column.PerUnit): dollars per request or per token, never a total.
+const unitUSDPerUnit = "usd_per_unit"
+
+// perUnitUSD is a per-request (or per-token) dollar amount: exact like the
+// web app's formatUSD, six decimals under one cent ($0.000042) and cents
+// above it. Only totals and summaries round to "<$0.01".
+func perUnitUSD(n float64) string {
+	decimals := 2
+	if n != 0 && math.Abs(n) < .01 {
+		decimals = 6
+	}
+	return signed(n, "$"+grouped(math.Abs(n), decimals))
 }
 
 func signed(n float64, abs string) string {

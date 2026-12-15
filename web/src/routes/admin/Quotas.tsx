@@ -13,7 +13,7 @@ import type {
   ServiceTokenRow,
   Team,
 } from '../../lib/types';
-import { formatDateTime, formatNumber, formatQuotaValue } from '../../lib/format';
+import { formatDateTime, formatNumber, formatQuotaValue, quotaValueTitle } from '../../lib/format';
 import { AsyncSection, Badge, ConfirmDialog, Field, Modal, useToast } from '../../components/ui';
 import { IconButton, RowActions } from '../../components/IconButton';
 import { useUrlState } from '../../lib/hooks';
@@ -169,7 +169,9 @@ export function AdminQuotasPage(): ReactNode {
                               </div>
                             ) : null}
                           </td>
-                          <td className="num small">{formatQuotaValue(quota.unit, quota.limit_value)}</td>
+                          <td className="num small" title={quotaValueTitle(quota.unit, quota.limit_value)}>
+                            {formatQuotaValue(quota.unit, quota.limit_value)}
+                          </td>
                           <td style={{ minWidth: 140 }}>
                             <div className="row" style={{ gap: 8 }}>
                               <div className="meter" style={{ flex: 1 }}>

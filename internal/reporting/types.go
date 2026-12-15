@@ -179,7 +179,22 @@ type Column struct {
 	Key   string `json:"key"`
 	Label string `json:"label"`
 	Unit  string `json:"unit"`
+	// PerUnit marks a money column whose values are amounts per request (or
+	// per token...): an average or a money/count ratio, not a total. Such
+	// amounts show exactly (six decimals under one cent) where money totals
+	// read "<$0.01".
+	PerUnit bool `json:"per_unit,omitempty"`
 }
+
+// valueUnit is the unit a column's values are formatted in: a per-unit money
+// column formats as unitUSDPerUnit, every other column in its own unit.
+func (c Column) valueUnit() string {
+	if c.PerUnit && strings.EqualFold(strings.TrimSpace(c.Unit), "usd") {
+		return unitUSDPerUnit
+	}
+	return c.Unit
+}
+
 type Row struct {
 	Dimensions map[string]string   `json:"dimensions"`
 	Values     map[string]*float64 `json:"values"`
@@ -474,7 +489,7 @@ func RedactCosts(r Result) Result {
 					title = t
 					unit = c.Unit
 				}
-				cc = append(cc, Column{c.Key, title, unit})
+				cc = append(cc, Column{Key: c.Key, Label: title, Unit: unit, PerUnit: c.PerUnit})
 			}
 		}
 		var rr []Row

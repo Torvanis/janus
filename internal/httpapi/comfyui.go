@@ -90,6 +90,10 @@ func (s *Server) comfyClient(ctx context.Context, upstream *store.Upstream, apiK
 type comfyRequest struct {
 	fields map[string]any
 	image  []byte
+	// imageName is the input image's file name; mask is an edit's mask
+	// file (custom engines place both).
+	imageName string
+	mask      []byte
 }
 
 func (q comfyRequest) str(keys ...string) (string, bool) {
@@ -163,7 +167,10 @@ func readComfyRequest(contentType string, body []byte) (comfyRequest, error) {
 					return q, err
 				}
 				if q.image == nil && (name == "image" || name == "input_reference" || name == "reference_image") {
-					q.image = data
+					q.image, q.imageName = data, part.FileName()
+				}
+				if q.mask == nil && name == "mask" {
+					q.mask = data
 				}
 				continue
 			}

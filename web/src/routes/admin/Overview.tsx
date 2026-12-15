@@ -5,7 +5,7 @@ import { Link } from 'react-router-dom';
 import { keepPreviousData, useQuery } from '@tanstack/react-query';
 import { api, qs } from '../../lib/api';
 import type { Breakdown, ModelPerformanceChoice, ModelPerformanceSeries, QuotaStatus, TimePoint, Totals } from '../../lib/types';
-import { formatDuration, formatNumber, formatUSD } from '../../lib/format';
+import { formatDuration, formatNumber } from '../../lib/format';
 import { cacheMeta } from '../../lib/cache';
 import { AreaChart, BarList, LineChart } from '../../components/charts';
 import { Badge } from '../../components/ui';
@@ -14,6 +14,7 @@ import { useUrlState } from '../../lib/hooks';
 import { t } from '../../lib/i18n';
 import { useDefaultMetric, useLocalOnly, type DashboardMetric } from '../../app/session';
 import { RangePicker, TokenDirectionPicker, tokenDirectionSeries, type RangeKey, type TokenDirection } from '../shared';
+import { Money } from '../../components/Money';
 
 interface AdminOverviewData {
   range: string;
@@ -112,7 +113,7 @@ export function AdminOverview(): ReactNode {
             ) : (
               <Tile
                 label={t('dashboard.spend')}
-                value={formatUSD(data.totals.cost_nanousd)}
+                value={<Money nano={data.totals.cost_nanousd} summary />}
                 meta={t('adminOverview.acrossAccounts', { count: data.user_count })}
               />
             )}
@@ -518,7 +519,7 @@ function perfLabel(
 
 type LinePick = (m: ModelPerformanceSeries['models'][number]) => { values: (number | null)[]; summary: string };
 
-function Tile({ label, value, meta }: { label: string; value: string; meta?: string }): ReactNode {
+function Tile({ label, value, meta }: { label: string; value: ReactNode; meta?: string }): ReactNode {
   return (
     <article className="tile">
       <div className="overline">{label}</div>

@@ -5,7 +5,7 @@ nameOverride: ""
 fullnameOverride: ""
 image:
   repository: ghcr.io/torvanis/janus
-  tag: "2026.11.4"
+  tag: "2026.12.1"
   digest: sha256:c89b0809f04ae29dfaace49933f20464ea895d5d874998b7fbb7e7e3e659a3d6
   pullPolicy: IfNotPresent
 imagePullSecrets: []
@@ -138,6 +138,14 @@ terminationGracePeriodSeconds: 45
 trustedProxies: []
 # Map of additional literal app settings. Secrets belong in secretEnv instead.
 # Chart-managed env (database, encryption, auth safety, listen URL) cannot be overridden.
+# Email for alerts and report delivery, for example:
+#   JANUS_SMTP_HOST: smtp.example.com   # unset turns email off
+#   JANUS_SMTP_PORT: "587"              # STARTTLS; 465 uses TLS from the start
+#   JANUS_SMTP_USER: janus
+#   JANUS_SMTP_FROM: "Janus <janus@example.com>"
+# JANUS_SMTP_FROM may carry a display name; its domain must be one your mail
+# provider (for example Amazon SES) has verified. Put JANUS_SMTP_PASSWORD in
+# secretEnv.
 extraEnv: {}
 # Map: ENV_NAME: {name: existing-secret, key: secret-key}
 secretEnv: {}

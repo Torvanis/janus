@@ -98,15 +98,15 @@ func TestOpsRedaction(t *testing.T) {
 	r := Result{Definition: opsTemplate(t, FamilyMigration), Totals: map[string]*float64{}}
 	v := func(x float64) *float64 { return &x }
 	r.Sections = []Section{
-		{ID: "migration", Columns: []Column{{"phase", "Period", ""}, {"model", "Model", ""}, {"requests", "Requests", "count"}, {"cost_usd", "Cost", "USD"}, {"cost_per_request_usd", "Cost per request", "USD"}, {"latency_p95_ms", "p95", "ms"}, {"error_rate", "Error rate", "ratio"}},
+		{ID: "migration", Columns: []Column{{Key: "phase", Label: "Period", Unit: ""}, {Key: "model", Label: "Model", Unit: ""}, {Key: "requests", Label: "Requests", Unit: "count"}, {Key: "cost_usd", Label: "Cost", Unit: "USD"}, {Key: "cost_per_request_usd", Label: "Cost per request", Unit: "USD"}, {Key: "latency_p95_ms", Label: "p95", Unit: "ms"}, {Key: "error_rate", Label: "Error rate", Unit: "ratio"}},
 			Rows: []Row{{Dimensions: map[string]string{"phase": "Before", "model": "m"}, Values: map[string]*float64{"requests": v(5), "cost_usd": v(987.65), "cost_per_request_usd": v(197.53), "latency_p95_ms": v(900), "error_rate": v(.1)}}}},
-		{ID: "migration_change", Columns: []Column{{"cost_per_request_change", "Cost change", "ratio"}, {"latency_p95_change_ms", "p95 change", "ms"}},
+		{ID: "migration_change", Columns: []Column{{Key: "cost_per_request_change", Label: "Cost change", Unit: "ratio"}, {Key: "latency_p95_change_ms", Label: "p95 change", Unit: "ms"}},
 			Rows: []Row{{Values: map[string]*float64{"cost_per_request_change": v(.4321), "latency_p95_change_ms": v(-50)}}}},
-		{ID: "provider_sla", Columns: []Column{{"upstream", "Provider", ""}, {"sla_status", "Status", ""}, {"availability", "Availability", "ratio"}, {"availability_breach", "Breach", "count"}},
+		{ID: "provider_sla", Columns: []Column{{Key: "upstream", Label: "Provider", Unit: ""}, {Key: "sla_status", Label: "Status", Unit: ""}, {Key: "availability", Label: "Availability", Unit: "ratio"}, {Key: "availability_breach", Label: "Breach", Unit: "count"}},
 			Rows: []Row{{Dimensions: map[string]string{"upstream": "u", "sla_status": "Meets targets"}, Values: map[string]*float64{"availability": v(.999), "availability_breach": v(0)}}}},
-		{ID: "security_categories", Columns: []Column{{"check", "Check", ""}, {"category", "Category", ""}, {"findings", "Findings", "count"}},
+		{ID: "security_categories", Columns: []Column{{Key: "check", Label: "Check", Unit: ""}, {Key: "category", Label: "Category", Unit: ""}, {Key: "findings", Label: "Findings", Unit: "count"}},
 			Rows: []Row{{Dimensions: map[string]string{"check": "Image safety", "category": "Violence"}, Values: map[string]*float64{"findings": v(3)}}}},
-		{ID: "credentials", Columns: []Column{{"credential_type", "Type", ""}, {"credential_name", "Name", ""}, {"user", "Owner", ""}, {"last_used", "Last used", ""}, {"days_unused", "Days", "count"}},
+		{ID: "credentials", Columns: []Column{{Key: "credential_type", Label: "Type", Unit: ""}, {Key: "credential_name", Label: "Name", Unit: ""}, {Key: "user", Label: "Owner", Unit: ""}, {Key: "last_used", Label: "Last used", Unit: ""}, {Key: "days_unused", Label: "Days", Unit: "count"}},
 			Rows: []Row{{Dimensions: map[string]string{"credential_type": "API key", "credential_name": "Laptop", "user": "u1", "last_used": "Never"}, Values: map[string]*float64{"days_unused": v(40)}}}},
 	}
 	got := RedactCosts(r)
@@ -131,11 +131,11 @@ func TestOpsExports(t *testing.T) {
 	r := fixture()
 	v := func(x float64) *float64 { return &x }
 	r.Sections = append(r.Sections,
-		Section{ID: "provider_sla", Title: "Provider SLA", Columns: []Column{{"upstream", "Provider", ""}, {"sla_status", "Status", ""}, {"availability", "Availability", "ratio"}, {"latency_p95_ms", "95th-percentile latency", "ms"}},
+		Section{ID: "provider_sla", Title: "Provider SLA", Columns: []Column{{Key: "upstream", Label: "Provider", Unit: ""}, {Key: "sla_status", Label: "Status", Unit: ""}, {Key: "availability", Label: "Availability", Unit: "ratio"}, {Key: "latency_p95_ms", Label: "95th-percentile latency", Unit: "ms"}},
 			Rows: []Row{{Dimensions: map[string]string{"upstream": "up-1", "sla_status": "Availability below target"}, Values: map[string]*float64{"availability": v(.981), "latency_p95_ms": v(2100)}}}},
-		Section{ID: "security_categories", Title: "Findings by category", Columns: []Column{{"check", "Check", ""}, {"category", "Category", ""}, {"findings", "Findings", "count"}},
+		Section{ID: "security_categories", Title: "Findings by category", Columns: []Column{{Key: "check", Label: "Check", Unit: ""}, {Key: "category", Label: "Category", Unit: ""}, {Key: "findings", Label: "Findings", Unit: "count"}},
 			Rows: []Row{{Dimensions: map[string]string{"check": "Image safety", "category": "Violence"}, Values: map[string]*float64{"findings": v(3)}}}},
-		Section{ID: "credentials", Title: "Unused credentials", Columns: []Column{{"credential_name", "Name", ""}, {"last_used", "Last used", ""}, {"days_unused", "Days since last use", "count"}},
+		Section{ID: "credentials", Title: "Unused credentials", Columns: []Column{{Key: "credential_name", Label: "Name", Unit: ""}, {Key: "last_used", Label: "Last used", Unit: ""}, {Key: "days_unused", Label: "Days since last use", Unit: "count"}},
 			Rows: []Row{{Dimensions: map[string]string{"credential_name": "Nightly export", "last_used": "Never"}, Values: map[string]*float64{"days_unused": v(41)}}}},
 	)
 	// CSV is one table: the main table, or the first section of a

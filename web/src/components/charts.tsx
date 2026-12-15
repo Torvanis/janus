@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useId, useMemo, useRef, useState, type ReactNode } from 'react';
 import type { Breakdown, TimePoint } from '../lib/types';
-import { formatNumber, formatUSD } from '../lib/format';
+import { formatNumber, formatUSDSummary, usdSummary } from '../lib/format';
 import { sortCollection } from '../lib/collections';
 import { BreakdownDetails } from './BreakdownDetails';
 
@@ -103,8 +103,14 @@ export function breakdownValue(row: Breakdown, metric: MetricKey): number {
   }
 }
 
+/** Chart figures are summaries: cost under one cent reads "<$0.01". */
 export function formatMetric(value: number, metric: MetricKey): string {
-  return metric === 'cost' ? formatUSD(value, { compact: true }) : formatNumber(value, { compact: true });
+  return metric === 'cost' ? formatUSDSummary(value, { compact: true }) : formatNumber(value, { compact: true });
+}
+
+/** Hover title with the exact cost when formatMetric rounded it. */
+export function metricTitle(value: number, metric: MetricKey): string | undefined {
+  return metric === 'cost' ? usdSummary(value, { compact: true }).title : undefined;
 }
 
 /**
@@ -172,6 +178,7 @@ function ChartScale({
               lineHeight: 1,
               whiteSpace: 'nowrap',
             }}
+            title={format ? undefined : metricTitle(max * fraction, metric)}
           >
             {format ? format(max * fraction) : formatMetric(max * fraction, metric)}
           </span>
@@ -293,8 +300,8 @@ function SingleAreaChart({
         </svg>
       </ChartScale>
       <div className="row-between small muted" style={{ marginTop: 6 }}>
-        <span>peak {formatMetric(peak, metric)}</span>
-        <span>total {formatMetric(total, metric)}</span>
+        <span title={metricTitle(peak, metric)}>peak {formatMetric(peak, metric)}</span>
+        <span title={metricTitle(total, metric)}>total {formatMetric(total, metric)}</span>
       </div>
     </figure>
   );
@@ -435,8 +442,8 @@ function StackedAreaChart({
         ))}
       </ul>
       <div className="row-between small muted" style={{ marginTop: 6 }}>
-        <span>peak {show(peak)}</span>
-        <span>total {show(total)}</span>
+        <span title={format ? undefined : metricTitle(peak, metric)}>peak {show(peak)}</span>
+        <span title={format ? undefined : metricTitle(total, metric)}>total {show(total)}</span>
       </div>
     </figure>
   );
@@ -661,7 +668,9 @@ export function BarList({
                 <span className="truncate" title={row.label}>
                   {row.label || '—'}
                 </span>
-                <span className="num muted">{formatMetric(value, metric)}</span>
+                <span className="num muted" title={metricTitle(value, metric)}>
+                  {formatMetric(value, metric)}
+                </span>
               </div>
               <div className="meter" aria-hidden="true">
                 <div
@@ -678,6 +687,7 @@ export function BarList({
         rows={ordered.map((row) => ({ key: row.key, label: row.label, value: breakdownValue(row, metric) }))}
         metricLabel={METRIC_LABEL[metric]}
         format={(value) => formatMetric(value, metric)}
+        title={(value) => metricTitle(value, metric)}
       />
     </div>
   );
@@ -787,13 +797,25 @@ export function DonutChart({ items, metric }: { items: Breakdown[]; metric: Metr
         rows={ordered.map((row) => ({ key: row.key, label: row.label, value: breakdownValue(row, metric) }))}
         metricLabel={METRIC_LABEL[metric]}
         format={(value) => formatMetric(value, metric)}
+        title={(value) => metricTitle(value, metric)}
       />
     </div>
   );
 }
 
 /** Circular quota gauge with 80% / 95% / breach coloring. */
-export function QuotaRing({ percent, label, caption }: { percent: number; label: string; caption?: string }): ReactNode {
+export function QuotaRing({
+  percent,
+  label,
+  caption,
+  captionTitle,
+}: {
+  percent: number;
+  label: string;
+  caption?: string;
+  /** Hover text for the caption, e.g. the exact amounts behind "<$0.01". */
+  captionTitle?: string;
+}): ReactNode {
   const clamped = Math.max(0, Math.min(100, percent));
   const radius = 34;
   const circumference = 2 * Math.PI * radius;
@@ -835,7 +857,11 @@ export function QuotaRing({ percent, label, caption }: { percent: number; label:
       </svg>
       <div>
         <div style={{ fontWeight: 600 }}>{label}</div>
-        {caption ? <div className="small muted">{caption}</div> : null}
+        {caption ? (
+          <div className="small muted" title={captionTitle}>
+            {caption}
+          </div>
+        ) : null}
       </div>
     </div>
   );

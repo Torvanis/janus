@@ -3,8 +3,11 @@
 // request and where each one came from.
 //
 // Resolution walks bindings from least to most specific scope
-// (org → group → model → managed_model → service_token); a later scope
-// overrides an earlier one, EXCEPT that a check contributed by a Mandatory
+// (org → group → model → managed_model → service_token) and merges per
+// check kind, so several policies can apply to one request. Only ENABLED
+// checks take part: a section an admin switched off contributes nothing —
+// it neither runs nor hides the same kind from another policy. For an
+// enabled kind, a later scope overrides an earlier one, EXCEPT that a check contributed by a Mandatory
 // org-scope policy is a floor: later bindings may add checks or tighten
 // mode/fail/hold, never relax or remove. Every decision is recorded in a
 // Trace so the admin UI can show why a check is on — precedence you cannot
@@ -60,14 +63,18 @@ type TraceEntry struct {
 	// (with Detail naming the check and the relaxation that was refused).
 	Outcome string `json:"outcome"`
 	Detail  string `json:"detail,omitempty"`
+	// Kinds lists the enabled checks this binding contributed (on an
+	// applied entry), so the explain view shows what each policy adds.
+	Kinds []store.SecgwCheckKind `json:"kinds,omitempty"`
 }
 
 // Effective is the merged check set for a subject.
 type Effective struct {
 	Checks map[store.SecgwCheckKind]ResolvedCheck `json:"checks"`
 	Trace  []TraceEntry                           `json:"trace"`
-	// Policy is the most specific policy that contributed, used for
-	// request-level settings (synthetic refusal shape, capture config).
+	// Policy is the most specific policy that contributed an enabled
+	// check, used for request-level settings (synthetic refusal shape,
+	// capture config).
 	Policy *store.SecgwPolicy `json:"-"`
 }
 
@@ -129,6 +136,13 @@ func Resolve(snap *store.SecgwSnapshot, sub Subject) *Effective {
 		floor := p.Mandatory && b.ScopeType == store.SecgwScopeOrg
 		entry.Outcome = "applied"
 		for _, c := range p.Checks {
+			// A switched-off section is absent, not "off wins": it must
+			// neither run (not even observe) nor mask another policy's
+			// enabled check of the same kind, nor relax a floor.
+			if !c.Enabled {
+				continue
+			}
+			entry.Kinds = append(entry.Kinds, c.Kind)
 			cand := ResolvedCheck{SecgwCheck: c, PolicyID: p.ID, PolicyName: p.Name, BindingID: b.ID, ScopeType: b.ScopeType, Floor: floor}
 			prev, exists := eff.Checks[c.Kind]
 			if !exists || !prev.Floor {
@@ -144,10 +158,11 @@ func Resolve(snap *store.SecgwSnapshot, sub Subject) *Effective {
 			}
 		}
 		// A floor also protects against REMOVAL: a later policy that omits
-		// a floored kind leaves it in place, which the loop above already
-		// guarantees by never deleting. A later policy that lists the kind
-		// with Enabled=false is a relaxation and is refused in tighten.
-		eff.Policy = p
+		// a floored kind, or lists it switched off, leaves it in place,
+		// which the loop above guarantees by never deleting.
+		if len(entry.Kinds) > 0 {
+			eff.Policy = p
+		}
 		eff.Trace = append(eff.Trace, entry)
 	}
 	return eff
@@ -183,11 +198,10 @@ var modeRank = map[string]int{store.SecgwModeObserve: 0, store.SecgwModeRedact: 
 // tighten merges cand onto a floored prev. It returns the merged check and
 // a description of the first relaxation that was refused ("" when none).
 func tighten(prev, cand ResolvedCheck) (ResolvedCheck, string) {
+	// Resolve only passes enabled checks here, so a switched-off section
+	// never reaches tighten: there is no "disable" to refuse.
 	out := prev
 	relaxed := ""
-	if !cand.Enabled && prev.Enabled {
-		relaxed = "cannot disable a mandatory check"
-	}
 	if modeRank[cand.Mode] > modeRank[prev.Mode] {
 		out.Mode = cand.Mode
 		out.PolicyID, out.PolicyName, out.BindingID, out.ScopeType = cand.PolicyID, cand.PolicyName, cand.BindingID, cand.ScopeType

@@ -215,3 +215,93 @@ describe('troubleshooting page', () => {
     }
   });
 });
+
+describe('self-hosted engines page', () => {
+  it('has the Custom engines section the model builder links to (#custom-engines)', () => {
+    const page = pageBySlug('admin/self-hosted-engines');
+    const headings = (page?.sections ?? []).map((section) => section.heading);
+    expect(headings).toEqual(expect.arrayContaining(['Custom engines', 'Custom engine jobs', 'Custom engine security']));
+    const custom = page?.sections.find((section) => section.heading === 'Custom engines');
+    const text = custom?.body.join(' ') ?? '';
+    for (const label of ['Add model', 'Engine model name', 'Fill from a curl command', 'Paste an example answer', 'Run test']) {
+      expect(text, `docs should name "${label}"`).toContain(label);
+    }
+    expect(text).toContain(
+      'What works today: every kind of work the builder offers: chat, image, image edit, video, speech, transcription, embeddings and reranking.',
+    );
+    expect(text).not.toContain('coming soon');
+    for (const label of ['A list of vectors', 'A list of scores', 'Where each score is', 'One text per call']) {
+      expect(text, `docs should name "${label}"`).toContain(label);
+    }
+  });
+
+  it('has a working example template for each phase 2 kind of work', () => {
+    const page = pageBySlug('admin/self-hosted-engines');
+    const examples: [string, string, string][] = [
+      ['Custom engine speech', 'speech', '/api/tts'],
+      ['Custom engine transcription', 'transcribe', '/api/stt'],
+      ['Custom engine embeddings', 'embed', '/api/embed'],
+      ['Custom engine reranking', 'rerank', '/api/rank'],
+    ];
+    for (const [heading, op, path] of examples) {
+      const section = page?.sections.find((s) => s.heading === heading);
+      expect(section?.code?.language, heading).toBe('json');
+      const template = JSON.parse(section?.code?.code ?? '{}') as {
+        operations: Record<string, { request: { path: string }; response: { mode: string; result: Record<string, string> } }>;
+      };
+      expect(Object.keys(template.operations)).toEqual([op]);
+      expect(template.operations[op]?.request.path).toBe(path);
+      expect(template.operations[op]?.response.mode).toBe('sync');
+    }
+    const rerank = page?.sections.find((s) => s.heading === 'Custom engine reranking');
+    const result = (JSON.parse(rerank?.code?.code ?? '{}') as { operations: { rerank: { response: { result: unknown } } } })
+      .operations.rerank.response.result;
+    expect(result).toEqual({ type: 'scores', path: '$.ranking', index: '$.doc', score: '$.s' });
+  });
+
+  it('documents chat: streaming, no tools, images only when declared, estimated usage, and two examples', () => {
+    const page = pageBySlug('admin/self-hosted-engines');
+    const chat = page?.sections.find((s) => s.heading === 'Custom engine chat');
+    const text = chat?.body.join(' ') ?? '';
+    for (const label of [
+      'Where the reply is',
+      'Where each new piece of text is',
+      'Where the last-event flag is',
+      'The engine only streams',
+      'Tool calling is not supported',
+      'only when Goes in has Image',
+      'Janus estimates them',
+      'Conversation format',
+    ]) {
+      expect(text, `chat docs should name "${label}"`).toContain(label);
+    }
+    type ChatTemplate = {
+      operations: Record<
+        string,
+        {
+          request: { path: string; body: Record<string, string> };
+          response: { result: { type: string; path: string }; finish: string; finish_map: Record<string, string> };
+          usage?: Record<string, string>;
+          stream: Record<string, unknown>;
+        }
+      >;
+    };
+    const ndjson = (JSON.parse(chat?.code?.code ?? '{}') as ChatTemplate).operations.chat;
+    expect(ndjson?.request).toMatchObject({
+      path: '/api/complete',
+      body: { prompt: '{{prompt_text}}', max_new: '{{max_tokens}}' },
+    });
+    expect(ndjson?.response.result).toEqual({ type: 'text', path: '$.output.text' });
+    expect(ndjson?.response.finish_map).toEqual({ eos: 'stop', max_len: 'length' });
+    expect(ndjson?.usage).toEqual({ prompt_tokens: '$.counts.in', completion_tokens: '$.counts.out' });
+    expect(ndjson?.stream).toMatchObject({ format: 'ndjson', body: { stream: true }, delta: '$.piece', done_path: '$.done' });
+    const sse = page?.sections.find((s) => s.heading === 'Custom engine chat over server-sent events');
+    const sseChat = (JSON.parse(sse?.code?.code ?? '{}') as ChatTemplate).operations.chat;
+    expect(sseChat?.stream).toMatchObject({
+      format: 'sse',
+      path: '/api/complete_sse',
+      delta: '$.token.text',
+      finish: '$.details.finish',
+    });
+  });
+});

@@ -965,7 +965,7 @@ func (s *Server) handleExportRequests(w http.ResponseWriter, r *http.Request) {
 			e.CreatedAt.Format(time.RFC3339), csvSafe(e.ModelName), csvSafe(e.RequestedModelName), csvSafe(e.Modality), strconv.Itoa(e.HTTPStatus),
 			strconv.Itoa(e.LatencyMs), strconv.FormatInt(e.TokensIn, 10), strconv.FormatInt(e.TokensOut, 10),
 			strconv.FormatInt(e.TokensCached, 10), strconv.FormatInt(e.TokensCacheWrite5m, 10),
-			strconv.FormatInt(e.TokensCacheWrite1h, 10), fmt.Sprintf("%.6f", usage.USD(e.CostNano)), csvSafe(e.ErrorCode), csvSafe(e.RequestID), csvSafe(e.TeamIDs), csvSafe(requestChargedTeamLabel(e)),
+			strconv.FormatInt(e.TokensCacheWrite1h, 10), exactUSD(e.CostNano), csvSafe(e.ErrorCode), csvSafe(e.RequestID), csvSafe(e.TeamIDs), csvSafe(requestChargedTeamLabel(e)),
 		}
 		if crossUser {
 			row = append([]string{row[0], csvSafe(e.UserEmail), csvSafe(e.UserName), csvSafe(e.ServiceTokenName)}, row[1:]...)
@@ -1488,4 +1488,23 @@ func modalityCatalog() []map[string]string {
 		out = append(out, map[string]string{"value": m, "label": usage.ModalityLabel(m)})
 	}
 	return out
+}
+
+// exactUSD writes a nano-USD amount as an exact decimal dollar string for
+// exports: every recorded digit (up to nine decimals), at least six so the
+// column keeps its usual shape. "%.6f" rounded per-request costs under a
+// micro-dollar ($0.0000042 became 0.000004); an export carries the raw
+// amount, never a rounded one.
+func exactUSD(nano int64) string {
+	sign := ""
+	u := uint64(nano)
+	if nano < 0 {
+		sign = "-"
+		u = uint64(-(nano + 1)) + 1 // safe for math.MinInt64
+	}
+	frac := fmt.Sprintf("%09d", u%uint64(usage.NanoPerUSD))
+	for len(frac) > 6 && frac[len(frac)-1] == '0' {
+		frac = frac[:len(frac)-1]
+	}
+	return sign + strconv.FormatUint(u/uint64(usage.NanoPerUSD), 10) + "." + frac
 }

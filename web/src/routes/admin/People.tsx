@@ -18,6 +18,7 @@ import { LegacyWorkspaceRedirect } from '../../app/LegacyWorkspaceRedirect';
 import { useLocalOnly, useMe } from '../../app/session';
 import { t } from '../../lib/i18n';
 import { CreateLocalUserModal, ResetPasswordModal } from './LocalUserDialogs';
+import { Money } from '../../components/Money';
 
 const PAGE_SIZE = 50;
 const PAGE_SIZES = [25, 50, 100, 200];
@@ -341,7 +342,11 @@ function UsersTab(): ReactNode {
                           </td>
                           <td className="small muted">{formatRelative(user.created_at)}</td>
                           <td className="small muted">{formatRelative(user.last_login_at)}</td>
-                          {localOnly ? null : <td className="num small">{formatUSD(user.spend_30d_usd * 1_000_000_000)}</td>}
+                          {localOnly ? null : (
+                            <td className="num small">
+                              <Money nano={user.spend_30d_usd * 1_000_000_000} summary />
+                            </td>
+                          )}
                           <td className="num small">{formatNumber(user.tokens_out_30d)}</td>
                           <td>
                             {user.is_active ? (

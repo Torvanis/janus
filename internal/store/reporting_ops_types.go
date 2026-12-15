@@ -685,7 +685,7 @@ var reportMigrationColumns = []reporting.Column{
 	{Key: "requests", Label: "Requests", Unit: "count"},
 	{Key: "requests_per_day", Label: "Requests per day", Unit: "count"},
 	{Key: "cost_usd", Label: "Recorded cost (USD)", Unit: "USD"},
-	{Key: "cost_per_request_usd", Label: "Cost per request (USD)", Unit: "USD"},
+	{Key: "cost_per_request_usd", Label: "Cost per request (USD)", Unit: "USD", PerUnit: true},
 	{Key: "tokens_per_request", Label: "Tokens per request", Unit: "tokens"},
 	{Key: "latency_p50_ms", Label: "Median latency", Unit: "ms"},
 	{Key: "latency_p95_ms", Label: "95th-percentile latency", Unit: "ms"},

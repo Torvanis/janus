@@ -3,7 +3,7 @@ import { Link } from 'react-router-dom';
 import { useQuery } from '@tanstack/react-query';
 import { api } from '../lib/api';
 import { isRenamedModel, publicModelName, type GlobalDashboard } from '../lib/types';
-import { formatDate, formatNumber, formatUSD } from '../lib/format';
+import { formatDate, formatNumber } from '../lib/format';
 import { cacheMeta } from '../lib/cache';
 import { AreaChart, BarList } from '../components/charts';
 import { AsyncSection, Badge } from '../components/ui';
@@ -11,6 +11,7 @@ import { useUrlState } from '../lib/hooks';
 import { t } from '../lib/i18n';
 import { useDefaultMetric, useLocalOnly, type DashboardMetric } from '../app/session';
 import { TokenDirectionPicker, tokenDirectionSeries, type TokenDirection } from './shared';
+import { Money } from '../components/Money';
 
 // tokenDirectionSeries moved to routes/shared.tsx on main so the Dashboard,
 // Explore and admin Overview charts share one implementation; the local copy
@@ -82,7 +83,9 @@ export function ExplorePage(): ReactNode {
               {localOnly ? null : (
                 <article className="tile">
                   <div className="overline">{t('explore.spend30d')}</div>
-                  <div className="tile-value">{formatUSD(data.totals_30d.cost_nanousd, { compact: true })}</div>
+                  <div className="tile-value">
+                    <Money nano={data.totals_30d.cost_nanousd} summary compact />
+                  </div>
                   <div className="tile-meta">{t('explore.acrossUpstreams')}</div>
                 </article>
               )}

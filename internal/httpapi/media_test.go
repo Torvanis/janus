@@ -267,6 +267,9 @@ type videoEngine struct {
 	// without a length setting); content then overrides the file served.
 	fixedLength bool
 	content     []byte
+	// form: the fields of the last create. Like vLLM-Omni, the engine
+	// reads a multipart form only and refuses a create without a prompt.
+	form map[string]string
 }
 
 func (e *videoEngine) set(status string) { e.mu.Lock(); e.status = status; e.mu.Unlock() }
@@ -281,6 +284,18 @@ func (e *videoEngine) handler(w http.ResponseWriter, r *http.Request) {
 	switch {
 	case r.Method == http.MethodPost && r.URL.Path == "/v1/videos":
 		e.creates++
+		e.form = map[string]string{}
+		if err := r.ParseMultipartForm(1 << 20); err == nil {
+			for k, v := range r.MultipartForm.Value {
+				e.form[k] = v[0]
+			}
+		}
+		if e.form["prompt"] == "" {
+			w.Header().Set("Content-Type", "application/json")
+			w.WriteHeader(http.StatusBadRequest)
+			_, _ = w.Write([]byte(`{"error":{"message":"1 validation error: body.prompt Field required","type":"Bad Request","param":"body.prompt","code":400}}`))
+			return
+		}
 		w.Header().Set("Content-Type", "application/json")
 		_, _ = w.Write([]byte(`{"id":"vid_up_1","object":"video","status":"queued","seconds":"4","size":"1280x720","url":"http://10.0.0.5/out.mp4"}`))
 	case r.Method == http.MethodGet && r.URL.Path == "/v1/videos/vid_up_1":
@@ -365,9 +380,17 @@ func TestSelfHostedVideoJobLifecycle(t *testing.T) {
 	_, other := h.otherUser(t, "sub-b", "b@example.com")
 	ctx := context.Background()
 
-	rec := h.do(http.MethodPost, "/v1/videos", map[string]any{"model": "wan-video", "prompt": "a cat surfing", "seconds": 4})
+	rec := h.do(http.MethodPost, "/v1/videos", map[string]any{"model": "wan-video", "prompt": "a cat surfing", "seconds": 4,
+		"num_frames": 17, "guidance_scale": 3.5, "extra": map[string]any{"a": 1}, "skip": nil})
 	if rec.Code != http.StatusOK {
 		t.Fatalf("create: %d %s", rec.Code, rec.Body.String())
+	}
+	// The JSON create reached the engine as a form, every field kept.
+	if f := engine.form; f["prompt"] != "a cat surfing" || f["model"] != "wan-video" || f["seconds"] != "4" ||
+		f["num_frames"] != "17" || f["guidance_scale"] != "3.5" || f["extra"] != `{"a": 1}` && f["extra"] != `{"a":1}` {
+		t.Fatalf("engine form = %v", f)
+	} else if _, sent := f["skip"]; sent {
+		t.Fatalf("a null field was sent: %v", f)
 	}
 	var created map[string]any
 	_ = json.Unmarshal(rec.Body.Bytes(), &created)

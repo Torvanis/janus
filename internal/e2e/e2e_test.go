@@ -41,6 +41,23 @@ const (
 	modelName  = "e2e-model"
 )
 
+// Harness budgets, not product contracts. The journey asserts what each
+// step returns, never how fast; these only stop a hung gateway from hanging
+// the test (go test -timeout still bounds the run). Every call goes through
+// the SQLite store's single connection, where each commit fsyncs, and the
+// FIPS edition's first-run setup also derives a 400,000-iteration
+// PBKDF2-HMAC-SHA-512 key. The setup request's time tracks store stalls
+// one for one (a 3s held connection made it 4.2s, 16s made it 16.4s), and
+// on a contended CI runner whole packages ran 40-60x slower than usual
+// (blobstore 0.5s -> 32s, e2e 0.6s -> 47s), so it outlived the old 15s
+// client timeout. Measured locally (FIPS settings): setup 0.3-1.2s idle,
+// 1.2-1.7s with -cpu 1 under CPU and fsync load, and 2.2s idle / 5.9-9.7s
+// loaded with -race (the key derivation alone reached 10s there).
+const (
+	requestBudget = 2 * time.Minute
+	pollBudget    = 90 * time.Second
+)
+
 // startGateway boots the gateway exactly as cmd/janus wires it, minus the
 // background jobs the journey does not need, and returns its base URL. The
 // mock upstream is registered later through the admin API, like any real one.
@@ -115,7 +132,7 @@ func newBrowser(t *testing.T, base string) *browser {
 		base: base,
 		http: &http.Client{
 			Jar:     jar,
-			Timeout: 15 * time.Second,
+			Timeout: requestBudget,
 			CheckRedirect: func(*http.Request, []*http.Request) error {
 				return http.ErrUseLastResponse
 			},
@@ -258,7 +275,7 @@ func TestFullUserJourney(t *testing.T) {
 
 	// 3. Wait for discovery, then set a rate card and enable the model.
 	modelID := ""
-	deadline := time.Now().Add(10 * time.Second)
+	deadline := time.Now().Add(pollBudget)
 	for time.Now().Before(deadline) && modelID == "" {
 		listing := b.mustCall(http.MethodGet, "/api/v1/admin/models", nil, "", http.StatusOK)
 		if models, ok := listing["models"].([]any); ok {
@@ -327,7 +344,7 @@ func TestFullUserJourney(t *testing.T) {
 
 	// 8. The request log shows the metered event (recording is async).
 	var event map[string]any
-	deadline = time.Now().Add(10 * time.Second)
+	deadline = time.Now().Add(pollBudget)
 	for time.Now().Before(deadline) && event == nil {
 		log := b.mustCall(http.MethodGet, "/api/v1/requests", nil, "", http.StatusOK)
 		if reqs, ok := log["requests"].([]any); ok {

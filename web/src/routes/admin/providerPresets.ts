@@ -183,6 +183,15 @@ export const PROVIDER_PRESETS: ProviderPreset[] = [
     group: 'selfHosted',
   },
   {
+    id: 'custom_engine',
+    label: 'Custom engine (any HTTP server)',
+    adapterType: 'custom_engine',
+    baseURL: '',
+    placeholder: 'http://engine:8000',
+    name: 'Custom engine',
+    group: 'selfHosted',
+  },
+  {
     id: 'openai_compatible',
     label: 'Other OpenAI-compatible endpoint',
     adapterType: 'openai_compatible',
@@ -242,6 +251,7 @@ const ADAPTER_LABELS: Record<string, string> = {
   ollama: 'Ollama',
   tei: 'Hugging Face TEI',
   comfyui: 'ComfyUI',
+  custom_engine: 'Custom engine',
 };
 
 /**

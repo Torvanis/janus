@@ -16,6 +16,7 @@ import (
 	"strings"
 	"sync"
 	"testing"
+	"time"
 
 	"github.com/torvanis/janus/internal/auth"
 	dec "github.com/torvanis/janus/internal/classify"
@@ -380,12 +381,22 @@ func TestChildImageSafetyBlocksEveryUnsafeCategory(t *testing.T) {
 	if rec := h.do(http.MethodPost, "/v1/images/generations", map[string]any{"model": "test-model", "prompt": "a cat"}); rec.Code != http.StatusOK {
 		t.Fatalf("safe picture for a child: %d %s", rec.Code, rec.Body.String())
 	}
-	vs, _ := h.store.ListSecgwViolations(context.Background(), store.SecgwViolationFilter{PolicyID: store.SecgwFamilyPolicyID})
+	// Violations are written after the usage event, in the background
+	// (recordEvent -> RunAfterInsert), so wait for them rather than reading
+	// once: a loaded runner lands the last row after the response.
 	n := 0
-	for _, v := range vs {
-		if v.Kind == string(store.SecgwCheckImageSafety) {
-			n++
+	for deadline := time.Now().Add(20 * time.Second); ; {
+		vs, _ := h.store.ListSecgwViolations(context.Background(), store.SecgwViolationFilter{PolicyID: store.SecgwFamilyPolicyID})
+		n = 0
+		for _, v := range vs {
+			if v.Kind == string(store.SecgwCheckImageSafety) {
+				n++
+			}
 		}
+		if n >= 3 || time.Now().After(deadline) {
+			break
+		}
+		time.Sleep(50 * time.Millisecond)
 	}
 	if n < 3 {
 		t.Fatalf("child image violations = %d", n)

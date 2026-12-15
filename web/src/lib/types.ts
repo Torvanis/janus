@@ -1584,6 +1584,8 @@ interface SecgwTraceEntry {
   scope_id?: string;
   outcome: 'applied' | 'skipped_disabled' | 'skipped_missing_policy' | 'overridden_by_mandatory';
   detail?: string;
+  /** Enabled checks this binding contributed; switched-off sections never appear. */
+  kinds?: string[];
 }
 
 export interface SecgwOverview {

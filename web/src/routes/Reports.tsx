@@ -1456,6 +1456,31 @@ export default function Reports() {
       void client.invalidateQueries({ queryKey: ['reports', 'runs'] });
     },
   });
+  // Run again: a run of a saved report runs the report as it is saved now;
+  // other runs run their frozen definition again. A drill level keeps its
+  // breadcrumbs unless the saved report's current settings rule it out, in
+  // which case the whole report runs and the reader says why.
+  const [rerunNote, setRerunNote] = useState<{ runID: string; text: string }>();
+  const rerun = useMutation({
+    mutationFn: (id: string) =>
+      api.post<{ run: ReportRun; rerun?: { source: string; drill_dropped?: boolean } }>(
+        `${ROOT}/runs/${encodeURIComponent(id)}/rerun`,
+        {},
+      ),
+    onSuccess: ({ run, rerun: how }) => {
+      setRerunNote(
+        how?.drill_dropped
+          ? {
+              runID: run.id,
+              text: "This drill-down doesn't fit the saved report's current settings, so the whole report ran again with them.",
+            }
+          : undefined,
+      );
+      client.setQueryData(['reports', 'run', run.id], { run });
+      openRun(run.id);
+      void client.invalidateQueries({ queryKey: ['reports', 'runs'] });
+    },
+  });
   // Drill-down: a new run of this run narrowed to one row value, owned by the
   // viewer and checked against their access like any run.
   const drill = useMutation({
@@ -1608,11 +1633,17 @@ export default function Reports() {
             {({ run: r, share }) => (
               <>
                 <SharedRunNote share={share} />
+                {rerunNote?.runID === r.id && (
+                  <p className="secondary" role="note">
+                    {rerunNote.text}
+                  </p>
+                )}
                 <DrillCrumbs
                   drill={r.drill}
                   dimensionLabel={dimensionLabel}
                   onOpen={(id) => {
                     drill.reset();
+                    rerun.reset();
                     openRun(id);
                   }}
                 />
@@ -1671,7 +1702,7 @@ export default function Reports() {
                       result={r.result}
                       runID={r.id}
                       reportID={r.report_id || undefined}
-                      onRunAgain={() => runSaved.mutate({ definition: r.definition, id: r.report_id || undefined })}
+                      onRunAgain={() => rerun.mutate(r.id)}
                       rowActions={{
                         dimensions: catalog.data?.dimensions.map((item) => item.id) ?? [],
                         dimensionLabel,
@@ -1712,6 +1743,7 @@ export default function Reports() {
           </AsyncSection>
           {feedback(runAction.error)}
           {feedback(runSaved.error)}
+          {feedback(rerun.error)}
         </section>
       )}
       {!runID && tab === 'Budgets' && !localOnly && <Budgets />}

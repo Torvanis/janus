@@ -216,7 +216,7 @@ describe('pivot view in the reader', () => {
       { key: 'user', label: 'User', unit: '' },
       { key: 'model', label: 'Model', unit: '' },
       { key: 'requests', label: 'Requests', unit: 'count' },
-      { key: 'calc_cpr', label: 'Cost per request', unit: 'USD' },
+      { key: 'calc_cpr', label: 'Cost per request', unit: 'USD', per_unit: true },
     ],
     rows: [
       { dimensions: { user: 'u1', model: 'm1' }, values: { requests: 10, calc_cpr: 0.0042 } },
@@ -251,7 +251,7 @@ describe('pivot view in the reader', () => {
     },
     metrics: [
       { key: 'requests', label: 'Requests', unit: 'count' },
-      { key: 'calc_cpr', label: 'Cost per request', unit: 'USD' },
+      { key: 'calc_cpr', label: 'Cost per request', unit: 'USD', per_unit: true },
     ],
     dimensions: ['user', 'model'],
     limit: 200,
@@ -271,11 +271,12 @@ describe('pivot view in the reader', () => {
     expect(data.closest('details')).toBeNull();
     expect(screen.getAllByRole('table', { name: 'Report data' })).toHaveLength(1);
     expect(within(data).getByRole('group', { name: 'Report data view' })).toBeTruthy();
-    // The calculated column: a card with four-decimal dollars, and a table column.
-    expect(screen.getAllByText('$0.0028').length).toBeGreaterThan(0);
+    // The calculated column: a card and a table column. Cost per request is a
+    // per-request amount, so it keeps the exact figure (not "<$0.01").
+    expect(screen.getAllByText('$0.002800').length).toBeGreaterThan(0);
     const table = screen.getByRole('table', { name: 'Report data' });
     expect(within(table).getByRole('button', { name: /Sort by Cost per request/ })).toBeTruthy();
-    expect(within(table).getByText('$0.0042')).toBeTruthy();
+    expect(within(table).getByTitle(/0\.0042/).textContent).toBe('$0.004200');
     const toggle = screen.getByRole('group', { name: 'Report data view' });
     expect(within(toggle).getByRole('button', { name: 'Table' }).getAttribute('aria-pressed')).toBe('true');
     await act(async () => {
@@ -312,6 +313,67 @@ describe('pivot view in the reader', () => {
     // Another value asks the server again.
     fireEvent.change(screen.getByRole('combobox', { name: 'Report data pivot value' }), { target: { value: 'calc_cpr' } });
     await waitFor(() => expect(paths.at(-1)).toBe('/api/v1/reports/runs/r1/sections/main/pivot?metric=calc_cpr&limit=200'));
+  });
+
+  it('keeps per-request money exact while money totals read <$0.01', async () => {
+    mock.get.mockImplementation((path: string) =>
+      Promise.resolve(
+        path.includes('/pivot')
+          ? {
+              ...pivot,
+              pivot: {
+                ...pivot.pivot,
+                metric: { key: 'calc_cpr', label: 'Cost per request', unit: 'USD', per_unit: true },
+                row_values: [
+                  { key: 'u1', label: 'Ada', cells: [0.000042, null], total: 0.000042 },
+                  { key: 'u2', label: 'Grace', cells: [null, 0.00003], total: 0.00003 },
+                ],
+                column_totals: [0.000042, 0.00003],
+                grand_total: 0.000036,
+              },
+            }
+          : { exports: [], formats: ['csv'] },
+      ),
+    );
+    const sub = result();
+    sub.definition = { ...sub.definition, pivot: { main: { rows: 'user', columns: 'model', metric: 'calc_cpr' } } };
+    sub.columns = [
+      { key: 'user', label: 'User', unit: '' },
+      { key: 'model', label: 'Model', unit: '' },
+      { key: 'requests', label: 'Requests', unit: 'count' },
+      { key: 'cost_usd', label: 'Recorded cost (USD)', unit: 'USD' },
+      // The server marks a money/count calculated column as per request.
+      { key: 'calc_cpr', label: 'Cost per request', unit: 'USD', per_unit: true },
+    ];
+    sub.rows = [
+      { dimensions: { user: 'u1', model: 'm1' }, values: { requests: 100, cost_usd: 0.0042, calc_cpr: 0.000042 } },
+      { dimensions: { user: 'u2', model: 'm2' }, values: { requests: 50, cost_usd: 0.0015, calc_cpr: 0.00003 } },
+    ];
+    sub.totals = { requests: 150, cost_usd: 0.0057, calc_cpr: 0.000038 };
+    wrap(<ReportResultView result={sub} runID="r1" />);
+    // Overview cards: the spend total is a summary, the cost per request exact.
+    const cards = screen.getByRole('region', { name: 'Overview' });
+    expect(within(cards).getByText('$0.000038')).toBeTruthy();
+    expect(within(cards).getByText('<$0.01')).toBeTruthy();
+    // The pivot of the per-request column: every cell and total exact.
+    const grid = await screen.findByRole('table', { name: /Report data: Cost per request by user and model/ });
+    const ada = within(grid).getByRole('row', { name: /Ada/ });
+    expect(
+      within(ada)
+        .getAllByRole('cell')
+        .map((c) => c.textContent),
+    ).toEqual(['$0.000042', '—', '$0.000042']);
+    expect(within(grid).getByText('$0.000036')).toBeTruthy();
+    expect(within(grid).queryByText('<$0.01')).toBeNull();
+    // The table: each row's cost per request exact, its spend a summary.
+    fireEvent.click(within(screen.getByRole('group', { name: 'Report data view' })).getByRole('button', { name: 'Table' }));
+    const table = await screen.findByRole('table', { name: 'Report data' });
+    const first = within(table).getByRole('row', { name: /u1|m1/ });
+    const cells = within(first)
+      .getAllByRole('cell')
+      .map((c) => c.textContent);
+    expect(cells).toContain('$0.000042');
+    expect(cells).toContain('<$0.01');
   });
 
   it('offers no pivot for one grouping and opens a saved pivot first', async () => {

@@ -1,0 +1,280 @@
+/* Upstreams → a custom engine upstream → Models: the model builder. */
+
+/* Nothing in the builder may widen the drawer past a phone screen. */
+.ce-root,
+.ce-root * {
+  min-width: 0;
+}
+.ce-root {
+  max-width: 100%;
+  overflow-wrap: anywhere;
+}
+
+/* Fields side by side where there is room, one column on a phone. */
+.ce-grid {
+  display: grid;
+  gap: var(--janus-space-3);
+  grid-template-columns: repeat(auto-fill, minmax(min(100%, 14rem), 1fr));
+}
+.ce-call {
+  display: grid;
+  gap: var(--janus-space-3);
+  grid-template-columns: minmax(6.5rem, 8rem) 1fr;
+}
+@media (max-width: 480px) {
+  .ce-call {
+    grid-template-columns: 1fr;
+  }
+}
+
+.ce-fieldset {
+  border: 1px solid var(--janus-color-border-default);
+  border-radius: var(--janus-radius-lg);
+  padding: var(--janus-space-3);
+  margin: 0;
+}
+.ce-fieldset > legend {
+  font-weight: 600;
+  padding: 0 var(--janus-space-1);
+}
+.ce-checks {
+  display: flex;
+  flex-wrap: wrap;
+  gap: var(--janus-space-1) var(--janus-space-3);
+}
+
+/* Checkboxes, radios and chips are tap targets: at least 44px tall. */
+.ce-check {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--janus-space-2);
+  min-height: 44px;
+  cursor: pointer;
+}
+.ce-check input {
+  width: 20px;
+  height: 20px;
+}
+.ce-root button,
+.ce-editor .input,
+.ce-editor .select {
+  min-height: 44px;
+}
+.ce-root button:not(.ce-tree-pick):not(.ce-chip) {
+  min-width: 44px;
+}
+
+.ce-chips {
+  display: flex;
+  flex-wrap: wrap;
+  gap: var(--janus-space-2);
+}
+.ce-chip {
+  min-height: 44px;
+  padding: 0 var(--janus-space-3);
+  border-radius: 999px;
+  border: 1px dashed var(--janus-color-border-strong, var(--janus-color-border-default));
+  background: var(--janus-color-bg-subtle, transparent);
+  color: inherit;
+  font-family: var(--janus-font-mono, monospace);
+  font-size: var(--janus-text-sm);
+  cursor: grab;
+  touch-action: manipulation;
+}
+.ce-chip-placed {
+  border-style: solid;
+  border-color: var(--janus-color-success-fg, currentColor);
+}
+.ce-select-sm {
+  width: auto;
+  max-width: 10rem;
+}
+
+.ce-code {
+  width: 100%;
+  font-size: var(--janus-text-sm);
+  white-space: pre;
+  overflow: auto;
+}
+.ce-header-row {
+  display: grid;
+  gap: var(--janus-space-2);
+  grid-template-columns: 1fr 1fr auto;
+  align-items: center;
+}
+@media (max-width: 480px) {
+  .ce-header-row {
+    grid-template-columns: 1fr auto;
+  }
+  .ce-header-row > :nth-child(2) {
+    grid-column: 1 / 2;
+    grid-row: 2;
+  }
+}
+
+.ce-param {
+  border-top: 1px solid var(--janus-color-border-default);
+  padding-top: var(--janus-space-2);
+}
+.ce-param-grid {
+  display: grid;
+  gap: var(--janus-space-2);
+  grid-template-columns: repeat(auto-fill, minmax(min(100%, 7.5rem), 1fr));
+  align-items: center;
+  margin-top: var(--janus-space-1);
+}
+
+.ce-subpanel,
+.ce-card {
+  border: 1px solid var(--janus-color-border-default);
+  border-radius: var(--janus-radius-lg);
+  padding: var(--janus-space-3);
+}
+.ce-note {
+  border-left: 3px solid var(--janus-color-success-fg, currentColor);
+  padding: var(--janus-space-2) var(--janus-space-3);
+}
+.ce-problems,
+.ce-warnings {
+  margin: 0;
+  padding-left: var(--janus-space-4);
+}
+.ce-warning {
+  color: var(--janus-color-warning-fg, inherit);
+}
+
+/* The example answer as a tree: each key and value is one tap target. */
+.ce-tree,
+.ce-tree ul {
+  list-style: none;
+  margin: 0;
+  padding-left: var(--janus-space-3);
+}
+.ce-tree {
+  padding-left: 0;
+  max-height: 22rem;
+  overflow: auto;
+}
+.ce-tree-pick {
+  display: block;
+  width: 100%;
+  min-height: 44px;
+  text-align: left;
+  background: none;
+  border: 0;
+  border-radius: var(--janus-radius-md, 6px);
+  color: inherit;
+  font-family: var(--janus-font-mono, monospace);
+  font-size: var(--janus-text-sm);
+  cursor: pointer;
+  overflow-wrap: anywhere;
+}
+.ce-tree-pick:hover,
+.ce-tree-pick:focus-visible {
+  background: var(--janus-color-bg-subtle, rgba(127, 127, 127, 0.12));
+}
+.ce-tree-key {
+  font-weight: 600;
+}
+
+/* Test report: long answers scroll inside their box, never the page. */
+.ce-pre {
+  max-height: 16rem;
+  overflow: auto;
+  white-space: pre-wrap;
+  word-break: break-word;
+  font-size: var(--janus-text-sm);
+  margin: 0;
+  padding: var(--janus-space-2);
+  border: 1px solid var(--janus-color-border-default);
+  border-radius: var(--janus-radius-md, 6px);
+}
+.ce-media {
+  display: flex;
+  flex-wrap: wrap;
+  gap: var(--janus-space-2);
+}
+.ce-media img,
+.ce-media video {
+  max-width: min(100%, 20rem);
+  height: auto;
+  border-radius: var(--janus-radius-md, 6px);
+}
+.ce-errors ul {
+  margin: 0;
+  padding-left: var(--janus-space-4);
+}
+.ce-ok {
+  color: var(--janus-color-success-fg, inherit);
+}
+.ce-dl {
+  display: grid;
+  grid-template-columns: auto 1fr;
+  gap: var(--janus-space-1) var(--janus-space-3);
+  margin: 0;
+}
+.ce-dl dd {
+  margin: 0;
+}
+
+/* The list: chips wrap, the table never pushes the drawer sideways. */
+table.data.ce-list th,
+table.data.ce-list td {
+  white-space: normal;
+  vertical-align: top;
+}
+
+/* The model list: a table where there is room, one card per model on a phone.
+   (The builder's min-width: 0 lets table cells shrink to a letter wide, so the
+   phone layout must not be a table at all.) */
+@media (max-width: 640px) {
+  .ce-list thead {
+    position: absolute;
+    width: 1px;
+    height: 1px;
+    overflow: hidden;
+    clip: rect(0 0 0 0);
+  }
+  .ce-list,
+  .ce-list tbody,
+  .ce-list tr,
+  .ce-list th,
+  .ce-list td {
+    display: block;
+    width: 100%;
+  }
+  .ce-list tr {
+    padding: var(--janus-space-3) 0;
+    border-bottom: 1px solid var(--janus-color-border-default);
+  }
+  .ce-list th,
+  .ce-list td {
+    border: 0;
+    padding: var(--janus-space-1) 0;
+    text-align: left;
+  }
+}
+.ce-list code {
+  overflow-wrap: break-word;
+}
+/* The name cell is a row header for screen readers, not a column heading. */
+.ce-list tbody th {
+  text-transform: none;
+  letter-spacing: normal;
+  font-weight: normal;
+}
+.ce-media audio {
+  width: 100%;
+  max-width: 480px;
+  min-height: 44px;
+}
+.ce-file {
+  min-height: 44px;
+  max-width: 100%;
+}
+.ce-wrap {
+  overflow-wrap: anywhere;
+}
+.ce-scores {
+  max-width: 320px;
+}

@@ -258,7 +258,7 @@ func BuildPivot(r Result, t Table, rows []Row, rowsDim, colsDim, metric string, 
 		}
 		return Column{Key: key, Label: label(key)}
 	}
-	p := &Pivot{Table: t.Key, Title: t.Title, Metric: Column{Key: m.Key, Label: columnTitle(m), Unit: m.Unit}, Rows: dimColumn(rowsDim), Columns: dimColumn(colsDim), Totals: comp != nil, Notes: []string{}}
+	p := &Pivot{Table: t.Key, Title: t.Title, Metric: Column{Key: m.Key, Label: columnTitle(m), Unit: m.Unit, PerUnit: m.PerUnit}, Rows: dimColumn(rowsDim), Columns: dimColumn(colsDim), Totals: comp != nil, Notes: []string{}}
 	shown := func(row Row, dim string) (string, string) {
 		key := row.Dimensions[dim]
 		text := row.Dimensions[dim+"_label"]
@@ -515,9 +515,9 @@ func pivotTable(p *Pivot) ([]Column, []Row) {
 	rowKey := p.Rows.Key
 	cols := []Column{{Key: rowKey, Label: p.Rows.Label + " \u2193 / " + p.Columns.Label + " \u2192"}}
 	for i, h := range p.Headers {
-		cols = append(cols, Column{Key: "pivot_" + strconv.Itoa(i), Label: h.Label, Unit: p.Metric.Unit})
+		cols = append(cols, Column{Key: "pivot_" + strconv.Itoa(i), Label: h.Label, Unit: p.Metric.Unit, PerUnit: p.Metric.PerUnit})
 	}
-	cols = append(cols, Column{Key: "pivot_total", Label: "Total", Unit: p.Metric.Unit})
+	cols = append(cols, Column{Key: "pivot_total", Label: "Total", Unit: p.Metric.Unit, PerUnit: p.Metric.PerUnit})
 	rows := make([]Row, 0, len(p.Body)+1)
 	for _, b := range p.Body {
 		row := Row{Dimensions: map[string]string{rowKey: b.Label}, Values: map[string]*float64{"pivot_total": b.Total}}

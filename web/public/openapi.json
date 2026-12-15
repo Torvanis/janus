@@ -3566,6 +3566,272 @@
         }
       }
     },
+    "/api/v1/admin/upstreams/{id}/custom-engine/models": {
+      "get": {
+        "tags": [
+          "admin"
+        ],
+        "summary": "List the custom engine models (templates) of an upstream",
+        "security": [
+          {
+            "sessionCookie": []
+          }
+        ],
+        "parameters": [
+          {
+            "$ref": "#/components/parameters/id"
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "{models:[{id, upstream_id, name, display_name, description, template, operations, warnings, version, model_id, model_status, created_at, updated_at}]}."
+          }
+        }
+      },
+      "post": {
+        "tags": [
+          "admin"
+        ],
+        "summary": "Add a custom engine model (template)",
+        "description": "Body {name, display_name, description, template}. The template is checked, saved, audited and the upstream's models refreshed so the model appears pending approval.",
+        "security": [
+          {
+            "sessionCookie": []
+          }
+        ],
+        "parameters": [
+          {
+            "$ref": "#/components/parameters/id"
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object"
+              }
+            }
+          }
+        },
+        "responses": {
+          "201": {
+            "description": "{model}; 400 with error.problems[{where,message}] when the template is refused."
+          }
+        }
+      }
+    },
+    "/api/v1/admin/upstreams/{id}/custom-engine/models/{mid}": {
+      "put": {
+        "tags": [
+          "admin"
+        ],
+        "summary": "Replace a custom engine model (template)",
+        "security": [
+          {
+            "sessionCookie": []
+          }
+        ],
+        "parameters": [
+          {
+            "$ref": "#/components/parameters/id"
+          },
+          {
+            "name": "mid",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "{model}; 400 with error.problems when the template is refused."
+          }
+        }
+      },
+      "delete": {
+        "tags": [
+          "admin"
+        ],
+        "summary": "Delete a custom engine model (template)",
+        "security": [
+          {
+            "sessionCookie": []
+          }
+        ],
+        "parameters": [
+          {
+            "$ref": "#/components/parameters/id"
+          },
+          {
+            "name": "mid",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "204": {
+            "description": "Deleted."
+          }
+        }
+      }
+    },
+    "/api/v1/admin/upstreams/{id}/custom-engine/models/{mid}/test": {
+      "post": {
+        "tags": [
+          "admin"
+        ],
+        "summary": "Run a saved custom engine template once (not billed)",
+        "description": "Body {operation?, inputs?:{prompt, size, n, seconds, frames, image, input, texts, file, query, documents}}. Sends the smallest request (speech: \"Hello from Janus.\"; transcribe: a generated 1 s WAV unless inputs.file; embed: [\"hello\", \"world\"]; rerank: \"red fruit\" over [\"apple\", \"banana\", \"cherry\"]); makes no usage row, bill or media job.",
+        "security": [
+          {
+            "sessionCookie": []
+          }
+        ],
+        "parameters": [
+          {
+            "$ref": "#/components/parameters/id"
+          },
+          {
+            "name": "mid",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "{operation, request, status, duration_ms, raw_response, raw_content_type, calls?, normalized:{kind: image|video|audio (media, job?) | text (text) | vectors (count, dims, first) | scores (scores:[{index, score}]) | chat (text, finish, usage?, stream?:{text, finish, usage?, events, first_events, done}), usage?}, errors}."
+          }
+        }
+      }
+    },
+    "/api/v1/admin/upstreams/{id}/custom-engine/test": {
+      "post": {
+        "tags": [
+          "admin"
+        ],
+        "summary": "Run an unsaved custom engine template once (not billed)",
+        "description": "Body {template, operation?, model_name?, inputs?}.",
+        "security": [
+          {
+            "sessionCookie": []
+          }
+        ],
+        "parameters": [
+          {
+            "$ref": "#/components/parameters/id"
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Same report as the saved-model test; 400 with error.problems when the template is refused."
+          }
+        }
+      }
+    },
+    "/api/v1/admin/upstreams/{id}/custom-engine/engine-models": {
+      "get": {
+        "tags": [
+          "admin"
+        ],
+        "summary": "List the models the engine serves (GET /v1/models, then /models)",
+        "security": [
+          {
+            "sessionCookie": []
+          }
+        ],
+        "parameters": [
+          {
+            "$ref": "#/components/parameters/id"
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "{models:[ids], message, source?}; an engine that lists nothing answers an empty list and a message."
+          }
+        }
+      }
+    },
+    "/api/v1/admin/custom-engine/presets": {
+      "get": {
+        "tags": [
+          "admin"
+        ],
+        "summary": "Built-in custom engine template presets",
+        "security": [
+          {
+            "sessionCookie": []
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "[{id, label, description, template}]."
+          }
+        }
+      }
+    },
+    "/api/v1/admin/custom-engine/import-curl": {
+      "post": {
+        "tags": [
+          "admin"
+        ],
+        "summary": "Turn a curl command into a custom engine template section",
+        "description": "Body {curl, operation}.",
+        "security": [
+          {
+            "sessionCookie": []
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "{section, guesses:[{where, original, placeholder}], warnings}; 400 when the command cannot be read."
+          }
+        }
+      }
+    },
     "/api/v1/admin/users": {
       "get": {
         "tags": [
@@ -6639,13 +6905,13 @@
     "/readyz": {
       "get": {
         "summary": "Readiness probe",
-        "description": "Checks the database and, when one is configured, the identity provider. Returns {\"ready\": bool, \"checks\": {...}}.",
+        "description": "Checks the database and, when one is configured, the identity provider. Returns {\"ready\": bool, \"degraded\": bool, \"checks\": {...}}. Only a database loss or shutdown (draining) makes the replica unready; an unreachable identity provider keeps it ready and sets degraded=true (sign-in is unavailable, API tokens and existing sessions keep working).",
         "responses": {
           "200": {
-            "description": "Ready to serve."
+            "description": "Ready to serve (degraded=true when the identity provider is unreachable)."
           },
           "503": {
-            "description": "A dependency is unreachable."
+            "description": "The database is unreachable or the replica is draining."
           }
         }
       }
@@ -18837,6 +19103,227 @@
           },
           "409": {
             "description": "Run not failed/cancelled/expired, or failed for a deterministic cause (code not_retryable)",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "anyOf": [
+                    {
+                      "$ref": "#/components/schemas/ReportingError"
+                    },
+                    {
+                      "$ref": "#/components/schemas/Error"
+                    }
+                  ]
+                }
+              }
+            }
+          },
+          "429": {
+            "description": "Ten or more active owner runs (best-effort backpressure)",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "anyOf": [
+                    {
+                      "$ref": "#/components/schemas/ReportingError"
+                    },
+                    {
+                      "$ref": "#/components/schemas/Error"
+                    }
+                  ]
+                }
+              }
+            }
+          },
+          "500": {
+            "description": "Report storage, query or export failed",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "anyOf": [
+                    {
+                      "$ref": "#/components/schemas/ReportingError"
+                    },
+                    {
+                      "$ref": "#/components/schemas/Error"
+                    }
+                  ]
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Refused before queueing: too_large",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "anyOf": [
+                    {
+                      "$ref": "#/components/schemas/ReportingError"
+                    },
+                    {
+                      "$ref": "#/components/schemas/Error"
+                    }
+                  ]
+                }
+              }
+            }
+          }
+        },
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            },
+            "description": "Stored record ID."
+          },
+          {
+            "name": "X-Janus-CSRF",
+            "in": "header",
+            "required": false,
+            "schema": {
+              "type": "string"
+            },
+            "description": "Required for session-cookie authentication; echo janus_csrf cookie. Not required for user bearer authentication."
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/ReportEmptyAction"
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/v1/reports/runs/{id}/rerun": {
+      "post": {
+        "tags": [
+          "reporting"
+        ],
+        "summary": "Run a report again",
+        "description": "Active user required; service tokens rejected. Rechecks current identity/scope. Session-cookie mutations require X-Janus-CSRF. Local-only mode redacts monetary data on every representation. Send an empty JSON object. Run again: creates a new run/ID under the requester. A run of a saved report (for a drill-down level: one whose path started at a run of a saved report by the same person) runs the report as it is saved now, the same way as POST /api/v1/reports/runs with report_id: its current definition, its period resolved at enqueue time (a relative period such as last_7_days means the last 7 days now), and its run-time parameters answered with the values the earlier run was given. A drill-down level re-applies its drill path (breadcrumbs) on top of those current settings, the new run taking the last step's place; when the current settings rule a step out (the grouping it drilled on was removed, a current filter excludes the drilled value, or the next grouping is already narrowed to one value), the whole saved report runs instead, without a drill path, and rerun.drill_dropped is true. An ad hoc run, a run whose saved report was deleted, and a drill level started from someone else's run run their frozen definition again (same period, filters, groupings and parameters), drill path included. rerun.source says which was used: saved_report or run. Refused with 409 code run_active while the run is queued or running, with 403 code rerun_not_available on someone else's personal (self-scope) report, and with 403 code report_access_denied when the requester can no longer use the saved report. People who see the run through a share cannot run it again.",
+        "security": [
+          {
+            "sessionCookie": []
+          },
+          {
+            "bearerToken": []
+          }
+        ],
+        "responses": {
+          "202": {
+            "description": "Success",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "properties": {
+                    "run": {
+                      "$ref": "#/components/schemas/ReportRun"
+                    },
+                    "rerun": {
+                      "type": "object",
+                      "description": "How the run was run again",
+                      "properties": {
+                        "source": {
+                          "type": "string",
+                          "enum": [
+                            "saved_report",
+                            "run"
+                          ],
+                          "description": "saved_report: the saved report's current settings; run: the run's frozen definition"
+                        },
+                        "drill_dropped": {
+                          "type": "boolean",
+                          "description": "The drill-down no longer fits the saved report's current settings, so the whole report ran"
+                        }
+                      }
+                    }
+                  },
+                  "required": [
+                    "run"
+                  ]
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "Invalid body, definition or parameters",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "anyOf": [
+                    {
+                      "$ref": "#/components/schemas/ReportingError"
+                    },
+                    {
+                      "$ref": "#/components/schemas/Error"
+                    }
+                  ]
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Authentication required",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "anyOf": [
+                    {
+                      "$ref": "#/components/schemas/ReportingError"
+                    },
+                    {
+                      "$ref": "#/components/schemas/Error"
+                    }
+                  ]
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "Inactive user, denied scope, service token, CSRF failure, a shared viewer, someone else's personal report (code rerun_not_available), or a saved report the requester can no longer use (code report_access_denied)",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "anyOf": [
+                    {
+                      "$ref": "#/components/schemas/ReportingError"
+                    },
+                    {
+                      "$ref": "#/components/schemas/Error"
+                    }
+                  ]
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "Record not found",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "anyOf": [
+                    {
+                      "$ref": "#/components/schemas/ReportingError"
+                    },
+                    {
+                      "$ref": "#/components/schemas/Error"
+                    }
+                  ]
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "Run still queued or running (code run_active)",
             "content": {
               "application/json": {
                 "schema": {

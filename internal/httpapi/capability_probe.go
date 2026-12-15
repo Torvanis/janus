@@ -44,6 +44,12 @@ func probeSkipReason(m *store.Model) string {
 	if m.ClassifierRole != "" {
 		return "classifier and decision models are not measured"
 	}
+	if m.AdapterType == adapter.CustomEngineType {
+		// The template says what the engine takes and does (no tools, no
+		// structured output, images only when declared); measuring would
+		// only spend engine calls to learn it again.
+		return "custom engine models are described by their template, not measured"
+	}
 	for _, modality := range m.Modalities {
 		if modality == "chat" {
 			return ""

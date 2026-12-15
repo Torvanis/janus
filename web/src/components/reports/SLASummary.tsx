@@ -6,10 +6,11 @@
  * them.
  */
 import type { ReportResult, ReportRow } from '../../lib/reports';
-import { formatNumber } from '../../lib/format';
+import { formatNumber, formatReportPercent } from '../../lib/format';
 import './finance.css';
 
-const percent = new Intl.NumberFormat('en-US', { style: 'percent', maximumFractionDigits: 2 });
+// Two decimals, as the PDF verdict shows; only exactly 100% reads as 100%.
+const percent = { format: (ratio: number) => formatReportPercent(ratio * 100, 2) };
 const num = (v: number | null | undefined): number | null => (typeof v === 'number' && Number.isFinite(v) ? v : null);
 
 /** A latency in plain units: "850 ms", "10 s", "1.5 s". */

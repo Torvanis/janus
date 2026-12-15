@@ -15,6 +15,7 @@ import (
 	"github.com/torvanis/janus/internal/alerting"
 	"github.com/torvanis/janus/internal/capability"
 	"github.com/torvanis/janus/internal/crypto"
+	"github.com/torvanis/janus/internal/customengine"
 	"github.com/torvanis/janus/internal/pricecatalog"
 	"github.com/torvanis/janus/internal/store"
 	"github.com/torvanis/janus/internal/telemetry"
@@ -207,13 +208,9 @@ func (s *Service) RunFor(ctx context.Context, up *store.Upstream) Result {
 	configuredModels := false
 	if l, ok := a.(adapter.ConfiguredModelLister); ok && l.UsesConfiguredModels() {
 		configuredModels = true
-		workflows, err := s.store.ComfyWorkflowsForUpstream(ctx, up.ID)
+		configured, err := s.configuredModels(ctx, up)
 		if err != nil {
 			return s.fail(ctx, up, res, err, started)
-		}
-		configured := make([]adapter.DiscoveredModel, 0, len(workflows))
-		for _, w := range workflows {
-			configured = append(configured, adapter.ComfyUIModel(w.Name, w.Modality))
 		}
 		discoverCtx = adapter.WithConfiguredModels(discoverCtx, configured)
 	}
@@ -320,6 +317,39 @@ func (s *Service) RunFor(ctx context.Context, up *store.Upstream) Result {
 		})
 	}
 	return res
+}
+
+// configuredModels lists the administrator-made models of an upstream whose
+// adapter uses them: custom engine templates or ComfyUI workflow templates.
+// A custom engine template that no longer parses is skipped (and logged)
+// rather than failing the whole upstream.
+func (s *Service) configuredModels(ctx context.Context, up *store.Upstream) ([]adapter.DiscoveredModel, error) {
+	if up.AdapterType == adapter.CustomEngineType {
+		rows, err := s.store.ListCustomEngineModels(ctx, up.ID)
+		if err != nil {
+			return nil, err
+		}
+		out := make([]adapter.DiscoveredModel, 0, len(rows))
+		for _, m := range rows {
+			tmpl, err := customengine.Parse([]byte(m.Template))
+			if err != nil {
+				s.logger.WarnContext(ctx, "skip custom engine model with an unreadable template",
+					"upstream_id", up.ID, "model", m.Name, "error", err.Error())
+				continue
+			}
+			out = append(out, adapter.CustomEngineModel(m.Name, tmpl.Modalities.In, tmpl.Modalities.Out))
+		}
+		return out, nil
+	}
+	workflows, err := s.store.ComfyWorkflowsForUpstream(ctx, up.ID)
+	if err != nil {
+		return nil, err
+	}
+	out := make([]adapter.DiscoveredModel, 0, len(workflows))
+	for _, w := range workflows {
+		out = append(out, adapter.ComfyUIModel(w.Name, w.Modality))
+	}
+	return out, nil
 }
 
 func (s *Service) fail(ctx context.Context, up *store.Upstream, res Result, cause error, started time.Time) Result {

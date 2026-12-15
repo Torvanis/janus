@@ -2417,6 +2417,13 @@ function EffectiveCard(): ReactNode {
                         {OUTCOME_LABELS[entry.outcome] ? t(OUTCOME_LABELS[entry.outcome]!) : entry.outcome}
                       </Badge>
                       {entry.detail ? <div className="secgw-trace-detail">{entry.detail}</div> : null}
+                      {entry.outcome === 'applied' ? (
+                        <div className="secgw-trace-detail">
+                          {entry.kinds?.length
+                            ? `${t('adminSecurity.bindings.traceContributes')} ${entry.kinds.map(kindLabel).join(', ')}`
+                            : t('adminSecurity.bindings.traceContributesNone')}
+                        </div>
+                      ) : null}
                     </div>
                   </li>
                 ))}

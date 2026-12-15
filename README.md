@@ -43,17 +43,17 @@ to every client.
 
 Product information and licensing: [janusedge.com](https://janusedge.com).
 
-## Release 2026.11.4
+## Release 2026.12.1
 
-Versions use **YEAR.MONTH.RELEASE_NUMBER**. The release tag is `v2026.11.4`.
+Versions use **YEAR.MONTH.RELEASE_NUMBER**. The release tag is `v2026.12.1`.
 
 - [Releases and downloads](https://github.com/torvanis/janus/releases)
-- Container: `ghcr.io/torvanis/janus:2026.11.4` (public, Linux amd64/arm64); alternatively build locally using the Dockerfile below.
-- [Linux server installer and architecture archives](https://github.com/Torvanis/janus/releases/tag/v2026.11.4): see [Install on a Linux server](#install-on-a-linux-server)
+- Container: `ghcr.io/torvanis/janus:2026.12.1` (public, Linux amd64/arm64); alternatively build locally using the Dockerfile below.
+- [Linux server installer and architecture archives](https://github.com/Torvanis/janus/releases/tag/v2026.12.1): see [Install on a Linux server](#install-on-a-linux-server)
 - [Helm chart installation guide](charts/janus-helm-chart/README.md): bundled single-instance PostgreSQL by default, existing PostgreSQL, or SQLite **for evaluation only**.
-- [Download Helm chart 2026.11.4](https://github.com/Torvanis/janus/releases/download/v2026.11.4/janus-helm-chart-2026.11.4.tgz)
-- Offline container images for air-gapped installs: `janus-container-image-2026.11.4-linux-amd64.tar` and `janus-container-image-2026.11.4-linux-arm64.tar` on the [release page](https://github.com/Torvanis/janus/releases/tag/v2026.11.4) (`docker load -i` or `podman load -i`).
-- **Janus FIPS edition** (Business): `ghcr.io/torvanis/janus:2026.11.4-fips`, plus `janus-fips_2026.11.4_linux_<arch>.tar.gz` and `janus-fips-container-image-2026.11.4-linux-<arch>.tar` on the release page. See [FIPS edition and STIG profile](#fips-edition-and-stig-profile).
+- [Download Helm chart 2026.12.1](https://github.com/Torvanis/janus/releases/download/v2026.12.1/janus-helm-chart-2026.12.1.tgz)
+- Offline container images for air-gapped installs: `janus-container-image-2026.12.1-linux-amd64.tar` and `janus-container-image-2026.12.1-linux-arm64.tar` on the [release page](https://github.com/Torvanis/janus/releases/tag/v2026.12.1) (`docker load -i` or `podman load -i`).
+- **Janus FIPS edition** (Business): `ghcr.io/torvanis/janus:2026.12.1-fips`, plus `janus-fips_2026.12.1_linux_<arch>.tar.gz` and `janus-fips-container-image-2026.12.1-linux-<arch>.tar` on the release page. See [FIPS edition and STIG profile](#fips-edition-and-stig-profile).
 - [Release notes](CHANGELOG.md)
 
 Use a versioned image or an immutable digest rather than an unpinned tag.
@@ -64,7 +64,7 @@ On any systemd distribution (tested on Ubuntu 24.04 and Rocky Linux 9) with
 Python 3.9+ and openssl:
 
 ```sh
-curl -fLO https://github.com/Torvanis/janus/releases/download/v2026.11.4/install.py
+curl -fLO https://github.com/Torvanis/janus/releases/download/v2026.12.1/install.py
 sudo python3 install.py --admin-email you@example.com --hostname ai.example.com
 ```
 
@@ -82,11 +82,11 @@ PostgreSQL and offline installation: [deploy/README.md](deploy/README.md#linux-s
 
 ## Quick start with a container
 
-Requires Docker and OpenSSL. Pull `ghcr.io/torvanis/janus:2026.11.4` or build
+Requires Docker and OpenSSL. Pull `ghcr.io/torvanis/janus:2026.12.1` or build
 the image from a checkout of this release (see Build from source):
 
 ```sh
-docker build -t janus:2026.11.4 .
+docker build -t janus:2026.12.1 .
 ```
 
 This starts a **local evaluation** instance;
@@ -105,7 +105,7 @@ docker run -d --name janus \
   --env-file janus.env \
   -e JANUS_PUBLIC_URL=http://localhost:8080 \
   -v janus-data:/data \
-  janus:2026.11.4
+  janus:2026.12.1
 ```
 
 Open **http://localhost:8080** and create the first administrator. There is no
@@ -152,6 +152,9 @@ Janus reads configuration from environment variables. Common settings:
 | `JANUS_OIDC_CLIENT_ID` | OIDC client identifier; required when configuring the environment-based provider. |
 | `JANUS_OIDC_CLIENT_SECRET` | OIDC client secret; required with that provider. |
 | `JANUS_BOOTSTRAP_ADMIN_EMAILS` | Optional comma-separated administrator emails for external identity sign-in. |
+| `JANUS_SMTP_HOST`, `JANUS_SMTP_PORT` | SMTP server for alert and scheduled report email; unset host turns email off. Port defaults to 587 (STARTTLS when the server offers it); 465 uses TLS from the start. |
+| `JANUS_SMTP_USER`, `JANUS_SMTP_PASSWORD` | Optional SMTP credentials. |
+| `JANUS_SMTP_FROM` | Sender address; defaults to `janus@localhost`. It may carry a display name (`Janus <janus@example.com>`); the mail envelope uses the bare address. Providers such as Amazon SES send only from a domain you have verified with them (with SPF, DKIM and DMARC). Administration → People & Usage → Report delivery → Send test email checks the settings. |
 | `JANUS_LICENSE_FILE` | Optional path to a signed license file. |
 | `JANUS_OFFLINE` | Disables update checks when set to `true`, and keeps the price catalog refresh off unless `JANUS_PRICE_CATALOG_URL` is set. |
 | `JANUS_UPDATE_CHECK` | Opt-in version checking; disabled by default. |
@@ -207,11 +210,11 @@ prints the edition, the module and the features it restricts. It needs a
 Business, Enterprise or trial license and PostgreSQL (it refuses SQLite).
 
 ```bash
-docker run --rm ghcr.io/torvanis/janus:2026.11.4-fips --fips-status
+docker run --rm ghcr.io/torvanis/janus:2026.12.1-fips --fips-status
 make build-fips            # from source: GOFIPS140=v1.0.0, -tags fips
 ```
 
-With Helm: `--set image.tag=2026.11.4-fips --set image.digest=` (or that
+With Helm: `--set image.tag=2026.12.1-fips --set image.digest=` (or that
 image's digest).
 
 `JANUS_STIG_PROFILE=true` (either edition, Business) applies the documented
@@ -242,13 +245,23 @@ configuration, not a certification. The in-product documentation
   Database schema changes can require a restore rather than simply running an
   older executable.
 
-`/healthz` is the liveness endpoint. `/readyz` checks readiness. A successful
-health check does not replace testing administrator sign-in and a real request
-through a configured upstream.
+`/healthz` is the liveness endpoint. `/readyz` checks readiness and returns
+`{"ready": bool, "degraded": bool, "checks": {...}}`: it answers 503 only when
+the database does not answer a ping or the replica is draining for shutdown.
+Probe it every 10 s with a 5 s timeout and mark the replica unready after 3
+failures (the Helm chart's settings). An identity-provider outage does not
+make a replica unready: the IdP is shared by every replica, so failing on it
+would remove all of them at once and stop API-token and existing-session
+traffic that never needs it. `/readyz` then stays 200 with `"degraded": true`
+and `checks.identity_provider.detail = "unreachable"`, `/auth/health` (503) and
+the sign-in page report sign-in as unavailable, and each replica logs one
+`WARN` when the outage is confirmed and one `INFO` when the IdP is back. A
+successful health check does not replace testing administrator sign-in and a
+real request through a configured upstream.
 
 ## Build from source
 
-Requires Git, Make, Bash, Python **3**, Go **1.26.11**, and Node.js **22**
+Requires Git, Make, Bash, Python **3**, Go **1.26.12**, and Node.js **22**
 with npm. The verification suite also requires a C compiler for Go race tests.
 These commands target a Unix-like build environment. Dependency versions are
 recorded in the Go module files and `web/package-lock.json`.
@@ -256,7 +269,7 @@ recorded in the Go module files and `web/package-lock.json`.
 ```sh
 git clone https://github.com/torvanis/janus.git
 cd janus
-git checkout v2026.11.4
+git checkout v2026.12.1
 make web-deps
 make verify
 make build

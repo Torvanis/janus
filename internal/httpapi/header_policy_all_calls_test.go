@@ -285,6 +285,7 @@ func TestOwnUpstreamCallsUseThePolicyClient(t *testing.T) {
 		"chat_assist.go":     "fetches a web page a user linked: not an upstream",
 		"chat_images.go":     "fetches an image URL: not an upstream",
 		"chat_tools.go":      "web search provider: not an upstream",
+		"custom_engine.go":   "fetches a result URL on a template's fetch_hosts, without credentials: not the upstream (its own host goes through the policy caller)",
 	}
 	direct := regexp.MustCompile(`\bupstreamHTTPClient(For)?\(`)
 	files, err := filepath.Glob("*.go")

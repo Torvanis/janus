@@ -69,8 +69,8 @@ func CompareColumns(cols []Column) []Column {
 			continue
 		}
 		out = append(out,
-			Column{Key: c.Key + SuffixPrevious, Label: c.Label + " (comparison period)", Unit: c.Unit},
-			Column{Key: c.Key + SuffixChange, Label: c.Label + " change", Unit: c.Unit},
+			Column{Key: c.Key + SuffixPrevious, Label: c.Label + " (comparison period)", Unit: c.Unit, PerUnit: c.PerUnit},
+			Column{Key: c.Key + SuffixChange, Label: c.Label + " change", Unit: c.Unit, PerUnit: c.PerUnit},
 			Column{Key: c.Key + SuffixChangeRatio, Label: c.Label + " change %", Unit: "ratio"})
 	}
 	return out
