@@ -223,7 +223,12 @@ export function ChatSettingsDrawer({
               ? `${ADMIN_OFF}: every model thinks at its own default.`
               : `For models that can reason before answering. Applies to all your chats. The settings shown are the ones this model takes; if you switch models, Janus uses the nearest one the new model takes. ${effortOptions(capabilities, eff, thinkingOff).note}`}
           </p>
-          <div className="chat-effort" role="radiogroup" aria-labelledby="chat-effort-label" aria-disabled={effortOff || undefined}>
+          <div
+            className="chat-effort"
+            role="radiogroup"
+            aria-labelledby="chat-effort-label"
+            aria-disabled={effortOff || undefined}
+          >
             {effortOptions(capabilities, eff, thinkingOff).options.map((e) => (
               <label key={e.value || 'default'} className={eff === e.value ? 'chat-effort-opt active' : 'chat-effort-opt'}>
                 <input

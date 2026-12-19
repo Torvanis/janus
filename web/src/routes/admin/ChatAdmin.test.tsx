@@ -111,7 +111,14 @@ describe('Administration → Chat', () => {
     const user = userEvent.setup();
     renderAt('/admin/chat');
     await screen.findByRole('heading', { name: 'What people can use' });
-    const labels = ['Attach files', 'Deep research', 'Compare', 'Their own instructions', 'Choose thinking effort', 'Temporary chats'];
+    const labels = [
+      'Attach files',
+      'Deep research',
+      'Compare',
+      'Their own instructions',
+      'Choose thinking effort',
+      'Temporary chats',
+    ];
     for (const l of labels) {
       const box = screen.getByLabelText(l) as HTMLInputElement;
       expect(box.checked).toBe(true);

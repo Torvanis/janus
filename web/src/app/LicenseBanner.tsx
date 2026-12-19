@@ -50,10 +50,7 @@ export function LicenseBanner(): ReactNode {
   const noKey = license.status === 'unlicensed';
   const hard = noKey || license.status === 'expired' || license.status === 'invalid';
   return (
-    <div
-      className={`banner ${hard ? 'banner-danger' : 'banner-warning'} license-banner`}
-      role="status"
-    >
+    <div className={`banner ${hard ? 'banner-danger' : 'banner-warning'} license-banner`} role="status">
       <span>
         {message}
         {message && attention ? ' ' : ''}

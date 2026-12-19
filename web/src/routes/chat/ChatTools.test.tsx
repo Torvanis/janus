@@ -99,7 +99,9 @@ describe('chat tools', () => {
   it('shows the model’s tools (on by default) and saves a switch-off for every chat', async () => {
     const conv = { id: 'c1', title: 'News', model: 'grok-4.6', current_leaf_id: '', team_id: '' };
     mockGets({ conversation: conv, messages: [] });
-    mocked.put.mockImplementation(async (_p: string, body: unknown) => ({ instructions: '', default_model: '', ...(body as object) }) as never);
+    mocked.put.mockImplementation(
+      async (_p: string, body: unknown) => ({ instructions: '', default_model: '', ...(body as object) }) as never,
+    );
     const user = userEvent.setup();
     renderAt('/chat/c1');
     const button = await screen.findByRole('button', { name: 'Tools: Web search, X search' });

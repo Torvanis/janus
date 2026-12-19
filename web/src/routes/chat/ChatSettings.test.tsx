@@ -115,11 +115,14 @@ describe('Chat settings', () => {
       if (path === '/api/v1/chat/conversations') return { id: 'c1', title: '', model: 'alpha', current_leaf_id: '' } as never;
       return sendResponse({ temporary: true }) as never;
     });
-    mocked.put.mockImplementation(async (_path: string, body?: unknown) => ({
-      instructions: '',
-      default_model: 'alpha',
-      ...(body as object),
-    }) as never);
+    mocked.put.mockImplementation(
+      async (_path: string, body?: unknown) =>
+        ({
+          instructions: '',
+          default_model: 'alpha',
+          ...(body as object),
+        }) as never,
+    );
     const user = userEvent.setup();
     renderAt('/chat');
     await screen.findByRole('option', { name: 'alpha' });
@@ -146,7 +149,10 @@ describe('Chat settings', () => {
     // Thinking is the person's setting for every chat (owner ruling).
     expect(mocked.put).toHaveBeenCalledWith('/api/v1/chat/settings', { reasoning_effort: 'high' });
     // A temporary chat never changes the default model.
-    expect(mocked.put).not.toHaveBeenCalledWith('/api/v1/chat/settings', expect.objectContaining({ default_model: expect.anything() }));
+    expect(mocked.put).not.toHaveBeenCalledWith(
+      '/api/v1/chat/settings',
+      expect.objectContaining({ default_model: expect.anything() }),
+    );
   });
 
   it('saves the user’s own instructions and thinking for every chat, and this chat’s instructions', async () => {
@@ -157,11 +163,14 @@ describe('Chat settings', () => {
         messages: [],
       },
     });
-    mocked.put.mockImplementation(async (_path: string, body?: unknown) => ({
-      instructions: 'Call me Sam. Use metric.',
-      default_model: '',
-      ...(body as object),
-    }) as never);
+    mocked.put.mockImplementation(
+      async (_path: string, body?: unknown) =>
+        ({
+          instructions: 'Call me Sam. Use metric.',
+          default_model: '',
+          ...(body as object),
+        }) as never,
+    );
     mocked.patch.mockResolvedValue({
       id: 'c1',
       title: 'Maths',

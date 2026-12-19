@@ -600,7 +600,6 @@ export function ToolsTab({ doc }: { doc: ChatAdminDoc }): ReactNode {
         )}
       </section>
 
-
       <SaveBar
         doc={doc}
         busy={save.isPending}
