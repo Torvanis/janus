@@ -358,7 +358,7 @@ func (s *Server) notifyFamily(ctx context.Context, n *familyNotice) {
 func (s *Server) familyIngress(w http.ResponseWriter, r *http.Request, eng *secgw.Engine, event *store.UsageEvent, body []byte, prior []secgw.Violation, policy *store.SecgwPolicy, started time.Time, instr *string) bool {
 	profile := eng.FamilyProfile(event.UserID)
 	kind := familyMediaPath(r.URL.Path)
-	if kind == "" && (chatMusicModelName(event.ModelName) || chatMusicModelName(event.RequestedModelName)) {
+	if kind == "" && (adapter.MusicModel(event.ModelName) || adapter.MusicModel(event.RequestedModelName)) {
 		kind = familyMediaMusic
 	}
 	if (!familyAllowedPaths[r.URL.Path] && kind == "") || (kind != "" && !familyMediaAllowed(profile, kind)) {

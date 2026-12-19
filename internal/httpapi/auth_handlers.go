@@ -145,9 +145,12 @@ func (s *Server) completeSignInWith(w http.ResponseWriter, r *http.Request, iden
 	// "New" includes an account pre-provisioned by an admin, SCIM or the
 	// directory that has never signed in: such rows hold no seat until their
 	// first sign-in, so that is where the seat is checked.
-	// Admins always get in so the person who can fix the license can sign in.
-	firstSignIn := before == nil || (before.LastLoginAt.IsZero() && !before.IsAdmin())
-	if firstSignIn && !bootstrap && !groupAdmin {
+	// Administrators take seats like everyone else (owner ruling 2026-12-18):
+	// admin-group members and pre-provisioned admins are checked too. Only
+	// the bootstrap admin (JANUS_BOOTSTRAP_ADMIN_EMAILS, or the first-run
+	// setup administrator) always gets in, so someone can fix the license.
+	firstSignIn := before == nil || before.LastLoginAt.IsZero()
+	if firstSignIn && !bootstrap && !firstRunSetup(ctx) {
 		seatErr := error(nil)
 		if before == nil {
 			seatErr = s.checkSeatAvailable(ctx)

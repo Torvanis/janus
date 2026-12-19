@@ -207,6 +207,11 @@ func (a *Bedrock) extractFreshUsage(body []byte) (Usage, bool) {
 			CacheWriteTokens int64 `json:"cacheWriteInputTokens"`
 		} `json:"usage"`
 		StopReason string `json:"stopReason"`
+		// ServiceTier is the processing tier Bedrock served the request
+		// on: priority, flex, reserved or default (usage_details.go).
+		ServiceTier *struct {
+			Type looseString `json:"type"`
+		} `json:"serviceTier"`
 	}
 	if err := json.Unmarshal(body, &env); err != nil {
 		return Usage{}, false
@@ -220,6 +225,9 @@ func (a *Bedrock) extractFreshUsage(body []byte) (Usage, bool) {
 		TokensCacheWrite5m: env.Usage.CacheWriteTokens,
 	}
 	u.Reported = u.TokensIn > 0 || u.TokensOut > 0
+	if env.ServiceTier != nil {
+		u.setCondition(condTier, normalizeTier(string(env.ServiceTier.Type)))
+	}
 	return u, u.Reported
 }
 

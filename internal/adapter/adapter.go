@@ -148,6 +148,30 @@ type Usage struct {
 	// produced before the first visible byte, so time-to-first-byte is not
 	// prompt processing and the generation window is the whole call.
 	HiddenReasoning bool
+
+	// Modalities are the parts of the token counts above that were audio,
+	// image or video (keys "audio", "image", "video"), when the provider's
+	// usage breaks them down (OpenAI *_tokens_details, Gemini
+	// usageMetadata by modality); the rest is text. Each part is priced at
+	// that modality's rates (usage.TokenPrice) and falls back to the plain
+	// rates when the model has none. Nil: every token is priced as text.
+	Modalities map[string]ModalityTokens
+	// BillingConditions are what the response says about how the call was
+	// billed: "tier" (the service tier the provider used: priority, flex,
+	// …) and "geo". Price lines and catalog modifiers that name a
+	// condition apply only when it holds. Values are lower-case.
+	BillingConditions map[string]string
+}
+
+// ModalityTokens is one modality's part of a Usage's token counts, in the
+// same convention: In is that modality's part of TokensIn, Cached and the
+// cache writes are parts of In.
+type ModalityTokens struct {
+	In           int64
+	Out          int64
+	Cached       int64
+	CacheWrite5m int64
+	CacheWrite1h int64
 }
 
 // withCacheInPrompt returns u with TokensIn raised from the fresh input a
@@ -199,6 +223,22 @@ func (u *Usage) MergeStream(frame Usage) {
 	}
 	if frame.HiddenReasoning {
 		u.HiddenReasoning = true
+	}
+	for k, part := range frame.Modalities {
+		if u.Modalities == nil {
+			u.Modalities = map[string]ModalityTokens{}
+		}
+		have := u.Modalities[k]
+		u.Modalities[k] = ModalityTokens{
+			In: max64(have.In, part.In), Out: max64(have.Out, part.Out), Cached: max64(have.Cached, part.Cached),
+			CacheWrite5m: max64(have.CacheWrite5m, part.CacheWrite5m), CacheWrite1h: max64(have.CacheWrite1h, part.CacheWrite1h),
+		}
+	}
+	for k, v := range frame.BillingConditions {
+		if u.BillingConditions == nil {
+			u.BillingConditions = map[string]string{}
+		}
+		u.BillingConditions[k] = v
 	}
 }
 

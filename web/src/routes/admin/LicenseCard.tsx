@@ -5,7 +5,7 @@ import type { LicenseDocument, LicenseState, UpdateCheck } from '../../lib/types
 import { formatDateTime, formatNumber } from '../../lib/format';
 import { AsyncSection, Badge, ConfirmDialog, useToast, type Tone } from '../../components/ui';
 import { t } from '../../lib/i18n';
-import { LICENSE_POLL_MS, useLicenseClock } from '../../lib/licenseNotice';
+import { COMMUNITY_KEY_URL, LICENSE_POLL_MS, useLicenseClock } from '../../lib/licenseNotice';
 import { licenseVerdict, type LicenseVerdictLevel } from '../../lib/licenseHealth';
 import { LicenseSyncControls } from './LicenseSyncControls';
 
@@ -52,6 +52,8 @@ function statusLabel(status: LicenseState['status']): string {
       return t('adminSystem.license.grace');
     case 'expired':
       return t('adminSystem.license.expired');
+    case 'unlicensed':
+      return t('adminSystem.license.unlicensed');
     default:
       return t('adminSystem.license.invalid');
   }
@@ -225,6 +227,8 @@ export function LicenseCard(): ReactNode {
           const lic = data.license;
           const claims = lic.claims;
           const verdict = licenseVerdict(data, now);
+          const noKey = lic.status === 'unlicensed';
+          const keyURL = data.community_key_url ?? COMMUNITY_KEY_URL;
           return (
             <div className="license-layout">
               <div className={`license-hero is-${verdict.level}`} role="status">
@@ -248,6 +252,20 @@ export function LicenseCard(): ReactNode {
                   ) : verdict.summary ? (
                     <p className="license-hero-summary">{verdict.summary}</p>
                   ) : null}
+                  {noKey ? (
+                    <div className="license-nokey-steps">
+                      <p className="small">{t('adminSystem.license.noKeyStepsTitle')}</p>
+                      <ol className="small">
+                        <li>
+                          <a href={keyURL} target="_blank" rel="noreferrer">
+                            {t('adminSystem.license.noKeyStep1')}
+                          </a>
+                        </li>
+                        <li>{t('adminSystem.license.noKeyStep2')}</li>
+                        <li>{t('adminSystem.license.noKeyStep3')}</li>
+                      </ol>
+                    </div>
+                  ) : null}
                   {lic.features.length === 0 ? (
                     <p className="muted small">{t('adminSystem.license.noFeatures')}</p>
                   ) : (
@@ -260,11 +278,11 @@ export function LicenseCard(): ReactNode {
                 </div>
                 <a
                   className={`btn ${verdict.level === 'ok' ? 'btn-ghost' : 'btn-primary'} btn-sm license-hero-link`}
-                  href={data.portal_url}
+                  href={noKey ? keyURL : data.portal_url}
                   target="_blank"
                   rel="noreferrer"
                 >
-                  {t('adminSystem.license.portal')} ↗
+                  {noKey ? t('adminSystem.license.getCommunityKey') : t('adminSystem.license.portal')} ↗
                 </a>
               </div>
 

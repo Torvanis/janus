@@ -325,7 +325,7 @@ func (s *Server) resendFitted(ctx context.Context, r *http.Request, base adapter
 	out.ContentLength = int64(len(prepared.Body))
 	// The same client, timeouts and redirect policy as the first send: a
 	// fitted resend of a streamed reply is bounded by silence, not length.
-	resp, err := s.sendUpstream(ctx, out, prepared, event, next.Body)
+	resp, err := s.sendUpstream(ctx, out, prepared, event, &next)
 	if err != nil {
 		return nil, nil, nil, false
 	}
@@ -334,11 +334,18 @@ func (s *Server) resendFitted(ctx context.Context, r *http.Request, base adapter
 
 // sendUpstream sends one proxied request (the first attempt or a fitted
 // resend) with the client its kind of request needs: the long-wait client
-// for media and for non-streamed provider-run tools, the adapter's redirect
-// policy, and the streaming idle timer instead of the total timeout.
-func (s *Server) sendUpstream(ctx context.Context, out *http.Request, prepared *adapter.Prepared, event *store.UsageEvent, body []byte) (*http.Response, error) {
+// for media, for music models and for non-streamed provider-run tools, the
+// adapter's redirect policy, and the streaming idle timer instead of the
+// total timeout.
+func (s *Server) sendUpstream(ctx context.Context, out *http.Request, prepared *adapter.Prepared, event *store.UsageEvent, req *adapter.Request) (*http.Response, error) {
 	clientModality := event.Modality
-	if !event.Streaming && usesHostedTools(body) {
+	if adapter.MusicModel(req.Model) {
+		// A music model answers on /v1/chat/completions (modality chat)
+		// but sends nothing until the whole track is ready: lyria-3.5
+		// takes ~30 s to first byte for a ~150 s song, which the text
+		// TTFB limit cut off with a 503. Wait like a media request does.
+		clientModality = adapter.ModalityAudio
+	} else if !event.Streaming && usesHostedTools(req.Body) {
 		// Provider-run tools (web/X search, code interpreter) work
 		// before the first byte of a non-streamed reply: 30 s of
 		// searching is normal, so wait like a media request does.

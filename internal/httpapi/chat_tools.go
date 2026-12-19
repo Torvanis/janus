@@ -24,7 +24,8 @@ import (
 // searches on its own servers and cites its sources, the way their own
 // apps do. A tool is offered only when the chat's model is served by a
 // provider that runs it; the admin can turn a tool off for the instance
-// (Administration → Chat) and a person for one chat (chat settings).
+// (Administration → Chat) and a person for all their chats (the chat
+// tray; stored with their chat settings).
 // What a reply searched and cited is kept, encrypted, on the message.
 
 // chatToolInfo is one tool as the picker and the admin page describe it.
@@ -84,8 +85,16 @@ func (s *Server) chatModelTools(ctx context.Context, model string) map[string]bo
 }
 
 // chatToolsFor is the tools a run sends: what the model's provider runs,
-// minus what the admin and this chat turned off, in catalog order.
-func (s *Server) chatToolsFor(ctx context.Context, c *store.ChatConversation, model string) []string {
+// minus what the admin turned off for everyone and the person turned off
+// for all their chats (userOff), in catalog order.
+func (s *Server) chatToolsFor(ctx context.Context, userOff []string, model string) []string {
+	adminOff := s.chatAdmin(ctx).ToolsOff
+	return s.chatToolsWith(ctx, model, func(id string) bool { return slices.Contains(adminOff, id) || slices.Contains(userOff, id) })
+}
+
+// chatToolsWith is what the model's provider runs (and Janus runs for it)
+// minus what off says, in catalog order.
+func (s *Server) chatToolsWith(ctx context.Context, model string, off func(string) bool) []string {
 	runs := map[string]bool{}
 	for t := range s.chatModelTools(ctx, model) {
 		runs[t] = true
@@ -98,10 +107,9 @@ func (s *Server) chatToolsFor(ctx context.Context, c *store.ChatConversation, mo
 	if !runs[store.ChatToolWebSearch] && s.chatAdmin(ctx).Search.Ready() {
 		runs[store.ChatToolWebSearch] = true
 	}
-	adminOff := s.chatAdmin(ctx).ToolsOff
 	var out []string
 	for _, t := range store.ChatTools {
-		if runs[t] && !slices.Contains(adminOff, t) && (c == nil || !slices.Contains(c.ToolsOff, t)) {
+		if runs[t] && !off(t) {
 			out = append(out, t)
 		}
 	}
@@ -407,16 +415,13 @@ func (s *Server) chatImageModels(ctx context.Context, user *store.User) []string
 
 // chatImageModelFor picks the image model for a chat (user ruling: a plan
 // chat uses the plan's own image model at $0; otherwise the org's, billed
-// to "Working under"). Order: the chat's own choice, the plan's image
-// model when the chat runs on that plan, the admin's default, the first
-// granted one. "" = none available.
+// to "Working under"). Order: the person's own choice (chat tray → Your
+// models), the plan's image model when the chat runs on that plan, the
+// admin's default, the first granted one. "" = none available.
 func (s *Server) chatImageModelFor(ctx context.Context, user *store.User, c *store.ChatConversation) string {
 	avail := s.chatImageModels(ctx, user)
 	if len(avail) == 0 {
 		return ""
-	}
-	if c != nil && c.ImageModel != "" && slices.Contains(avail, c.ImageModel) {
-		return c.ImageModel
 	}
 	// The person's own choice (chat tray → Models), when still available.
 	if mine := s.chatUserModel(ctx, user.ID, store.ChatToolImage); mine != "" && slices.Contains(avail, mine) {

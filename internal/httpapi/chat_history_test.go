@@ -238,8 +238,8 @@ func TestChatHistorySearchesOnlyOwnChats(t *testing.T) {
 	}
 }
 
-// Turned off for one chat, or by the administrator, the tools and the note
-// are gone.
+// Turned off by the person (in any chat: the switch is theirs, for every
+// chat), or by the administrator, the tools and the note are gone.
 func TestChatHistoryCanBeTurnedOff(t *testing.T) {
 	h, sess := chatHarness(t)
 	f := newFakeHistoryUpstream(t, h)
@@ -253,8 +253,15 @@ func TestChatHistoryCanBeTurnedOff(t *testing.T) {
 	}
 	conv2 := chatConversationFor(t, h, sess, "test-model")
 	say(t, h, sess, conv2, map[string]any{"content": "hi"})
+	if offered(f.last(), "search_chats") {
+		t.Fatal("turned off in one chat but still offered in another (the switch is the person's, for every chat)")
+	}
+	if rec := h.doAsSession(sess, http.MethodPut, "/api/v1/chat/settings", map[string]any{"tools_off": []string{}}); rec.Code != http.StatusOK {
+		t.Fatalf("turn on: %d %s", rec.Code, rec.Body.String())
+	}
+	say(t, h, sess, conv2, map[string]any{"content": "hi"})
 	if !offered(f.last(), "search_chats") {
-		t.Fatal("not offered in another chat")
+		t.Fatal("turned back on but not offered")
 	}
 	var cat struct {
 		Models []chatCatalogModel `json:"models"`

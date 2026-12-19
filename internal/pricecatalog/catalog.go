@@ -39,14 +39,27 @@ import (
 	"github.com/torvanis/janus/internal/usage"
 )
 
-// Format names the catalog file format; a file with another value is refused.
+// Format names the version 1 catalog file format, the one Build writes and
+// the one built into the binary.
 const Format = "janus-price-catalog/1"
+
+// FormatV2 names the version 2 format (FormatMajor 2). It adds token rates
+// per modality, service tier and location conditions, more units, more
+// model types and modifiers, and it is read leniently: what this Janus
+// does not understand is skipped and counted (NotUnderstood), never an
+// error. See catalog_v2.go.
+const FormatV2 = "janus-price-catalog/2"
 
 // MaxBytes bounds a catalog (and its download).
 const MaxBytes = 4 << 20
 
-// ModelTypes are the model types a default can be keyed by.
-var ModelTypes = []string{"chat", "image", "video", "tts", "stt", "embedding", "rerank", "moderation"}
+// ModelTypes are the model types a default can be keyed by. A version 1
+// catalog knows the first eight (v1ModelTypes); version 2 adds music,
+// realtime, ocr and search, and keeps any other type on an entry as a
+// label.
+var ModelTypes = []string{"chat", "image", "video", "tts", "stt", "embedding", "rerank", "moderation", "music", "realtime", "ocr", "search"}
+
+var v1ModelTypes = ModelTypes[:8]
 
 // Source says where a price was read and when (YYYY-MM-DD).
 type Source struct {
@@ -66,6 +79,13 @@ type Entry struct {
 	Lines         map[string]int64 `json:"lines"`
 	Source        Source           `json:"source"`
 	Note          string           `json:"note,omitempty"`
+	// Modifiers (version 2) multiply the entry's prices when a request
+	// meets their conditions; see usage.ApplyModifiers.
+	Modifiers []Modifier `json:"modifiers,omitempty"`
+	// NotUnderstood counts the entry's prices and modifiers this Janus
+	// skipped (version 2). An entry whose prices were all skipped has no
+	// lines: the model is unpriced, never free.
+	NotUnderstood int `json:"-"`
 }
 
 // Default is the price of a provider's model of one type that the catalog
@@ -76,6 +96,19 @@ type Default struct {
 	Lines    map[string]int64 `json:"lines"`
 	Source   Source           `json:"source"`
 	Note     string           `json:"note,omitempty"`
+	// Modifiers (version 2) apply to the default's prices and to every
+	// entry of the provider with this type; an entry's own modifier for the
+	// same conditions replaces it.
+	Modifiers []Modifier `json:"modifiers,omitempty"`
+	// NotUnderstood: see Entry.
+	NotUnderstood int `json:"-"`
+}
+
+// Modifier multiplies prices when a request meets every condition in When
+// (tier, geo): a surcharge or discount a provider states as a percentage.
+type Modifier struct {
+	When     map[string]string `json:"when"`
+	Multiply float64           `json:"multiply"`
 }
 
 // Catalog is one parsed, validated catalog.
@@ -87,17 +120,34 @@ type Catalog struct {
 	Entries     []Entry   `json:"entries"`
 	Defaults    []Default `json:"defaults"`
 
+	// NotUnderstood is what a version 2 catalog holds that this Janus
+	// skipped: prices, conditions, modifiers and defaults of a newer
+	// format. Always zero for version 1.
+	NotUnderstood NotUnderstood `json:"-"`
+
 	byModel   map[string]*Entry
 	byDefault map[string]*Default
 }
 
 func modelKey(provider, model string) string { return provider + "\x00" + model }
 
-// Parse reads and validates a catalog. It does not check a signature.
+// Parse reads and validates a catalog of either format. It does not check
+// a signature. Version 1 is read strictly, as it always was; version 2
+// leniently (catalog_v2.go).
 func Parse(raw []byte) (*Catalog, error) {
 	if len(raw) > MaxBytes {
 		return nil, fmt.Errorf("price catalog is larger than %d bytes", MaxBytes)
 	}
+	var head struct {
+		Format string `json:"format"`
+	}
+	if json.Unmarshal(raw, &head) == nil && head.Format != Format && FormatMajor(head.Format) == 2 {
+		return parseV2(raw)
+	}
+	return parseV1(raw)
+}
+
+func parseV1(raw []byte) (*Catalog, error) {
 	dec := json.NewDecoder(bytes.NewReader(raw))
 	dec.DisallowUnknownFields()
 	var c Catalog
@@ -114,6 +164,42 @@ func (c *Catalog) validate() error {
 	if c.Format != Format {
 		return fmt.Errorf("price catalog format is %q, want %q", c.Format, Format)
 	}
+	if err := c.validateHeader(); err != nil {
+		return err
+	}
+	c.byModel = map[string]*Entry{}
+	c.byDefault = map[string]*Default{}
+	for i := range c.Entries {
+		e := &c.Entries[i]
+		where := fmt.Sprintf("entry %s/%s", e.Provider, e.Model)
+		if len(e.Modifiers) > 0 {
+			return fmt.Errorf("%s: modifiers need format %s", where, FormatV2)
+		}
+		if err := checkCommon(where, e.Provider, e.Type, e.Lines, e.Source); err != nil {
+			return err
+		}
+		if err := c.addEntry(i, e); err != nil {
+			return err
+		}
+	}
+	for i := range c.Defaults {
+		d := &c.Defaults[i]
+		where := fmt.Sprintf("default %s/%s", d.Provider, d.Type)
+		if len(d.Modifiers) > 0 {
+			return fmt.Errorf("%s: modifiers need format %s", where, FormatV2)
+		}
+		if err := checkCommon(where, d.Provider, d.Type, d.Lines, d.Source); err != nil {
+			return err
+		}
+		if err := c.addDefault(d); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+// validateHeader checks version, generated_at and publisher (both formats).
+func (c *Catalog) validateHeader() error {
 	if _, err := ParseVersion(c.Version); err != nil {
 		return err
 	}
@@ -123,56 +209,53 @@ func (c *Catalog) validate() error {
 	if strings.TrimSpace(c.Publisher) == "" {
 		return errors.New("price catalog has no publisher")
 	}
-	c.byModel = map[string]*Entry{}
-	c.byDefault = map[string]*Default{}
-	for i := range c.Entries {
-		e := &c.Entries[i]
-		where := fmt.Sprintf("entry %s/%s", e.Provider, e.Model)
-		if err := checkCommon(where, e.Provider, e.Type, e.Lines, e.Source); err != nil {
-			return err
-		}
-		if e.Model == "" {
-			return fmt.Errorf("entry %d has no model", i)
-		}
-		if e.ContextWindow < 0 {
-			return fmt.Errorf("%s: context_window must not be negative", where)
-		}
-		for _, name := range append([]string{e.Model}, e.Aliases...) {
-			k := modelKey(e.Provider, name)
-			if _, dup := c.byModel[k]; dup {
-				return fmt.Errorf("%s: %s/%s is listed twice", where, e.Provider, name)
-			}
-			c.byModel[k] = e
-		}
+	return nil
+}
+
+// addEntry indexes an entry by its model and aliases.
+func (c *Catalog) addEntry(i int, e *Entry) error {
+	where := fmt.Sprintf("entry %s/%s", e.Provider, e.Model)
+	if e.Model == "" {
+		return fmt.Errorf("entry %d has no model", i)
 	}
-	for i := range c.Defaults {
-		d := &c.Defaults[i]
-		where := fmt.Sprintf("default %s/%s", d.Provider, d.Type)
-		if err := checkCommon(where, d.Provider, d.Type, d.Lines, d.Source); err != nil {
-			return err
+	if e.ContextWindow < 0 {
+		return fmt.Errorf("%s: context_window must not be negative", where)
+	}
+	for _, name := range append([]string{e.Model}, e.Aliases...) {
+		k := modelKey(e.Provider, name)
+		if _, dup := c.byModel[k]; dup {
+			return fmt.Errorf("%s: %s/%s is listed twice", where, e.Provider, name)
 		}
-		k := modelKey(d.Provider, d.Type)
-		if _, dup := c.byDefault[k]; dup {
-			return fmt.Errorf("%s is listed twice", where)
-		}
-		c.byDefault[k] = d
+		c.byModel[k] = e
 	}
 	return nil
 }
 
-func checkCommon(where, provider, typ string, lines map[string]int64, src Source) error {
-	if provider == "" || provider != strings.ToLower(strings.TrimSpace(provider)) {
-		return fmt.Errorf("%s: provider must be a lower-case name", where)
+// addDefault indexes a default by its provider and type.
+func (c *Catalog) addDefault(d *Default) error {
+	k := modelKey(d.Provider, d.Type)
+	if _, dup := c.byDefault[k]; dup {
+		return fmt.Errorf("default %s/%s is listed twice", d.Provider, d.Type)
 	}
-	if !validType(typ) {
-		return fmt.Errorf("%s: type %q is not one of %s", where, typ, strings.Join(ModelTypes, ", "))
+	c.byDefault[k] = d
+	return nil
+}
+
+// checkCommon is the version 1 check of an entry or default: a known type
+// and only the prices version 1 defines.
+func checkCommon(where, provider, typ string, lines map[string]int64, src Source) error {
+	if err := checkProvider(where, provider); err != nil {
+		return err
+	}
+	if !validV1Type(typ) {
+		return fmt.Errorf("%s: type %q is not one of %s", where, typ, strings.Join(v1ModelTypes, ", "))
 	}
 	if len(lines) == 0 {
 		return fmt.Errorf("%s has no prices", where)
 	}
 	for k, v := range lines {
 		if !usage.IsTokenRate(k) {
-			if _, err := usage.ParseLine(k); err != nil {
+			if err := checkV1Line(k); err != nil {
 				return fmt.Errorf("%s: %w", where, err)
 			}
 		}
@@ -180,6 +263,55 @@ func checkCommon(where, provider, typ string, lines map[string]int64, src Source
 			return fmt.Errorf("%s: %s must not be negative", where, k)
 		}
 	}
+	return checkSource(where, src)
+}
+
+// v1UnitBases and v1UnitConditions are what version 1 defines; newer
+// price lines need format 2.
+var (
+	v1UnitBases      = []string{usage.LineImage, usage.LineVideoSecond, usage.LineAudioMinute, usage.LineCharacters, usage.LinePages, usage.LineRequest}
+	v1UnitConditions = map[string]bool{usage.CondQuality: true, usage.CondSize: true, usage.CondResolution: true, usage.CondAudio: true, usage.CondTier: true}
+)
+
+// checkV1Line refuses a line key version 1 does not define, exactly as
+// version 1 always did.
+func checkV1Line(key string) error {
+	l, err := usage.ParseLine(key)
+	if err != nil {
+		return err
+	}
+	if usage.IsTokenRate(l.Base) {
+		if _, ok := l.Conditions[usage.CondPromptOver]; !ok || len(l.Conditions) != 1 {
+			return errors.New("a conditional token rate takes exactly one condition, prompt_over")
+		}
+		return nil
+	}
+	known := false
+	for _, b := range v1UnitBases {
+		known = known || b == l.Base
+	}
+	if !known {
+		if _, _, token := usage.TokenRateParts(l.Base); token {
+			return fmt.Errorf("%q is a token rate, not a price line", l.Base)
+		}
+		return fmt.Errorf("unknown price unit %q", l.Base)
+	}
+	for name := range l.Conditions {
+		if !v1UnitConditions[name] {
+			return fmt.Errorf("condition %q does not apply to %s", name, l.Base)
+		}
+	}
+	return nil
+}
+
+func checkProvider(where, provider string) error {
+	if provider == "" || provider != strings.ToLower(strings.TrimSpace(provider)) {
+		return fmt.Errorf("%s: provider must be a lower-case name", where)
+	}
+	return nil
+}
+
+func checkSource(where string, src Source) error {
 	u, err := url.Parse(src.URL)
 	if err != nil || (u.Scheme != "https" && u.Scheme != "http") || u.Host == "" {
 		return fmt.Errorf("%s: source url must be an http(s) URL", where)
@@ -192,6 +324,15 @@ func checkCommon(where, provider, typ string, lines map[string]int64, src Source
 
 func validType(t string) bool {
 	for _, m := range ModelTypes {
+		if m == t {
+			return true
+		}
+	}
+	return false
+}
+
+func validV1Type(t string) bool {
+	for _, m := range v1ModelTypes {
 		if m == t {
 			return true
 		}
@@ -237,7 +378,11 @@ func (c *Catalog) Lookup(provider, model, typ string) Resolved {
 	}
 	if e := c.Exact(provider, model); e != nil {
 		src := LineSource{Catalog: c.Label(), Kind: "model", URL: e.Source.URL, ReadAt: e.Source.ReadAt}
-		for k, v := range e.Lines {
+		var provMods []Modifier
+		if d := c.DefaultFor(provider, e.Type); d != nil {
+			provMods = d.Modifiers
+		}
+		for k, v := range withModifiers(e.Lines, e.Modifiers, provMods) {
 			out.Values[k], out.Sources[k] = v, src
 		}
 		if e.ContextWindow > 0 {
@@ -247,7 +392,7 @@ func (c *Catalog) Lookup(provider, model, typ string) Resolved {
 	}
 	if d := c.DefaultFor(provider, typ); d != nil {
 		src := LineSource{Catalog: c.Label(), Kind: "default", Type: typ, URL: d.Source.URL, ReadAt: d.Source.ReadAt}
-		for k, v := range d.Lines {
+		for k, v := range withModifiers(d.Lines, d.Modifiers, nil) {
 			out.Values[k], out.Sources[k] = v, src
 		}
 	}

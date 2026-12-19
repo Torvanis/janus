@@ -598,7 +598,7 @@ func TestChatReadsALinkWithAnyModel(t *testing.T) {
 		t.Fatalf("refusal must reach the model: %s", last)
 	}
 
-	// Off for one chat: not offered.
+	// Off in one chat's tray (the person's switch, for every chat): not offered.
 	f.call = nil
 	conv := chatConversationFor(t, h, sess, "test-model")
 	if rec := h.doAsSession(sess, http.MethodPatch, "/api/v1/chat/conversations/"+conv, map[string]any{"tools_off": []string{store.ChatToolWebFetch}}); rec.Code != http.StatusOK {
@@ -608,6 +608,10 @@ func TestChatReadsALinkWithAnyModel(t *testing.T) {
 	chatEvents(t, h, sess, sent["run_id"].(string), "")
 	if last := f.lastChat(); offered(last, "read_page") {
 		t.Fatalf("turned off for the chat but still offered: %s", last)
+	}
+	// Back on for the person, so the administrator's switch is what is tested.
+	if rec := h.doAsSession(sess, http.MethodPut, "/api/v1/chat/settings", map[string]any{"tools_off": []string{}}); rec.Code != http.StatusOK {
+		t.Fatalf("turn on: %d %s", rec.Code, rec.Body.String())
 	}
 	// Off for everyone (Administration → Chat): not offered, not listed.
 	cfg, err := h.store.ChatAdminSettings(context.Background())

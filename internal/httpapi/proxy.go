@@ -1297,7 +1297,7 @@ func (s *Server) handleProxy(w http.ResponseWriter, r *http.Request) {
 		if route != nil {
 			route.begin(s.poolRegistry())
 		}
-		resp, err = s.sendUpstream(ctx, outbound, prepared, event, adapterReq.Body)
+		resp, err = s.sendUpstream(ctx, outbound, prepared, event, adapterReq)
 		if errors.Is(err, errModelFieldRepeated) {
 			// The caller's own body was cut off; the upstream is not at fault.
 			s.rejectProxyEvent(w, r, errAmbiguousModel("the \"model\" field appears more than once"), event, started)
@@ -1370,7 +1370,7 @@ func (s *Server) handleProxy(w http.ResponseWriter, r *http.Request) {
 					if out, rerr := http.NewRequestWithContext(ctx, r.Method, again.URL, bytes.NewReader(again.Body)); rerr == nil {
 						out.Header = again.Header
 						out.ContentLength = int64(len(again.Body))
-						if second, derr := s.sendUpstream(ctx, out, again, event, retryReq.Body); derr == nil {
+						if second, derr := s.sendUpstream(ctx, out, again, event, &retryReq); derr == nil {
 							_ = resp.Body.Close()
 							resp = second
 							defer func() { _ = second.Body.Close() }()
@@ -1404,7 +1404,7 @@ func (s *Server) handleProxy(w http.ResponseWriter, r *http.Request) {
 					if out, rerr := http.NewRequestWithContext(ctx, r.Method, again.URL, bytes.NewReader(again.Body)); rerr == nil {
 						out.Header = again.Header
 						out.ContentLength = int64(len(again.Body))
-						if second, derr := s.sendUpstream(ctx, out, again, event, retryReq.Body); derr == nil {
+						if second, derr := s.sendUpstream(ctx, out, again, event, &retryReq); derr == nil {
 							_ = resp.Body.Close()
 							resp = second
 							defer func() { _ = second.Body.Close() }()
@@ -1787,6 +1787,7 @@ func (s *Server) applyUsage(event *store.UsageEvent, extracted adapter.Usage, ra
 		return // marked up front as a call that runs no inference
 	}
 	s.applyUsageMetered(event, extracted, rates, outputBytes)
+	s.meterMusic(event, rates)
 	if event.SubscriptionID != "" {
 		// A personal subscription is paid by its owner, not the
 		// organization. Some providers (xAI) still report a list-price
@@ -1803,6 +1804,7 @@ func (s *Server) applyUsage(event *store.UsageEvent, extracted adapter.Usage, ra
 }
 
 func (s *Server) applyUsageMetered(event *store.UsageEvent, extracted adapter.Usage, rates usage.Rates, outputBytes int64) {
+	event.BillingConditions = billingConditions(event.BillingConditions, extracted.BillingConditions)
 	switch {
 	case extracted.CostReported:
 		event.TokensIn, event.TokensOut, event.TokensCached = extracted.TokensIn, extracted.TokensOut, extracted.TokensCached
@@ -1829,6 +1831,10 @@ func (s *Server) applyUsageMetered(event *store.UsageEvent, extracted adapter.Us
 		if estimate, ok := janusEstimate(event, extracted, rates); ok {
 			event.EstimatedCostNano = &estimate
 		}
+		// The quote is the bill: the detail keeps only the facts (slices,
+		// conditions, searches), no Janus rates.
+		searches, _, _ := searchCost(extracted, rates, event.BillingConditions)
+		event.BillingDetail = billingDetail(event, extracted, tokenCounts(event, extracted), nil, searches, 0, "")
 		return
 	case event.StatusCheck:
 		// Asked how a provider job is going, or fetched its result: no
@@ -1901,26 +1907,29 @@ func (s *Server) applyUsageMetered(event *store.UsageEvent, extracted adapter.Us
 		event.CostNano = 0
 		return
 	}
-	counts := usage.TokenCounts{
-		In: event.TokensIn, Out: event.TokensOut, Cached: event.TokensCached,
-		CacheWrite5m: event.TokensCacheWrite5m, CacheWrite1h: event.TokensCacheWrite1h,
-	}
+	counts := tokenCounts(event, extracted)
 	// A provider that charges more for long prompts charges the whole
 	// request at the higher rates once the whole prompt (TokensIn, cache
 	// reads and writes included) passes the threshold; a model without such
-	// lines keeps its rates.
+	// lines keeps its rates. Audio, image and video parts the provider
+	// reports bill at their own rates, and the request's service tier and
+	// location pick the lines that name them (usage.TokenPrice).
 	if m := event.Measured; extracted.DurationBilled && m != nil && m.Base == usage.LineAudioMinute {
 		// Speech to text reported as seconds of audio: a per-minute line
 		// prices the audio, so the seconds are not priced again as input
 		// tokens. Without a line the older input-rate pricing stands.
-		if _, _, ok := rates.PriceUnit(*m); ok {
+		if _, _, ok := rates.PriceUnit(m.WithConditions(event.BillingConditions)); ok {
 			counts.In = 0
 		}
 	}
-	event.CostNano = usage.TokenPrice(counts, rates)
-	// Hosted tool fees (web searches at the provider's per-call price) are
-	// part of what the request cost.
-	event.CostNano += extracted.ToolFeeNano
+	var charges []usage.TokenCharge
+	event.CostNano, charges = usage.TokenPriceDetail(counts, rates)
+	// Hosted web searches are part of what the request cost: at the
+	// model's per-search line when it has one, else at the provider's
+	// published per-search fee (searchCost).
+	searches, searchNano, searchLine := searchCost(extracted, rates, event.BillingConditions)
+	event.CostNano += searchNano
+	event.BillingDetail = billingDetail(event, extracted, counts, charges, searches, searchNano, searchLine)
 	s.priceMeasured(event, rates)
 }
 
@@ -1936,17 +1945,50 @@ func janusEstimate(event *store.UsageEvent, extracted adapter.Usage, rates usage
 	if event.StatusCheck && event.Measured == nil && event.TokensIn == 0 && event.TokensOut == 0 {
 		return 0, false
 	}
-	counts := usage.TokenCounts{
-		In: event.TokensIn, Out: event.TokensOut, Cached: event.TokensCached,
-		CacheWrite5m: event.TokensCacheWrite5m, CacheWrite1h: event.TokensCacheWrite1h,
-	}
-	nano := usage.TokenPrice(counts, rates) + extracted.ToolFeeNano
+	_, searchNano, _ := searchCost(extracted, rates, event.BillingConditions)
+	nano := usage.TokenPrice(tokenCounts(event, extracted), rates) + searchNano
 	if m := event.Measured; m != nil && !event.BilledOnResult {
-		if unit, _, ok := rates.PriceUnit(*m); ok {
+		if unit, _, ok := rates.PriceUnit(m.WithConditions(event.BillingConditions)); ok {
 			nano += unit
 		}
 	}
 	return nano, true
+}
+
+// tokenCounts is what TokenPrice bills for an event: its token counts,
+// the audio, image and video parts the provider reported for them, and the
+// request's billing conditions. Parts are taken only when the counts are
+// the provider's own (a byte estimate has none).
+func tokenCounts(event *store.UsageEvent, extracted adapter.Usage) usage.TokenCounts {
+	c := usage.TokenCounts{
+		In: event.TokensIn, Out: event.TokensOut, Cached: event.TokensCached,
+		CacheWrite5m: event.TokensCacheWrite5m, CacheWrite1h: event.TokensCacheWrite1h,
+		Conditions: event.BillingConditions,
+	}
+	if (extracted.Reported || extracted.CostReported) && len(extracted.Modalities) > 0 && event.TokensIn == extracted.TokensIn {
+		c.Modalities = make(map[string]usage.TokenSlice, len(extracted.Modalities))
+		for k, p := range extracted.Modalities {
+			c.Modalities[k] = usage.TokenSlice{In: p.In, Out: p.Out, Cached: p.Cached, CacheWrite5m: p.CacheWrite5m, CacheWrite1h: p.CacheWrite1h}
+		}
+	}
+	return c
+}
+
+// billingConditions joins what Janus knows about how a request is billed
+// (the upstream's or model's set conditions) with what the response says
+// (which wins). Nil when neither says anything.
+func billingConditions(known, reported map[string]string) map[string]string {
+	if len(reported) == 0 {
+		return known
+	}
+	out := make(map[string]string, len(known)+len(reported))
+	for k, v := range known {
+		out[k] = v
+	}
+	for k, v := range reported {
+		out[k] = v
+	}
+	return out
 }
 
 // priceMeasured adds the cost of a measured unit (images, seconds of video,
@@ -1967,7 +2009,7 @@ func (s *Server) priceMeasured(event *store.UsageEvent, rates usage.Rates) {
 		}
 		return
 	}
-	nano, key, ok := rates.PriceUnit(*m)
+	nano, key, ok := rates.PriceUnit(m.WithConditions(event.BillingConditions))
 	if ok {
 		event.CostNano += nano
 		event.BilledLine = key
@@ -2214,8 +2256,13 @@ func (s *Server) relayBuffered(w http.ResponseWriter, resp *http.Response, provi
 	}
 	event.Measured = refineFromResponse(event.Measured, adapterReq.Method, event.EndpointPath, payload)
 	if resp.StatusCode < 300 && mediaKindOf(adapterReq.Method, event.EndpointPath, event.ModelName, event.RequestedModelName) == store.MediaKindSound {
-		// The sound's own length, for the sound-minutes quota.
-		event.SoundSeconds = replySoundSeconds(event.EndpointPath, payload)
+		// The sound's own length, for the sound-minutes quota, and for
+		// music the tracks the reply carries (metered per track).
+		var tracks int
+		event.SoundSeconds, tracks = replySound(event.EndpointPath, payload)
+		if strings.HasSuffix(strings.TrimRight(event.EndpointPath, "/"), "/chat/completions") {
+			event.MusicReply, event.MusicTracks = true, tracks
+		}
 	}
 
 	// Security Gateway, egress. The body is OpenAI-shaped now, so one scan
@@ -3360,4 +3407,5 @@ func (s *Server) stampServedModel(ctx context.Context, event *store.UsageEvent, 
 		// metadata is explicit in coverage, and an operator gets the real error.
 		s.Logger.ErrorContext(ctx, "reporting classification unavailable", "model_id", model.ID, "error", classificationErr)
 	}
+	s.stampBillingConditions(ctx, event, model)
 }

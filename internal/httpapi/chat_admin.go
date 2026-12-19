@@ -5,11 +5,13 @@ import (
 	"crypto/sha256"
 	"encoding/hex"
 	"net/http"
+	"net/url"
 	"slices"
 	"strings"
 	"time"
 
 	"github.com/go-chi/chi/v5"
+	"github.com/torvanis/janus/internal/adapter"
 	"github.com/torvanis/janus/internal/license"
 	"github.com/torvanis/janus/internal/store"
 	"github.com/torvanis/janus/internal/subscription"
@@ -50,6 +52,8 @@ func (s *Server) chatAdmin(ctx context.Context) store.ChatAdminSettings {
 		}
 		return store.DefaultChatAdminSettings()
 	}
+	// Web page rules apply on every replica as it reads fresh settings.
+	s.applyWebPages(ctx, v.WebPages)
 	s.chatAdminMu.Lock()
 	s.chatAdminCache = &chatSettingsCache{at: time.Now(), val: v}
 	s.chatAdminMu.Unlock()
@@ -148,11 +152,12 @@ type chatCatalogModel struct {
 	Category    string `json:"category,omitempty"`
 	Order       int    `json:"order,omitempty"`
 	Recommended bool   `json:"recommended,omitempty"`
-	// Tools are the Chat tools this model's provider runs that the admin
-	// has not turned off (each chat can still turn them off).
-	Tools []string `json:"tools,omitempty"`
-	// Assist are the Janus-run tools the model may call: create_file,
-	// create_video, create_music, memory (on by default).
+	// Tools are the Chat tools this model's provider runs, and Assist the
+	// Janus-run tools it may call (create_file, create_video, memory…).
+	// Both include tools the administrator turned off for everyone (the
+	// catalog's admin_off; the chat shows them switched off with the
+	// reason) and ignore the person's own switches (their settings).
+	Tools  []string `json:"tools,omitempty"`
 	Assist []string `json:"assist,omitempty"`
 }
 
@@ -188,10 +193,13 @@ func (s *Server) handleChatCatalog(w http.ResponseWriter, r *http.Request) {
 	// create_image is listed only when this person has an image model.
 	imageModels := s.chatImageModels(ctx, user)
 	hasImage := len(imageModels) > 0
-	assist := s.chatAssistFor(ctx, user, nil, "", false)
+	// What each model could use with nothing turned off: the tray lists
+	// it and shows the administrator's and the person's switches on it.
+	none := func(string) bool { return false }
+	assist := s.chatAssistWith(ctx, user, nil, "", false, none)
 	hasVideo, hasMusic := len(s.chatMediaModels(ctx, user, store.ChatToolVideo)) > 0, len(s.chatMediaModels(ctx, user, store.ChatToolMusic)) > 0
 	toolsFor := func(name string) []string {
-		t := s.chatToolsFor(ctx, nil, name)
+		t := s.chatToolsWith(ctx, name, none)
 		if !hasImage || s.chatImageModel(ctx, name) || chatPlanImageModel(name) {
 			t = slices.DeleteFunc(t, func(id string) bool { return id == store.ChatToolImage })
 		}
@@ -215,10 +223,10 @@ func (s *Server) handleChatCatalog(w http.ResponseWriter, r *http.Request) {
 		if assist.File {
 			t = append(t, store.ChatToolFile)
 		}
-		if hasVideo && !slices.Contains(cfg.ToolsOff, store.ChatToolVideo) {
+		if hasVideo {
 			t = append(t, store.ChatToolVideo)
 		}
-		if hasMusic && !slices.Contains(cfg.ToolsOff, store.ChatToolMusic) {
+		if hasMusic {
 			t = append(t, store.ChatToolMusic)
 		}
 		if assist.Memory {
@@ -246,7 +254,7 @@ func (s *Server) handleChatCatalog(w http.ResponseWriter, r *http.Request) {
 		if !familyMediaAllowed(child, familyMediaImage) && (s.chatImageModel(ctx, name) || chatPlanImageModel(name)) {
 			return true
 		}
-		return !familyMediaAllowed(child, familyMediaMusic) && chatMusicModelName(name)
+		return !familyMediaAllowed(child, familyMediaMusic) && adapter.MusicModel(name)
 	}
 	add := func(id, name string) {
 		set := cfg.Models[name]
@@ -292,7 +300,16 @@ func (s *Server) handleChatCatalog(w http.ResponseWriter, r *http.Request) {
 			"shares":         cfg.SharesEnabled,
 			"export":         cfg.ExportEnabled,
 			"personal_plans": cfg.PersonalPlans,
+			"temporary":      cfg.TemporaryEnabled,
+			"attachments":    cfg.AttachmentsEnabled,
+			"research":       cfg.ResearchEnabled,
+			"compare":        cfg.CompareEnabled,
+			"instructions":   cfg.InstructionsEnabled,
+			"effort":         cfg.EffortEnabled,
 		},
+		// Tools the administrator turned off for everyone: shown in the
+		// chat as switched off "by your administrator", never offered.
+		"admin_off": cfg.ToolsOff,
 		// How long an idle temporary chat is kept (the toggle says so).
 		"temporary_ttl_hours": cfg.TemporaryTTLHours,
 		// The media tools Child Safety keeps from this person (image,
@@ -311,13 +328,22 @@ type chatAdminView struct {
 	// SearchKeysSet reports which search services have a stored key (the
 	// keys themselves are never sent). Read-only.
 	SearchKeysSet map[string]bool `json:"search_keys_set"`
-	// WebPagePolicy is what read_page may open (JANUS_WEB_*, startup
-	// only). Read-only.
+	// WebPagePolicy is what read_page may open right now: web_pages with
+	// every JANUS_WEB_* variable set at startup winning. Read-only.
 	WebPagePolicy map[string]any `json:"web_page_policy"`
+	// WebPageLocks names, per web_pages field, the JANUS_WEB_* variable
+	// that was set when Janus started and so wins over it. Read-only.
+	WebPageLocks map[string]string `json:"web_page_locks"`
+	// WebPageProxy is the saved web proxy without its password. Read-only.
+	WebPageProxy string `json:"web_page_proxy"`
 	// SearchKey sets (non-empty) the API key of search.provider on PUT;
 	// SearchKeyClear removes it. Write-only.
 	SearchKey      string `json:"search_key,omitempty"`
 	SearchKeyClear bool   `json:"search_key_clear,omitempty"`
+	// WebProxy sets (non-empty) the web proxy URL on PUT; WebProxyClear
+	// removes it. Write-only (it may hold a password).
+	WebProxy      string `json:"web_proxy,omitempty"`
+	WebProxyClear bool   `json:"web_proxy_clear,omitempty"`
 }
 
 // adminChatView is the settings as the console sees them: keys hidden.
@@ -329,6 +355,14 @@ func (s *Server) adminChatView(cfg store.ChatAdminSettings) chatAdminView {
 		}
 	}
 	cfg.Search.Keys = nil
+	// Show the rules in use: the saved ones, applied here too so a save
+	// answers with its own effect.
+	s.applyWebPages(context.Background(), cfg.WebPages)
+	proxy := ""
+	if cfg.WebPages.ProxyEnc != "" {
+		proxy = redactProxy(s.chatDecrypt(cfg.WebPages.ProxyEnc))
+	}
+	cfg.WebPages.ProxyEnc = ""
 	// An unset naming choice shows what applies (JANUS_CHAT_AUTO_TITLE).
 	if cfg.Naming == "" {
 		cfg.Naming = store.ChatNamingSameModel
@@ -337,7 +371,7 @@ func (s *Server) adminChatView(cfg store.ChatAdminSettings) chatAdminView {
 		}
 	}
 	return chatAdminView{ChatAdminSettings: cfg, AccessLicensed: s.chatAccessLicensed(), SearchKeysSet: set,
-		WebPagePolicy: websearch.CurrentPagePolicy().Summary()}
+		WebPagePolicy: websearch.CurrentPagePolicy().Summary(), WebPageLocks: websearch.PageLocks(), WebPageProxy: proxy}
 }
 
 func (s *Server) handleAdminChatGet(w http.ResponseWriter, r *http.Request) {
@@ -397,15 +431,38 @@ func (s *Server) handleAdminChatPut(w http.ResponseWriter, r *http.Request) {
 			WriteError(w, r, ErrFeatureNotLicensed("chat_access"))
 			return
 		}
-		if s.licenseState().Restricted() {
+		if st := s.licenseState(); st.Restricted() {
 			// Past the grace period a saved restriction keeps applying,
 			// but a new or changed one waits for a renewed key.
-			WriteError(w, r, ErrLicenseRequired("Chat access rule"))
+			WriteError(w, r, s.licenseRequired(st, "Chat access rule"))
 			return
 		}
 	}
 	if err := s.validateChatAccessTargets(ctx, next.Access); err != nil {
 		WriteError(w, r, err)
+		return
+	}
+	// Web pages: the proxy is never round-tripped (it may hold a
+	// password); the rules are checked exactly as the reader will apply
+	// them, with the JANUS_WEB_* variables winning.
+	next.WebPages.ProxyEnc = before.WebPages.ProxyEnc
+	switch proxy := strings.TrimSpace(view.WebProxy); {
+	case view.WebProxyClear:
+		next.WebPages.ProxyEnc = ""
+	case proxy != "":
+		if len(proxy) > 2048 {
+			WriteError(w, r, ErrInvalidRequest("That proxy address is too long.").WithParam("web_proxy"))
+			return
+		}
+		enc, err := s.Cipher.Encrypt(proxy)
+		if err != nil {
+			WriteError(w, r, err)
+			return
+		}
+		next.WebPages.ProxyEnc = enc
+	}
+	if err := websearch.ValidatePageSettings(s.webPageSettings(next.WebPages)); err != nil {
+		WriteError(w, r, ErrInvalidRequest(err.Error()).WithParam("web_pages"))
 		return
 	}
 	if err := s.Store.SetChatAdminSettings(ctx, next); err != nil {
@@ -430,7 +487,41 @@ func auditChatSettings(c store.ChatAdminSettings) store.ChatAdminSettings {
 		}
 	}
 	c.Search.Keys = keys
+	if c.WebPages.ProxyEnc != "" {
+		c.WebPages.ProxyEnc = "set (fingerprint " + keyFingerprint(c.WebPages.ProxyEnc) + ")"
+	}
 	return c
+}
+
+// webPageSettings is the stored web page rules as the reader takes them
+// (the proxy decrypted).
+func (s *Server) webPageSettings(w store.ChatWebPages) websearch.PageSettings {
+	proxy := ""
+	if w.ProxyEnc != "" {
+		proxy = s.chatDecrypt(w.ProxyEnc)
+	}
+	return websearch.PageSettings{AllowPrivate: w.AllowPrivate, AllowNetworks: w.AllowNetworks, DenyNetworks: w.DenyNetworks,
+		AllowDomains: w.AllowDomains, DenyDomains: w.DenyDomains, Ports: w.Ports, HTTPSOnly: w.HTTPSOnly, Proxy: proxy, TLSTrust: w.TLSTrust}
+}
+
+// applyWebPages installs the stored web page rules when they changed
+// (every replica, each time it reads fresh settings). A rule the reader
+// refuses keeps the policy in use and is logged; saving checks first, so
+// that only happens when a JANUS_WEB_* variable changed under it.
+func (s *Server) applyWebPages(ctx context.Context, w store.ChatWebPages) {
+	if err := websearch.ApplyPageSettings(s.webPageSettings(w)); err != nil {
+		s.Logger.WarnContext(ctx, "chat web page settings not applied; the previous rules stay in use", "error", err.Error())
+	}
+}
+
+// redactProxy hides a password in a proxy URL.
+func redactProxy(raw string) string {
+	u, err := url.Parse(raw)
+	if err != nil || u.Host == "" {
+		return "(saved)"
+	}
+	u.User = nil
+	return u.String()
 }
 
 // keyFingerprint distinguishes key changes in the audit log without

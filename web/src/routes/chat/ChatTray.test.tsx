@@ -80,7 +80,7 @@ describe('ChatTray', () => {
     await waitFor(() => expect(puts).toContainEqual({ default_model: 'b' }));
   });
 
-  it('lists only this model’s tools, per chat, and the modes for the next message', async () => {
+  it('lists only this model’s tools (switches for every chat) and the modes for the next message', async () => {
     mockSettings({});
     const { props } = tray({ off: ['create_file'] });
     const group = screen.getByRole('group', { name: 'Tools' });
@@ -116,6 +116,24 @@ describe('ChatTray', () => {
     tray({ busy: true });
     expect((screen.getByRole('switch', { name: 'Deep research' }) as HTMLInputElement).disabled).toBe(true);
     expect(screen.getByText('Wait for the reply to finish to change these.')).toBeTruthy();
+  });
+
+  it('shows what the administrator turned off as off and disabled, with the reason', () => {
+    mockSettings({});
+    const { props } = tray({
+      adminOff: ['create_file'],
+      features: { research: false, compare: false },
+    });
+    const files = screen.getByRole('switch', { name: 'Create files' }) as HTMLInputElement;
+    expect(files.checked).toBe(false);
+    expect(files.disabled).toBe(true);
+    const research = screen.getByRole('switch', { name: 'Deep research' }) as HTMLInputElement;
+    expect(research.disabled).toBe(true);
+    // Compare offers no models to pick.
+    expect(screen.queryByRole('checkbox', { name: 'Compare with Model B' })).toBeNull();
+    expect(screen.getAllByText('Turned off by your administrator')).toHaveLength(3);
+    fireEvent.click(files);
+    expect(props.onToolsOff).not.toHaveBeenCalled();
   });
 });
 

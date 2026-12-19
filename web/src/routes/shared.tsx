@@ -371,7 +371,108 @@ const BILLED_UNIT_TEXT: Record<string, MessageKey> = {
   character: 'requests.unitCharacter',
   page: 'requests.unitPage',
   request: 'requests.unitRequest',
+  item: 'requests.unitItem',
 };
+
+const CHARGE_MODALITY: Record<string, MessageKey> = {
+  text: 'requests.modalityText',
+  audio: 'requests.modalityAudio',
+  image: 'requests.modalityImage',
+  video: 'requests.modalityVideo',
+};
+const CHARGE_KIND: Record<string, MessageKey> = {
+  in: 'requests.kindIn',
+  out: 'requests.kindOut',
+  cached: 'requests.kindCached',
+  cache_write_5m: 'requests.kindCacheWrite5m',
+  cache_write_1h: 'requests.kindCacheWrite1h',
+};
+const CONDITION_SOURCE: Record<string, MessageKey> = {
+  response: 'requests.conditionFromResponse',
+  upstream: 'requests.conditionFromUpstream',
+  model: 'requests.conditionFromModel',
+};
+
+/** "Audio input": one token charge's modality and direction. */
+export function chargeLabel(modality: string, kind: string): string {
+  const m = CHARGE_MODALITY[modality];
+  const k = CHARGE_KIND[kind];
+  return `${m ? t(m) : modality} ${k ? t(k) : kind}`;
+}
+
+/**
+ * What a request was billed as beyond its token totals: each priced part of
+ * the tokens with its rate and line, the billing conditions in force and
+ * where each came from, and searches. Nothing when the row has no detail.
+ */
+export function BillingDetailRows({ event }: { event: UsageEvent }): ReactNode {
+  const detail = event.billing_detail;
+  if (!detail) return null;
+  const conditions = Object.entries(detail.conditions ?? {}).sort(([a], [b]) => a.localeCompare(b));
+  const searches = detail.searches ?? 0;
+  return (
+    <>
+      {detail.tokens?.length ? (
+        <DetailRow label={t('requests.billedAs')}>
+          <span className="stack" style={{ gap: 'var(--janus-space-1)', alignItems: 'flex-end' }}>
+            {detail.tokens.map((charge) => (
+              <span key={`${charge.modality}/${charge.kind}`} data-testid="billing-charge">
+                <strong>{chargeLabel(charge.modality, charge.kind)}</strong>{' '}
+                {charge.tokens === 1
+                  ? t('requests.chargeTokensOne', { rate: formatUSDPrecise(charge.rate_nanousd) })
+                  : t('requests.chargeTokens', {
+                      count: formatNumber(charge.tokens),
+                      rate: formatUSDPrecise(charge.rate_nanousd),
+                    })}
+                <span className="muted mono"> · {charge.line}</span>
+              </span>
+            ))}
+          </span>
+        </DetailRow>
+      ) : null}
+      {conditions.length ? (
+        <DetailRow label={t('requests.billingConditionsInForce')}>
+          <span className="stack" style={{ gap: 'var(--janus-space-1)', alignItems: 'flex-end' }}>
+            {conditions.map(([name, value]) => {
+              const source = CONDITION_SOURCE[detail.condition_sources?.[name] ?? ''];
+              return (
+                <span key={name} data-testid="billing-condition">
+                  {name === 'tier'
+                    ? t('requests.conditionTier', { value })
+                    : name === 'geo'
+                      ? t('requests.conditionGeo', { value })
+                      : `${name} ${value}`}
+                  {source ? <span className="muted"> · {t(source)}</span> : null}
+                </span>
+              );
+            })}
+          </span>
+        </DetailRow>
+      ) : null}
+      {searches > 0 ? (
+        <DetailRow label={t('requests.searches')}>
+          {detail.search_line ? (
+            <>
+              {t('requests.searchesPriced', {
+                count: formatNumber(searches),
+                value: formatUSDPrecise(detail.search_cost_nanousd ?? 0),
+              })}
+              <span className="muted">
+                {' '}
+                ·{' '}
+                {detail.search_line === 'provider'
+                  ? t('requests.searchesProviderFee')
+                  : t('requests.billedBy', { rule: detail.search_line })}
+              </span>
+            </>
+          ) : (
+            t('requests.searchesUnpriced', { count: formatNumber(searches) })
+          )}
+        </DetailRow>
+      ) : null}
+    </>
+  );
+}
 
 /** "2 image(s)", "8 second(s) of video": what a unit-billed request used. */
 export function billedUsageText(unit: string, quantity: number): string {
@@ -453,6 +554,7 @@ export function RequestDetail({
               {event.billed_line ? <span className="muted"> · {t('requests.billedBy', { rule: event.billed_line })}</span> : null}
             </DetailRow>
           ) : null}
+          {localOnly ? null : <BillingDetailRows event={event} />}
           {event.throughput_source ? (
             <DetailRow label={t('requests.throughput')}>
               <span className="row wrap" style={{ gap: 'var(--janus-space-2)' }}>

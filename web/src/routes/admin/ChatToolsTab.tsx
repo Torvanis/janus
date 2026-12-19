@@ -13,7 +13,6 @@ import { useEffect, useState, type ReactNode } from 'react';
 import { useMutation } from '@tanstack/react-query';
 import { api } from '../../lib/api';
 import { Badge, Field } from '../../components/ui';
-import { WebPagePolicyCard } from './WebPagePolicyCard';
 import {
   SaveBar,
   ToggleRow,
@@ -147,8 +146,8 @@ export function ToolsTab({ doc }: { doc: ChatAdminDoc }): ReactNode {
           </h2>
           <p className="small secondary" style={{ margin: '4px 0 0' }}>
             These run on the provider's own servers, the way they do in ChatGPT, Grok, Claude and Gemini. A model only gets the
-            tools its provider runs, and people can turn each one off for a chat. On by default; extra provider fees are included
-            in each reply's cost.
+            tools its provider runs, and people can turn each one off for all their chats. On by default; turning one off here
+            turns it off for everyone. Extra provider fees are included in each reply's cost.
           </p>
         </div>
         <ToggleRow
@@ -165,7 +164,7 @@ export function ToolsTab({ doc }: { doc: ChatAdminDoc }): ReactNode {
         />
         <ToggleRow
           label="Read web pages"
-          hint="Models open a link the person gives them and read the page or PDF: Claude and Gemini with their provider's reader, every other model with Janus's (public web pages only; never your own network)."
+          hint="Models open a link the person gives them and read the page or PDF: Claude and Gemini with their provider's reader, every other model with Janus's (the Web pages tab says which pages it may open)."
           checked={!off.includes('web_fetch')}
           onChange={(v) => setOff('web_fetch', v)}
         />
@@ -244,6 +243,12 @@ export function ToolsTab({ doc }: { doc: ChatAdminDoc }): ReactNode {
           hint="Models find and read a person's own earlier chats, with their files and pictures, when the person refers to them. Only their own chats; temporary chats are never searched."
           checked={!off.includes('chat_history')}
           onChange={(v) => setOff('chat_history', v)}
+        />
+        <ToggleRow
+          label="Ask questions"
+          hint="Models can stop and ask the person a question with choices when they need a detail, instead of guessing."
+          checked={!off.includes('ask_user')}
+          onChange={(v) => setOff('ask_user', v)}
         />
         <ToggleRow
           label="Create videos"
@@ -595,7 +600,6 @@ export function ToolsTab({ doc }: { doc: ChatAdminDoc }): ReactNode {
         )}
       </section>
 
-      <WebPagePolicyCard policy={doc.web_page_policy} />
 
       <SaveBar
         doc={doc}

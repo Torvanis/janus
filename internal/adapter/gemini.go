@@ -182,7 +182,7 @@ func (a *Gemini) Prepare(up Upstream, req *Request) (*Prepared, error) {
 		if err != nil {
 			return nil, err
 		}
-		if geminiMusicModel(req.Model) {
+		if MusicModel(req.Model) {
 			// Lyria takes a prompt, not thinking settings.
 			var m map[string]any
 			if json.Unmarshal(body, &m) == nil {

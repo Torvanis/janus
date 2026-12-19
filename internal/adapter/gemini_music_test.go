@@ -53,3 +53,47 @@ func TestGeminiLyriaGoesNativeAndReturnsAudio(t *testing.T) {
 		t.Fatal("plain Gemini chat routed native")
 	}
 }
+
+// Google's filter: a refused prompt has promptFeedback and no candidates; a
+// reply it stopped has a filter finishReason. Both become finish_reason
+// content_filter with the reason in OpenAI's refusal field (buffered and
+// streamed), instead of an empty "stop".
+func TestGeminiFilterBecomesRefusal(t *testing.T) {
+	g := &Gemini{}
+	req := &Request{Method: "POST", Path: "/v1/chat/completions", Model: "lyria-3.5",
+		Body: []byte(`{"model":"lyria-3.5","messages":[{"role":"user","content":"x"}]}`)}
+	for _, c := range []struct{ native, refusal, usageFinish string }{
+		{`{"promptFeedback":{"blockReason":"PROHIBITED_CONTENT"},"usageMetadata":{"promptTokenCount":27}}`,
+			"Google's content filter blocked this prompt (PROHIBITED_CONTENT)", "PROHIBITED_CONTENT"},
+		{`{"promptFeedback":{"blockReason":"OTHER","blockReasonMessage":"Not allowed."},"usageMetadata":{"promptTokenCount":5}}`,
+			"Google's content filter blocked this prompt (OTHER): Not allowed", "OTHER"},
+		{`{"candidates":[{"content":{"parts":[]},"finishReason":"RECITATION"}],"usageMetadata":{"promptTokenCount":5}}`,
+			"Google's content filter stopped the reply (RECITATION)", "RECITATION"},
+	} {
+		out, err := g.TransformResponse(req, []byte(c.native))
+		if err != nil {
+			t.Fatal(err)
+		}
+		var r struct {
+			Choices []struct {
+				Message      struct{ Refusal string } `json:"message"`
+				FinishReason string                   `json:"finish_reason"`
+			} `json:"choices"`
+		}
+		if err := json.Unmarshal(out, &r); err != nil || len(r.Choices) != 1 || r.Choices[0].FinishReason != "content_filter" || r.Choices[0].Message.Refusal != c.refusal {
+			t.Fatalf("%s -> %s", c.native, out)
+		}
+		if u, _ := g.ExtractUsage([]byte(c.native)); u.FinishReason != c.usageFinish {
+			t.Fatalf("usage finish = %q, want %q", u.FinishReason, c.usageFinish)
+		}
+		st := g.NewStreamTransformer(req, nil)
+		chunk, err := st.TransformStreamLine([]byte("data: " + c.native))
+		if err != nil {
+			t.Fatal(err)
+		}
+		end := st.(StreamFinisher).FinishStream()
+		if s := string(chunk) + string(end); !strings.Contains(s, `"refusal":`) || !strings.Contains(s, `"finish_reason":"content_filter"`) {
+			t.Fatalf("stream = %s", s)
+		}
+	}
+}

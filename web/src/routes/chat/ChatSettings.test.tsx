@@ -26,7 +26,9 @@ const base = {
   created_at: '2026-10-19T00:00:00Z',
 };
 
-function mockGets(opts: { conversations?: unknown[]; conversation?: unknown; settings?: unknown } = {}) {
+function mockGets(
+  opts: { conversations?: unknown[]; conversation?: unknown; settings?: unknown; catalogFeatures?: Record<string, boolean> } = {},
+) {
   mocked.get.mockImplementation(async (path: string) => {
     if (path === '/api/v1/models') {
       return {
@@ -44,8 +46,9 @@ function mockGets(opts: { conversations?: unknown[]; conversation?: unknown; set
         default_model: '',
         starter_prompts: [],
         categories: [],
-        features: { shares: true, export: true, personal_plans: true },
+        features: { shares: true, export: true, personal_plans: true, ...opts.catalogFeatures },
       } as never;
+    if (path === '/api/v1/chat/memory') return { enabled: true, available: true, limit: 50, memories: [] } as never;
     if (path === '/api/v1/chat/settings') return (opts.settings ?? { instructions: '', default_model: '' }) as never;
     if (path === '/api/v1/chat/conversations/c1' && opts.conversation) return opts.conversation as never;
     if (path.startsWith('/api/v1/chat/conversations')) return { conversations: opts.conversations ?? [] } as never;
@@ -102,7 +105,7 @@ describe('Chat settings', () => {
     await waitFor(() => expect((screen.getByLabelText('Model', { selector: 'select' }) as HTMLSelectElement).value).toBe('beta'));
   });
 
-  it('applies instructions, thinking and temporary chosen before the first message', async () => {
+  it('applies instructions and temporary chosen before the first message; thinking is saved for every chat', async () => {
     mockGets();
     vi.stubGlobal(
       'fetch',
@@ -112,7 +115,11 @@ describe('Chat settings', () => {
       if (path === '/api/v1/chat/conversations') return { id: 'c1', title: '', model: 'alpha', current_leaf_id: '' } as never;
       return sendResponse({ temporary: true }) as never;
     });
-    mocked.put.mockResolvedValue({ instructions: '', default_model: 'alpha' } as never);
+    mocked.put.mockImplementation(async (_path: string, body?: unknown) => ({
+      instructions: '',
+      default_model: 'alpha',
+      ...(body as object),
+    }) as never);
     const user = userEvent.setup();
     renderAt('/chat');
     await screen.findByRole('option', { name: 'alpha' });
@@ -134,29 +141,33 @@ describe('Chat settings', () => {
         model: 'alpha',
         temporary: true,
         instructions: 'Be brief.',
-        reasoning_effort: 'high',
       }),
     );
+    // Thinking is the person's setting for every chat (owner ruling).
+    expect(mocked.put).toHaveBeenCalledWith('/api/v1/chat/settings', { reasoning_effort: 'high' });
     // A temporary chat never changes the default model.
-    expect(mocked.put).not.toHaveBeenCalledWith('/api/v1/chat/settings', expect.anything());
+    expect(mocked.put).not.toHaveBeenCalledWith('/api/v1/chat/settings', expect.objectContaining({ default_model: expect.anything() }));
   });
 
-  it('saves the user’s own instructions and the conversation’s settings from the panel', async () => {
+  it('saves the user’s own instructions and thinking for every chat, and this chat’s instructions', async () => {
     mockGets({
       settings: { instructions: 'Call me Sam.', default_model: '' },
       conversation: {
-        conversation: { id: 'c1', title: 'Maths', model: 'alpha', current_leaf_id: '', instructions: '', reasoning_effort: '' },
+        conversation: { id: 'c1', title: 'Maths', model: 'alpha', current_leaf_id: '', instructions: '' },
         messages: [],
       },
     });
-    mocked.put.mockResolvedValue({ instructions: 'Call me Sam. Use metric.', default_model: '' } as never);
+    mocked.put.mockImplementation(async (_path: string, body?: unknown) => ({
+      instructions: 'Call me Sam. Use metric.',
+      default_model: '',
+      ...(body as object),
+    }) as never);
     mocked.patch.mockResolvedValue({
       id: 'c1',
       title: 'Maths',
       model: 'alpha',
       current_leaf_id: '',
       instructions: 'Tutor mode.',
-      reasoning_effort: 'low',
     } as never);
     const user = userEvent.setup();
     renderAt('/chat/c1');
@@ -171,10 +182,38 @@ describe('Chat settings', () => {
     await user.click(within(dialog).getByRole('button', { name: 'Save' }));
     await waitFor(() => expect(mocked.patch).toHaveBeenCalled());
     expect(mocked.put).toHaveBeenCalledWith('/api/v1/chat/settings', { instructions: 'Call me Sam. Use metric.' });
-    expect(mocked.patch).toHaveBeenCalledWith('/api/v1/chat/conversations/c1', {
-      instructions: 'Tutor mode.',
-      reasoning_effort: 'low',
+    expect(mocked.put).toHaveBeenCalledWith('/api/v1/chat/settings', { reasoning_effort: 'low' });
+    expect(mocked.patch).toHaveBeenCalledWith('/api/v1/chat/conversations/c1', { instructions: 'Tutor mode.' });
+  });
+
+  it('disables attaching files and temporary chats the administrator turned off, saying why', async () => {
+    mockGets({ catalogFeatures: { attachments: false, temporary: false } });
+    renderAt('/chat');
+    await screen.findByRole('option', { name: 'alpha' });
+    const attach = screen.getByRole('button', { name: 'Attach files' }) as HTMLButtonElement;
+    expect(attach.disabled).toBe(true);
+    expect(attach.title).toBe('Attaching files: Turned off by your administrator');
+    const temp = screen.getByRole('button', { name: /Temporary/ }) as HTMLButtonElement;
+    expect(temp.disabled).toBe(true);
+    expect(temp.title).toContain('Turned off by your administrator');
+  });
+
+  it('greys out instructions and thinking the administrator turned off, with the reason', async () => {
+    mockGets({
+      settings: { instructions: 'Call me Sam.', default_model: '', reasoning_effort: 'high' },
+      catalogFeatures: { instructions: false, effort: false },
     });
+    const user = userEvent.setup();
+    renderAt('/chat');
+    await screen.findByRole('option', { name: 'alpha' });
+    // The person's saved High is not applied: no thinking chip.
+    expect(screen.queryByRole('button', { name: /Thinking: High/ })).toBeNull();
+    await user.click(screen.getByRole('button', { name: 'Chat settings' }));
+    const dialog = await screen.findByRole('dialog');
+    expect((within(dialog).getByLabelText('Your instructions for every chat') as HTMLTextAreaElement).disabled).toBe(true);
+    expect((within(dialog).getByLabelText('Instructions for this chat') as HTMLTextAreaElement).disabled).toBe(true);
+    expect((within(dialog).getByLabelText(/^Model default/) as HTMLInputElement).disabled).toBe(true);
+    expect(within(dialog).getAllByText(/Turned off by your administrator/).length).toBeGreaterThanOrEqual(3);
   });
 });
 

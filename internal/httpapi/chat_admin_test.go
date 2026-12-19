@@ -257,8 +257,10 @@ func TestChatAdminCurationAndSwitches(t *testing.T) {
 	}
 }
 
-// The chat web page policy (JANUS_WEB_*) is shown read-only: a PUT cannot
-// change it.
+// The web page rules IN USE (web_page_policy) are shown read-only: a PUT of
+// that summary changes nothing (the editable rules are web_pages; see
+// TestChatWebPageRulesFromAdminApplyLive), and the proxy password is
+// never shown.
 func TestAdminChatShowsWebPagePolicyReadOnly(t *testing.T) {
 	h, admin := chatHarness(t)
 	p, err := websearch.ParsePagePolicy(func(k string) string {

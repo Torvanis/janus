@@ -2,6 +2,9 @@ import { useEffect, useState } from 'react';
 import type { RenewalNotice } from './types';
 import { t } from './i18n';
 
+/** Where the free Community key is issued (the server sends the same URL as community_key_url). */
+export const COMMUNITY_KEY_URL = 'https://janusedge.com/download#community-key';
+
 export const LICENSE_POLL_MS = 60_000;
 
 /** The server validates billing; the browser only accepts a still-fresh positive decision. */

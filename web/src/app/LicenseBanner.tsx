@@ -3,14 +3,15 @@ import { Link } from 'react-router-dom';
 import { useSession } from './session';
 import { formatRelative } from '../lib/format';
 import { t } from '../lib/i18n';
-import { renewalAttention, suppressExpiring, useLicenseClock } from '../lib/licenseNotice';
+import { COMMUNITY_KEY_URL, renewalAttention, suppressExpiring, useLicenseClock } from '../lib/licenseNotice';
 
 /**
  * Shell-wide license notice. Shown only in the states that need action
- * (expiring, grace, expired, invalid), plus independent renewal attention even for valid keys.
- * Admins get a link to the System page; everyone else sees why creation is
- * paused. Dismissal is per session and only for the soft states — an expired
- * or invalid key stays visible because creation really is blocked.
+ * (expiring, grace, expired, invalid, no key at all), plus independent renewal attention even for valid keys.
+ * Admins get a link to the License & updates settings page; everyone else sees why creation is
+ * paused. Dismissal is per session and only for the soft states — an expired,
+ * invalid or missing key stays visible because creation really is blocked.
+ * With no key both admins and users get the free Community key link.
  */
 export function LicenseBanner(): ReactNode {
   const { me } = useSession();
@@ -39,13 +40,18 @@ export function LicenseBanner(): ReactNode {
     case 'expired':
       message = t('licenseBanner.expired');
       break;
+    case 'unlicensed':
+      message = me?.role === 'admin' ? t('licenseBanner.unlicensed') : t('licenseBanner.unlicensedUser');
+      break;
     default:
       message = t('licenseBanner.invalid');
   }
   const isAdmin = me?.role === 'admin';
+  const noKey = license.status === 'unlicensed';
+  const hard = noKey || license.status === 'expired' || license.status === 'invalid';
   return (
     <div
-      className={`banner ${license.status === 'expired' || license.status === 'invalid' ? 'banner-danger' : 'banner-warning'} license-banner`}
+      className={`banner ${hard ? 'banner-danger' : 'banner-warning'} license-banner`}
       role="status"
     >
       <span>
@@ -54,6 +60,16 @@ export function LicenseBanner(): ReactNode {
         {attention}
       </span>
       <span className="row" style={{ gap: 'var(--janus-space-2)', marginLeft: 'auto' }}>
+        {noKey ? (
+          <a
+            className="btn btn-sm btn-primary"
+            href={license.community_key_url ?? COMMUNITY_KEY_URL}
+            target="_blank"
+            rel="noreferrer"
+          >
+            {t('licenseBanner.getCommunityKey')} ↗
+          </a>
+        ) : null}
         {isAdmin ? (
           <Link className="btn btn-sm" to="/admin/settings/license">
             {t('licenseBanner.manage')}

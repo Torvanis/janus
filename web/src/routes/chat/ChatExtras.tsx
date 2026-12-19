@@ -156,6 +156,8 @@ export function MemorySettings(): ReactNode {
     setError(null);
     try {
       qc.setQueryData(MEMORY_KEY, await p);
+      // The memory switch is also the tray's Memory tool switch.
+      void qc.invalidateQueries({ queryKey: ['chat', 'settings'] });
     } catch (err) {
       setError(err instanceof ApiError ? err.message : 'Could not save that.');
     }
@@ -163,7 +165,7 @@ export function MemorySettings(): ReactNode {
   const doc = mem.data;
   if (!doc) return <p className="chat-settings-hint">{mem.isError ? 'Memory could not be loaded.' : 'Loading…'}</p>;
   if (!doc.available) {
-    return <p className="chat-settings-hint">Memory is turned off for everyone on this instance.</p>;
+    return <p className="chat-settings-hint">Memory is turned off by your administrator.</p>;
   }
   return (
     <div className="chat-memory">

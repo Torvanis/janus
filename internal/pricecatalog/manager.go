@@ -10,6 +10,7 @@ import (
 	"math/rand/v2"
 	"net/http"
 	"net/url"
+	"strings"
 	"sync"
 	"sync/atomic"
 	"time"
@@ -18,9 +19,18 @@ import (
 	"github.com/torvanis/janus/internal/store"
 )
 
-// DefaultURL is where the Janus price catalog is published. The signature
-// is at the same URL with ".sig" appended.
+// DefaultURL is where the Janus price catalog is published in format 1,
+// which every Janus reads. The signature is at the same URL with ".sig"
+// appended.
 const DefaultURL = "https://janusedge.com/pricing/catalog.json"
+
+// DefaultV2URL is where the same catalog is published in format 2 (every
+// price format 2 can express), signed with the same key. With the default
+// URL in force, Janus fetches it first and falls back to DefaultURL only
+// when it is not there (HTTP 404 or 410); a format 2 catalog that fails
+// its signature or does not parse is an error, never a silent fallback.
+// An administrator's URL is fetched exactly as given, in either format.
+const DefaultV2URL = "https://janusedge.com/pricing/catalog-v2.json"
 
 // Interval between checks; each replica adds up to MaxJitter so a fleet
 // does not fetch at the same moment.
@@ -90,6 +100,9 @@ type Manager struct {
 
 	current atomic.Pointer[Loaded]
 	checkMu sync.Mutex
+	// noted holds the catalog versions whose not-understood count was
+	// logged, so each is logged once per process.
+	noted sync.Map
 	// reconciled is the catalog version Reconcile last brought every
 	// model up to in this process.
 	reconciled atomic.Pointer[string]
@@ -112,9 +125,25 @@ func NewManager(cfg Config, st Store, client *http.Client, logger *slog.Logger) 
 	if b, err := Bundled(); err != nil {
 		logger.Error("bundled price catalog is unusable; models get no catalog prices until a valid catalog is downloaded", "error", err.Error())
 	} else {
-		m.current.Store(b)
+		m.use(b)
 	}
 	return m
+}
+
+// use makes l the catalog in use and, once per catalog version, logs how
+// many of its prices this Janus does not understand. That is not an
+// error: the catalog was published for a newer Janus, and every price this
+// one understands is used.
+func (m *Manager) use(l *Loaded) {
+	m.current.Store(l)
+	if l == nil || l.NotUnderstood.Count == 0 {
+		return
+	}
+	if _, done := m.noted.LoadOrStore(l.Version, true); done {
+		return
+	}
+	m.logger.Info(fmt.Sprintf("price catalog has %d prices this Janus version does not understand; update Janus to use them", l.NotUnderstood.Count),
+		"version", l.Version, "format", l.Format, "not_understood", l.NotUnderstood.Count, "examples", strings.Join(l.NotUnderstood.Samples, "; "))
 }
 
 // SetClock replaces the clock and jitter (tests).
@@ -192,15 +221,16 @@ func (m *Manager) Load(ctx context.Context) error {
 		return err
 	}
 	cur := m.Current()
-	if cur != nil && cur.Origin == "downloaded" && cur.Version == a.Version {
+	if cur != nil && cur.Origin == "downloaded" && cur.Version == a.Version && cur.URL == a.URL {
 		return nil
 	}
 	l, err := m.verify([]byte(a.Body), []byte(a.Signature), a.URL)
 	if err != nil {
 		return fmt.Errorf("stored price catalog %s: %w", a.Version, err)
 	}
-	if cur == nil || Newer(l.Version, cur.Version) || cur.Origin == "downloaded" && l.Version != cur.Version {
-		m.current.Store(l)
+	if cur == nil || Newer(l.Version, cur.Version) || cur.Origin == "downloaded" && l.Version != cur.Version ||
+		formatUpgrade(l.Catalog, cur.Catalog) {
+		m.use(l)
 	}
 	return nil
 }
@@ -251,11 +281,12 @@ func (m *Manager) Check(ctx context.Context, actor Actor) (store.PriceCatalogSta
 	now := m.now().UTC()
 	st := prev
 	st.CheckedAt, st.URL, st.Error = &now, eff.URL, ""
-	result, l, etag, ferr := m.fetch(ctx, eff)
+	result, l, etag, from, ferr := m.fetchAny(ctx, eff)
+	st.URL = from
 	switch {
 	case ferr != nil:
 		st.Result, st.Error = "error", ferr.Error()
-		m.logger.WarnContext(ctx, "price catalog check failed", "url", eff.URL, "error", ferr.Error())
+		m.logger.WarnContext(ctx, "price catalog check failed", "url", from, "error", ferr.Error())
 	case result != "":
 		st.Result = result
 		if l != nil {
@@ -264,12 +295,12 @@ func (m *Manager) Check(ctx context.Context, actor Actor) (store.PriceCatalogSta
 	default:
 		st.Result, st.Version = "updated", l.Version
 		if err := m.store.SetPriceCatalogActive(ctx, store.PriceCatalogActive{
-			Version: l.Version, Body: string(l.raw), Signature: string(l.sig), URL: eff.URL, ETag: etag, FetchedAt: now,
+			Version: l.Version, Body: string(l.raw), Signature: string(l.sig), URL: from, ETag: etag, FetchedAt: now,
 		}); err != nil {
 			return st, err
 		}
 		before := m.Current()
-		m.current.Store(l.Loaded)
+		m.use(l.Loaded)
 		res, err := m.Apply(ctx)
 		models, lines := res.Models, res.Lines
 		if err != nil {
@@ -299,8 +330,30 @@ type fetched struct {
 
 const userAgent = "janus-price-catalog/1"
 
-// fetch downloads and verifies the catalog. result is non-empty when there
-// is nothing to apply ("not_modified", "up_to_date").
+// errCatalogAbsent means the catalog URL answered 404 or 410.
+var errCatalogAbsent = errors.New("not found")
+
+// fetchAny fetches the catalog from the URL in force. With the default URL
+// it tries the format 2 catalog first and falls back to the format 1 one
+// only when the format 2 file is absent (404 or 410): any other failure
+// of the format 2 catalog (its signature, its contents, a server error) is
+// the check's error. from is the URL the result came from.
+func (m *Manager) fetchAny(ctx context.Context, eff Effective) (result string, l *fetched, etag, from string, err error) {
+	if eff.URLSource == "default" && eff.URL == DefaultURL {
+		v2 := eff
+		v2.URL = DefaultV2URL
+		result, l, etag, err = m.fetch(ctx, v2)
+		if !errors.Is(err, errCatalogAbsent) {
+			return result, l, etag, v2.URL, err
+		}
+		m.logger.DebugContext(ctx, "format 2 price catalog not published; using format 1", "url", DefaultV2URL)
+	}
+	result, l, etag, err = m.fetch(ctx, eff)
+	return result, l, etag, eff.URL, err
+}
+
+// fetch downloads and verifies the catalog at eff.URL. result is non-empty
+// when there is nothing to apply ("not_modified", "up_to_date").
 func (m *Manager) fetch(ctx context.Context, eff Effective) (result string, l *fetched, etag string, err error) {
 	stored, err := m.store.PriceCatalogActive(ctx)
 	if err != nil {
@@ -323,6 +376,9 @@ func (m *Manager) fetch(ctx context.Context, eff Effective) (result string, l *f
 	defer func() { _ = resp.Body.Close() }()
 	if resp.StatusCode == http.StatusNotModified {
 		return "not_modified", nil, "", nil
+	}
+	if resp.StatusCode == http.StatusNotFound || resp.StatusCode == http.StatusGone {
+		return "", nil, "", fmt.Errorf("fetch %s: HTTP %d: %w", eff.URL, resp.StatusCode, errCatalogAbsent)
 	}
 	if resp.StatusCode != http.StatusOK {
 		return "", nil, "", fmt.Errorf("fetch %s: HTTP %d", eff.URL, resp.StatusCode)
@@ -354,10 +410,21 @@ func (m *Manager) fetch(ctx context.Context, eff Effective) (result string, l *f
 	if stored != nil && Newer(stored.Version, newest) {
 		newest = stored.Version
 	}
-	if newest != "" && !Newer(loaded.Version, newest) {
+	var inUse *Catalog
+	if cur := m.Current(); cur != nil {
+		inUse = cur.Catalog
+	}
+	if newest != "" && !Newer(loaded.Version, newest) && !formatUpgrade(loaded.Catalog, inUse) {
 		return "up_to_date", &fetched{Loaded: loaded}, "", nil
 	}
 	return "", &fetched{Loaded: loaded, raw: body, sig: sig}, resp.Header.Get("ETag"), nil
+}
+
+// formatUpgrade reports whether c is the same catalog version as cur in a
+// newer format: the format 2 copy of a version published in both formats
+// replaces the format 1 copy, since it may price more.
+func formatUpgrade(c, cur *Catalog) bool {
+	return c != nil && cur != nil && c.Version == cur.Version && c.FormatMajor() > cur.FormatMajor()
 }
 
 func (m *Manager) get(ctx context.Context, u string) ([]byte, error) {

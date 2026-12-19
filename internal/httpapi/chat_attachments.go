@@ -125,6 +125,10 @@ func cleanFilename(name string) string {
 func (s *Server) handleChatUpload(w http.ResponseWriter, r *http.Request) {
 	ctx := r.Context()
 	user := UserFrom(ctx)
+	if !s.chatAdmin(ctx).AttachmentsEnabled {
+		WriteError(w, r, chatTurnedOff("Attaching files"))
+		return
+	}
 	limit := s.chatMaxUploadBytes()
 	r.Body = http.MaxBytesReader(w, r.Body, limit+(1<<20)) // room for the multipart framing
 	mr, err := r.MultipartReader()

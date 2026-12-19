@@ -87,10 +87,21 @@ describe('LicenseCard', () => {
   });
   afterEach(cleanup);
 
-  it('shows Community with seat usage and the install form when no key is installed', async () => {
-    mocked.get.mockResolvedValue(doc());
+  it('shows the No license installed state with the steps when no key is installed', async () => {
+    mocked.get.mockResolvedValue({
+      ...doc({ status: 'unlicensed' }),
+      community_key_url: 'https://janusedge.com/download#community-key',
+    });
     renderCard();
-    await screen.findByText('Community');
+    await screen.findAllByText('No license installed');
+    expect(screen.getByRole('img', { name: 'No license installed' })).toBeTruthy();
+    expect(screen.getByText(/Janus needs a license key/)).toBeTruthy();
+    expect(screen.getByText('To license this gateway:')).toBeTruthy();
+    const step = screen.getByRole('link', { name: /Get a free Community key at janusedge.com/ });
+    expect(step.getAttribute('href')).toBe('https://janusedge.com/download#community-key');
+    expect(screen.getByRole('link', { name: /Get a free Community key ↗/ }).getAttribute('href')).toBe(
+      'https://janusedge.com/download#community-key',
+    );
     expect(screen.getByText('3 of 25 active in the last 30 days')).toBeTruthy();
     expect(screen.getByText('inst-abc')).toBeTruthy();
     expect(screen.getByText('No key installed')).toBeTruthy();
@@ -98,12 +109,30 @@ describe('LicenseCard', () => {
     expect(screen.getByRole('button', { name: 'Install key' })).toHaveProperty('disabled', true);
   });
 
+  it('says when this replica refuses traffic over the node limit', async () => {
+    mocked.get.mockResolvedValue({
+      ...doc(),
+      nodes_live: 2,
+      node: { limit: 1, live: 2, rank: 2, licensed: false, refusing: true, message: 'scale down to 1' },
+    });
+    renderCard();
+    await screen.findByText(/This replica is not serving traffic: scale down to 1/);
+  });
+
   it('shows live nodes and warns, without blocking, when replicas exceed the key', async () => {
     mocked.get.mockResolvedValue({ ...doc(), nodes_live: 3 });
     renderCard();
     await screen.findByText('3 live of 1');
     expect(screen.getByText(/3 gateway replicas are running but this key covers 1/)).toBeTruthy();
-    expect(screen.getByText(/Nothing is blocked/)).toBeTruthy();
+    expect(screen.getByText(/stop serving 15 minutes later/)).toBeTruthy();
+  });
+
+  it('names the Community limits, not a key, when no key is installed and limits are exceeded', async () => {
+    mocked.get.mockResolvedValue({ ...doc({ status: 'unlicensed' }, 30), nodes_live: 2 });
+    renderCard();
+    await screen.findByText(/2 gateway replicas are running but Community allows 1 node\./);
+    expect(screen.getByText(/30 people were active in the last 30 days but Community allows 25 seats/)).toBeTruthy();
+    expect(screen.queryByText(/this key covers/)).toBeNull();
   });
 
   it('renders Business claims, features and the expiry, and installs a pasted key', async () => {
@@ -216,7 +245,7 @@ describe('LicenseCard', () => {
     const user = userEvent.setup();
     await user.click(await screen.findByRole('button', { name: 'Remove key' }));
     const dialog = await screen.findByRole('dialog');
-    expect(within(dialog).getByText(/returns to Community limits/)).toBeTruthy();
+    expect(within(dialog).getByText(/Without a key the gateway is unlicensed/)).toBeTruthy();
     await user.click(within(dialog).getByRole('button', { name: 'Remove key' }));
     await waitFor(() => expect(mocked.del).toHaveBeenCalledWith('/api/v1/admin/system/license'));
   });
@@ -275,6 +304,30 @@ describe('LicenseBanner', () => {
     expect(screen.getByRole('link', { name: 'Manage license' }).getAttribute('href')).toBe('/admin/settings/license');
     await userEvent.setup().click(screen.getByRole('button', { name: 'Dismiss' }));
     expect(screen.queryByRole('status')).toBeNull();
+  });
+
+  it('cannot be dismissed without any key, and links admins and users to the free Community key', () => {
+    sessionMe = {
+      role: 'admin',
+      license: { edition: 'community', status: 'unlicensed', restricted: true, features: [] },
+    };
+    renderBanner();
+    expect(screen.getByRole('status').className).toContain('banner-danger');
+    expect(
+      screen.getByText(/No license key is installed. Janus needs a license key, and the Community key is free/),
+    ).toBeTruthy();
+    expect(screen.getByRole('link', { name: /Get a free Community key/ }).getAttribute('href')).toBe(
+      'https://janusedge.com/download#community-key',
+    );
+    expect(screen.getByRole('link', { name: 'Manage license' })).toBeTruthy();
+    expect(screen.queryByRole('button', { name: 'Dismiss' })).toBeNull();
+    cleanup();
+    sessionMe = { role: 'user', license: { edition: 'community', status: 'unlicensed', restricted: true, features: [] } };
+    renderBanner();
+    expect(screen.getByText(/has no license key, so creating new items is paused/)).toBeTruthy();
+    expect(screen.getByRole('link', { name: /Get a free Community key/ })).toBeTruthy();
+    expect(screen.queryByRole('link', { name: 'Manage license' })).toBeNull();
+    expect(screen.queryByRole('button', { name: 'Dismiss' })).toBeNull();
   });
 
   it('cannot be dismissed when expired, and hides the admin link from users', () => {

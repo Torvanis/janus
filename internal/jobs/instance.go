@@ -9,6 +9,7 @@ import (
 	"sync"
 	"time"
 
+	"github.com/torvanis/janus/internal/license"
 	"github.com/torvanis/janus/internal/quota"
 	"github.com/torvanis/janus/internal/store"
 )
@@ -56,18 +57,23 @@ func StartInstanceHeartbeat(ctx context.Context, wg *sync.WaitGroup, s *store.St
 			logger.InfoContext(ctx, "gateway replica count changed", "replicas", n)
 			rl.SetReplicas(n)
 		}
-		// Node limit is advisory by ruling: warn on the transition, never
-		// refuse traffic. The Admin → System card shows the same number.
+		// Node limit (owner ruling 2026-12-18: enforced). The cluster-wide
+		// WARN stays a one-line summary on every replica; the replicas
+		// outside the licensed set decide on their own (NodeGate) and stop
+		// serving after the surge window.
 		if o.licensedNodes != nil {
 			limit := o.licensedNodes()
 			over := limit > 0 && n > limit
 			if over && !overLimit {
 				logger.WarnContext(ctx, "more gateway replicas than the license covers", "replicas", n, "licensed_nodes", limit,
-					"hint", "add nodes at https://janusedge.com/portal or scale down; nothing is blocked")
+					"hint", "replicas that started after the licensed ones stop serving after "+license.NodeSurgeWindow.String()+"; scale down or add nodes at https://janusedge.com/portal")
 			} else if !over && overLimit {
 				logger.InfoContext(ctx, "gateway replica count back within the license", "replicas", n, "licensed_nodes", limit)
 			}
 			overLimit = over
+			if o.gate != nil {
+				ObserveNodeLimit(ctx, s, o.gate, id, time.Now().UTC(), n, limit)
+			}
 		}
 	}
 	beat()
@@ -103,6 +109,7 @@ func StartInstanceHeartbeat(ctx context.Context, wg *sync.WaitGroup, s *store.St
 
 type heartbeatOptions struct {
 	licensedNodes func() int
+	gate          *license.NodeGate
 }
 
 // HeartbeatOption tunes StartInstanceHeartbeat.
@@ -112,4 +119,29 @@ type HeartbeatOption func(*heartbeatOptions)
 // heartbeat can warn when live replicas exceed it.
 func WithLicensedNodes(fn func() int) HeartbeatOption {
 	return func(o *heartbeatOptions) { o.licensedNodes = fn }
+}
+
+// WithNodeGate makes the heartbeat enforce the node limit through gate
+// (needs WithLicensedNodes for the limit).
+func WithNodeGate(gate *license.NodeGate) HeartbeatOption {
+	return func(o *heartbeatOptions) { o.gate = gate }
+}
+
+// ObserveNodeLimit ranks this instance among the live ones (earliest start
+// first) and feeds the result to gate. live is the count the heartbeat just
+// returned; a ranking error keeps the gate's previous decision. now is a
+// parameter so tests can drive the surge window over a real store.
+func ObserveNodeLimit(ctx context.Context, s *store.Store, gate *license.NodeGate, id string, now time.Time, live, limit int) {
+	if limit <= 0 {
+		gate.Observe(now, 0, live, 0)
+		return
+	}
+	rank, n, err := s.InstanceRank(ctx, id, now)
+	if err != nil {
+		return
+	}
+	if n > 0 {
+		live = n
+	}
+	gate.Observe(now, rank, live, limit)
 }

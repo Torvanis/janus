@@ -28,6 +28,25 @@ export interface PriceUnit {
   ratePatch?: RatePatchField;
 }
 
+const TOKEN_DIRECTIONS: readonly [string, string][] = [
+  ['in', 'input tokens'],
+  ['cached', 'cached input tokens'],
+  ['cache_write_5m', 'tokens written to the 5-minute cache'],
+  ['cache_write_1h', 'tokens written to the 1-hour cache'],
+  ['out', 'output tokens'],
+];
+
+/** Token rates for one modality (rate_in_audio_nanousd …): price catalog format 2. */
+function modalityTokenUnits(): PriceUnit[] {
+  const out: PriceUnit[] = [];
+  for (const modality of ['audio', 'image', 'video', 'text']) {
+    for (const [dir, words] of TOKEN_DIRECTIONS) {
+      out.push({ base: `rate_${dir}_${modality}_nanousd`, per: `per 1M ${modality} ${words}`, conditions: ['prompt_over'] });
+    }
+  }
+  return out;
+}
+
 /**
  * Every base Janus can bill, in the order the builder lists them. Tool calls
  * by kind are not here: the engine has no base for them yet.
@@ -59,6 +78,11 @@ export const PRICE_UNITS: readonly PriceUnit[] = [
   { base: 'price_mchar_nanousd', per: 'per 1M characters', conditions: [] },
   { base: 'price_kpage_nanousd', per: 'per 1,000 pages', conditions: [] },
   { base: 'price_request_nanousd', per: 'per request', conditions: [] },
+  { base: 'price_item_nanousd', per: 'per generated item', conditions: [] },
+  { base: 'price_audio_second_nanousd', per: 'per second of audio', conditions: [] },
+  { base: 'price_ksearch_nanousd', per: 'per 1,000 searches', conditions: [] },
+  { base: 'price_hour_nanousd', per: 'per hour', conditions: [] },
+  ...modalityTokenUnits(),
 ];
 
 const UNIT_BY_BASE = new Map(PRICE_UNITS.map((u) => [u.base, u]));
@@ -116,6 +140,12 @@ export function conditionText(name: string, value: string): string {
       return value === 'yes' ? 'with sound' : 'without sound';
     case 'tier':
       return `service tier ${value}`;
+    case 'geo':
+      return `run in ${value}`;
+    case 'mode':
+      return `${value} mode`;
+    case 'kind':
+      return `kind ${value}`;
     default:
       return `${name} ${value}`;
   }
@@ -182,7 +212,20 @@ export function validConditionValue(v: string): boolean {
   return CONDITION_VALUE.test(v);
 }
 
-const MODEL_TYPES = ['chat', 'image', 'video', 'tts', 'stt', 'embedding', 'rerank', 'moderation'];
+const MODEL_TYPES = [
+  'chat',
+  'image',
+  'video',
+  'tts',
+  'stt',
+  'embedding',
+  'rerank',
+  'moderation',
+  'music',
+  'realtime',
+  'ocr',
+  'search',
+];
 
 /**
  * The model's type for pricing, read from its modalities the way the price
@@ -214,6 +257,10 @@ const RELEVANT: Record<string, readonly string[]> = {
   video: ['price_video_second_nanousd', 'price_request_nanousd'],
   tts: ['price_mchar_nanousd', 'rate_in_nanousd', 'rate_out_nanousd', 'price_request_nanousd'],
   stt: ['price_audio_minute_nanousd', 'rate_in_nanousd', 'rate_out_nanousd', 'price_request_nanousd'],
+  music: ['price_item_nanousd', 'price_audio_second_nanousd', 'price_request_nanousd'],
+  realtime: [...TOKENS, 'rate_in_audio_nanousd', 'rate_out_audio_nanousd', 'price_audio_minute_nanousd', 'price_hour_nanousd'],
+  ocr: ['price_kpage_nanousd', 'rate_in_nanousd', 'rate_out_nanousd', 'price_request_nanousd'],
+  search: [...TOKENS, 'price_ksearch_nanousd', 'price_request_nanousd'],
 };
 
 /** The units that usually price a model of this type; the rest sit behind "More units". */

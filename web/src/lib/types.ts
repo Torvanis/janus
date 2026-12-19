@@ -148,9 +148,11 @@ export interface LicenseSyncPut {
 export interface LicenseSummary {
   renewal_notice?: RenewalNotice;
   edition: 'community' | 'business' | 'enterprise';
-  status: 'valid' | 'expiring' | 'grace' | 'expired' | 'invalid';
+  status: LicenseStatus;
   restricted: boolean;
   features: string[];
+  /** Set when no key is installed: where to get the free Community key. */
+  community_key_url?: string;
   expires_at?: string;
   grace_until?: string;
 }
@@ -174,11 +176,26 @@ export interface LicenseClaims {
   notes?: string;
 }
 
+/** `unlicensed` = no key installed at all: restricted like `expired`. */
+export type LicenseStatus = 'valid' | 'expiring' | 'grace' | 'expired' | 'invalid' | 'unlicensed';
+
+/** This replica's standing against the license node limit. */
+export interface LicenseNodeStatus {
+  limit: number;
+  live: number;
+  rank: number;
+  licensed: boolean;
+  refusing: boolean;
+  outside_since?: string;
+  refuse_at?: string;
+  message?: string;
+}
+
 export interface LicenseState {
   installed: boolean;
   source?: 'file' | 'database';
   edition: 'community' | 'business' | 'enterprise';
-  status: 'valid' | 'expiring' | 'grace' | 'expired' | 'invalid';
+  status: LicenseStatus;
   error?: string;
   claims?: LicenseClaims;
   seats: number;
@@ -196,6 +213,10 @@ export interface LicenseDocument {
   license: LicenseState;
   seats_used: number;
   nodes_live: number;
+  /** This replica against the node limit (older gateways omit it). */
+  node?: LicenseNodeStatus;
+  /** Where to get the free Community key. */
+  community_key_url?: string;
   seat_window: string;
   instance_id: string;
   file?: string;
@@ -419,6 +440,8 @@ export interface Model {
    * the prices follow the catalog (provider API prices still apply over it).
    */
   catalog_aligned?: boolean;
+  /** The model's own billing conditions, overriding its upstream's per condition. */
+  billing_conditions?: Record<string, string>;
   id: string;
   upstream_id: string;
   upstream_name: string;
@@ -589,6 +612,8 @@ export interface UsageEvent {
   billed_quantity?: number;
   /** The price line that priced it. */
   billed_line?: string;
+  /** What was billed beyond plain text tokens (modality parts, conditions, searches). */
+  billing_detail?: BillingDetail;
   cost_nanousd: number;
   /**
    * Janus's own price for a call whose cost the provider quoted (the quote
@@ -674,6 +699,28 @@ export interface QuotaStatus {
   alert_thresholds_custom: boolean;
 }
 
+/** One priced part of a request's tokens (usage.TokenCharge). */
+export interface TokenCharge {
+  modality: 'text' | 'audio' | 'image' | 'video' | string;
+  kind: 'in' | 'out' | 'cached' | 'cache_write_5m' | 'cache_write_1h' | string;
+  tokens: number;
+  /** nano-USD per million tokens. */
+  rate_nanousd: number;
+  line: string;
+}
+
+/** What a request was billed for beyond its token totals (usage_event.billing_detail). */
+export interface BillingDetail {
+  conditions?: Record<string, string>;
+  /** 'response' | 'upstream' | 'model' per condition. */
+  condition_sources?: Record<string, string>;
+  tokens?: TokenCharge[];
+  searches?: number;
+  search_cost_nanousd?: number;
+  /** The line that priced the searches, 'provider' for the provider's own fee, absent when unpriced. */
+  search_line?: string;
+}
+
 export interface Upstream {
   id: string;
   name: string;
@@ -689,6 +736,11 @@ export interface Upstream {
   created_at: string;
   /** Skip TLS certificate verification for this upstream (refused by FIPS/STIG). */
   allow_untrusted_tls?: boolean;
+  /**
+   * How this account is billed when responses cannot say so ({tier: 'private'},
+   * {geo: 'us'}): the model's prices for that tier or region apply.
+   */
+  billing_conditions?: Record<string, string>;
 }
 
 export interface Grant {

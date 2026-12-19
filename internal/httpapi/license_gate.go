@@ -10,7 +10,9 @@ import (
 // License gating (RULING 2026-09-17: expiry never disrupts work).
 //
 // Only CREATE operations are gated when the license is expired, invalid or
-// (for Business features) absent. Everything already configured keeps working:
+// missing altogether (owner ruling 2026-12-18: no key = unlicensed; the
+// Community key is free), and Business features need a key that includes
+// them. Everything already configured keeps working:
 // proxying, SSO/SCIM sync, guardrails, quotas, HA, reports. Edits and deletes
 // are never gated. The error is a 402 so clients and the SPA can tell it apart
 // from an authorization failure and route the admin to Administration → Settings → License & updates.
@@ -22,11 +24,37 @@ const CodeLicenseRequired = "license.required"
 // edition does not include.
 const CodeFeatureNotLicensed = "license.feature_not_licensed"
 
+// CodeNodeLimit is returned (503) by a replica outside the licensed node
+// count once its surge allowance has run out.
+const CodeNodeLimit = "license.node_limit"
+
 // ErrLicenseRequired reports that creation is blocked until a valid key is
 // installed. what names the thing being created ("upstream", "token"…).
 func ErrLicenseRequired(what string) *APIError {
 	return newError(http.StatusPaymentRequired, CodeLicenseRequired, "license_error",
 		"Creating a new "+what+" requires a valid license. Everything already configured keeps running. Install or renew the key under Administration → Settings → License & updates (https://janusedge.com/portal).")
+}
+
+// ErrNoLicenseKey reports that creation is blocked because no license key is
+// installed at all.
+func ErrNoLicenseKey(what string) *APIError {
+	return newError(http.StatusPaymentRequired, CodeLicenseRequired, "license_error",
+		"Creating a new "+what+" requires a license key, and this Janus gateway has none installed. The Community key is free: get one at "+license.CommunityKeyURL+" and install it under Administration → Settings → License & updates. Everything already configured keeps running.")
+}
+
+// ErrNodeLimit is the 503 a replica outside the licensed node count answers
+// with once its surge allowance has run out.
+func ErrNodeLimit(message string) *APIError {
+	return newError(http.StatusServiceUnavailable, CodeNodeLimit, "license_error", message)
+}
+
+// licenseRequired is the creation refusal for the current state: the
+// no-key wording when nothing is installed, the renew wording otherwise.
+func (s *Server) licenseRequired(st license.State, what string) *APIError {
+	if st.Status == license.StatusUnlicensed {
+		return ErrNoLicenseKey(what)
+	}
+	return ErrLicenseRequired(what)
 }
 
 // ErrFeatureNotLicensed reports a Business/Enterprise feature the current
@@ -70,10 +98,11 @@ func featureLabel(f string) string {
 	return strings.ReplaceAll(f, "_", " ")
 }
 
-// licenseState returns the current snapshot; a nil manager (tests) is Community.
+// licenseState returns the current snapshot; a nil manager has no key, so it
+// is unlicensed (the test harness installs a Community key).
 func (s *Server) licenseState() license.State {
 	if s.License == nil {
-		return license.State{Edition: license.EditionCommunity, Status: license.StatusValid,
+		return license.State{Edition: license.EditionCommunity, Status: license.StatusUnlicensed,
 			Seats: license.CommunitySeats, Nodes: license.CommunityNodes, Features: []string{}}
 	}
 	return s.License.State()
@@ -83,8 +112,8 @@ func (s *Server) licenseState() license.State {
 // request is refused with 402 before any store work.
 func (s *Server) gateCreate(what string, next http.HandlerFunc) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
-		if s.licenseState().Restricted() {
-			WriteError(w, r, ErrLicenseRequired(what))
+		if st := s.licenseState(); st.Restricted() {
+			WriteError(w, r, s.licenseRequired(st, what))
 			return
 		}
 		next(w, r)
@@ -117,6 +146,9 @@ func (s *Server) featureRuns(feature string) bool {
 
 func (s *Server) requireFeature(feature string) error {
 	st := s.licenseState()
+	if st.Status == license.StatusUnlicensed {
+		return ErrNoLicenseKey(featureLabel(feature))
+	}
 	if !st.Has(feature) {
 		return ErrFeatureNotLicensed(feature)
 	}
@@ -124,4 +156,34 @@ func (s *Server) requireFeature(feature string) error {
 		return ErrLicenseRequired(featureLabel(feature))
 	}
 	return nil
+}
+
+// nodeLimitGuard refuses traffic on a replica outside the licensed node
+// count once its surge allowance is over (license.NodeGate). Probes, sign-in,
+// the session document and the license page and API stay open so an
+// administrator can see why and install a key with more nodes; the SPA shell
+// (static assets) is served too. Metrics live on their own listener.
+func (s *Server) nodeLimitGuard(next http.Handler) http.Handler {
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if s.Nodes.Refusing() && nodeLimitApplies(r.URL.Path) {
+			WriteError(w, r, ErrNodeLimit(s.Nodes.Message()))
+			return
+		}
+		next.ServeHTTP(w, r)
+	})
+}
+
+// nodeLimitApplies reports whether a refusing replica must refuse path:
+// every proxy surface, SCIM and the application API, except what an
+// administrator needs to see and fix the node limit.
+func nodeLimitApplies(path string) bool {
+	switch {
+	case path == "/api/v1/me", path == "/api/v1/config", path == clientProbePath,
+		path == "/api/v1/admin/system/license", strings.HasPrefix(path, "/api/v1/admin/system/license/"):
+		return false
+	case strings.HasPrefix(path, "/api/"), strings.HasPrefix(path, "/v1/"), path == "/v1",
+		strings.HasPrefix(path, "/v1beta/"), strings.HasPrefix(path, "/v1alpha/"), strings.HasPrefix(path, "/scim/"):
+		return true
+	}
+	return false
 }

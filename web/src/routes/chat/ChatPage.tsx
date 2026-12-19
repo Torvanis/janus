@@ -28,13 +28,21 @@ import {
   type ChatPrompt,
 } from './ShareAndPrompts';
 import { QuotaLine, SendEstimate, estimateInputTokens, pressingQuota, useChatQuota } from './Estimate';
-import { ChatSettingsDrawer, ConversationMenu, EFFORTS, RenameField, useChatSettings } from './ChatSettings';
+import {
+  CHAT_SETTINGS_KEY,
+  ChatSettingsDrawer,
+  ConversationMenu,
+  EFFORTS,
+  RenameField,
+  useChatSettings,
+  type ChatUserSettings,
+} from './ChatSettings';
 import { ATTACH_ACCEPT, AttachmentChips, MessageAttachments, useComposerAttachments, type ChatAttachment } from './Attachments';
 import { ModelPicker, arrangeOptions, useChatCatalog } from './ModelPicker';
 import { SearchActivity, SourcesList } from './ChatTools';
 import { MadeFiles, MemoryChip } from './ChatExtras';
 import { QuestionCard, type ChatQuestion } from './ChatQuestion';
-import { ChatTray, ModeChips, TrayButton } from './ChatTray';
+import { ADMIN_OFF, ChatTray, ModeChips, TrayButton } from './ChatTray';
 import './chat.css';
 import { composerMaxHeight, pinToBottomOnResize } from './chatViewport';
 
@@ -51,12 +59,6 @@ export interface ChatConversation {
   temporary?: boolean;
   /** This conversation's own instructions (after the user's). */
   instructions?: string;
-  /** '' = model default, low, medium, high. */
-  reasoning_effort?: string;
-  /** Tools turned off for this chat (tools are on by default). */
-  tools_off?: string[];
-  /** The model Create images uses here ('' = automatic). */
-  image_model?: string;
 }
 
 /** Request-log context for a reply (only when something noteworthy happened). */
@@ -361,16 +363,14 @@ export default function ChatPage(): ReactNode {
   const [slashActive, setSlashActive] = useState(0);
   const prompts = usePrompts();
   const [renaming, setRenaming] = useState<string | null>(null);
-  // Settings chosen before the first message of a new chat.
+  // Settings chosen before the first message of a new chat. Tool
+  // switches, thinking and models are the person's own settings for every
+  // chat (/api/v1/chat/settings), not per chat.
   const [pending, setPending] = useState<{
     instructions: string;
-    effort: string;
     temporary: boolean;
-    toolsOff?: string[];
-    imageModel?: string;
   }>({
     instructions: '',
-    effort: '',
     temporary: false,
   });
   const [model, setModel] = useState('');
@@ -447,6 +447,20 @@ export default function ChatPage(): ReactNode {
   }, [catalog.data]);
   // Administration → Chat: hidden models, categories, chat names, default.
   const chatCatalog = useChatCatalog(teamId);
+  // Features the administrator turned off for everyone (Administration →
+  // Chat): shown off with the reason, and refused by the server too.
+  const features = chatCatalog.data?.features;
+  const attachOff = features?.attachments === false;
+  const temporaryOff = features?.temporary === false;
+  const instructionsOff = features?.instructions === false;
+  const effortOff = features?.effort === false;
+  const researchOff = features?.research === false;
+  const compareOff = features?.compare === false;
+  // A mode the administrator turned off while it was picked is dropped.
+  useEffect(() => {
+    if (researchOff) setResearch(false);
+    if (compareOff) setCompare([]);
+  }, [researchOff, compareOff]);
   const pickable = useMemo(() => {
     const hidden = new Set(Array.isArray(chatCatalog.data?.hidden) ? chatCatalog.data.hidden : []);
     const plansOff = chatCatalog.data?.features?.personal_plans === false;
@@ -692,11 +706,8 @@ export default function ChatPage(): ReactNode {
       if (!c) {
         c = await api.post<ChatConversation>('/api/v1/chat/conversations', {
           model,
-          temporary: pending.temporary,
-          instructions: pending.instructions,
-          reasoning_effort: pending.effort,
-          ...(pending.toolsOff ? { tools_off: pending.toolsOff } : {}),
-          ...(pending.imageModel ? { image_model: pending.imageModel } : {}),
+          temporary: pending.temporary && !temporaryOff,
+          instructions: instructionsOff ? '' : pending.instructions,
         });
         if (!pending.temporary && settings.data && model !== settings.data.default_model) {
           // The last model you start a chat with becomes your default.
@@ -813,40 +824,37 @@ export default function ChatPage(): ReactNode {
     }
   }
 
-  async function saveImageModel(m: string): Promise<void> {
-    if (!conv) {
-      setPending((p) => ({ ...p, imageModel: m }));
-      return;
-    }
-    setConv({ ...conv, image_model: m });
+  // The tray's tool switches and the thinking setting are the person's
+  // own, for every chat (new and existing): saved to their chat settings.
+  async function savePrefs(body: { tools_off?: string[]; reasoning_effort?: string }): Promise<void> {
+    const prev = qc.getQueryData<ChatUserSettings>(CHAT_SETTINGS_KEY);
+    if (prev) qc.setQueryData(CHAT_SETTINGS_KEY, { ...prev, ...body });
     try {
-      setConv(await api.patch<ChatConversation>(`/api/v1/chat/conversations/${conv.id}`, { image_model: m }));
+      qc.setQueryData(CHAT_SETTINGS_KEY, await api.put<ChatUserSettings>('/api/v1/chat/settings', body));
+      // The tray's Memory switch is the memory setting too.
+      if (body.tools_off) void qc.invalidateQueries({ queryKey: ['chat', 'memory'] });
     } catch (err) {
+      if (prev) qc.setQueryData(CHAT_SETTINGS_KEY, prev);
       setError(err instanceof ApiError ? err.message : 'Could not save that change.');
     }
   }
 
   async function saveToolsOff(off: string[]): Promise<void> {
-    if (!conv) {
-      setPending((p) => ({ ...p, toolsOff: off }));
-      return;
-    }
-    setConv({ ...conv, tools_off: off });
-    try {
-      setConv(await api.patch<ChatConversation>(`/api/v1/chat/conversations/${conv.id}`, { tools_off: off }));
-    } catch (err) {
-      setError(err instanceof ApiError ? err.message : 'Could not save that change.');
-    }
+    await savePrefs({ tools_off: off });
   }
 
   async function saveSettings(v: { instructions: string; effort: string }): Promise<void> {
+    if ((settings.data?.reasoning_effort ?? '') !== v.effort) {
+      const next = await api.put<ChatUserSettings>('/api/v1/chat/settings', { reasoning_effort: v.effort });
+      qc.setQueryData(CHAT_SETTINGS_KEY, next);
+    }
     if (!conv) {
-      setPending((p) => ({ ...p, instructions: v.instructions, effort: v.effort }));
+      setPending((p) => ({ ...p, instructions: v.instructions }));
       return;
     }
+    if ((conv.instructions ?? '') === v.instructions) return;
     const updated = await api.patch<ChatConversation>(`/api/v1/chat/conversations/${conv.id}`, {
       instructions: v.instructions,
-      reasoning_effort: v.effort,
     });
     setConv(updated);
   }
@@ -871,7 +879,7 @@ export default function ChatPage(): ReactNode {
 
   // A new chat starts with fresh pending settings.
   useEffect(() => {
-    if (!id) setPending({ instructions: '', effort: '', temporary: false });
+    if (!id) setPending({ instructions: '', temporary: false });
   }, [id]);
 
   const conversationCost = chatTotalCost(messages);
@@ -893,8 +901,10 @@ export default function ChatPage(): ReactNode {
   ];
   const temporary = conv ? !!conv.temporary : pending.temporary;
   const activeInstructions = conv ? (conv.instructions ?? '') : pending.instructions;
-  const activeEffort = conv ? (conv.reasoning_effort ?? '') : pending.effort;
-  const toolsOff = conv ? (conv.tools_off ?? []) : (pending.toolsOff ?? []);
+  // Lasting settings are the person's own (every chat, temporary ones too).
+  const activeEffort = effortOff ? '' : (settings.data?.reasoning_effort ?? '');
+  const toolsOff = settings.data?.tools_off ?? [];
+  const adminOff = chatCatalog.data?.admin_off ?? [];
   const catalogModel = chatCatalog.data?.models?.find((m) => m.name === model);
   const chosenModel = catalog.data?.models?.find((m) => publicModelName(m) === model);
   // A plan model's record (built-in default, the vendor's list, the owner's
@@ -944,13 +954,13 @@ export default function ChatPage(): ReactNode {
         submit();
       }}
       onDragOver={(e) => {
-        if (imageMode || !e.dataTransfer.types.includes('Files')) return;
+        if (imageMode || attachOff || !e.dataTransfer.types.includes('Files')) return;
         e.preventDefault();
         setDragging(true);
       }}
       onDragLeave={() => setDragging(false)}
       onDrop={(e) => {
-        if (e.dataTransfer.files.length === 0) return;
+        if (e.dataTransfer.files.length === 0 || attachOff) return;
         e.preventDefault();
         setDragging(false);
         files.addFiles(e.dataTransfer.files);
@@ -1020,7 +1030,7 @@ export default function ChatPage(): ReactNode {
           }
           return false;
         }}
-        onPasteFiles={imageMode ? undefined : (pasted) => files.addFiles(pasted)}
+        onPasteFiles={imageMode || attachOff ? undefined : (pasted) => files.addFiles(pasted)}
         placeholder={imageMode ? 'Describe the image you want…' : empty ? 'Ask anything…' : 'Reply…'}
         autoFocus
       />
@@ -1035,7 +1045,8 @@ export default function ChatPage(): ReactNode {
           className="chat-attach"
           hidden={imageMode}
           aria-label="Attach files"
-          title="Attach files (or drop / paste them)"
+          disabled={attachOff}
+          title={attachOff ? `Attaching files: ${ADMIN_OFF}` : 'Attach files (or drop / paste them)'}
           onClick={() => fileInputRef.current?.click()}
         >
           <svg
@@ -1063,7 +1074,7 @@ export default function ChatPage(): ReactNode {
           <TrayButton
             onOpen={() => setTrayOpen(true)}
             toolsOn={(chatCatalog.data?.tools ?? [])
-              .filter((t) => modelTools.includes(t.id) && !toolsOff.includes(t.id))
+              .filter((t) => modelTools.includes(t.id) && !toolsOff.includes(t.id) && !adminOff.includes(t.id))
               .map((t) => t.label)}
             modes={(research ? 1 : 0) + (compare.length > 0 ? 1 : 0)}
           />
@@ -1232,9 +1243,14 @@ export default function ChatPage(): ReactNode {
           {!conv ? (
             <button
               type="button"
-              className={pending.temporary ? 'chat-tool active' : 'chat-tool'}
-              aria-pressed={pending.temporary}
-              title={`Temporary chat: not saved to your history and not searchable; deleted after ${idleLabel(chatCatalog.data?.temporary_ttl_hours ?? 24)} idle`}
+              className={pending.temporary && !temporaryOff ? 'chat-tool active' : 'chat-tool'}
+              aria-pressed={pending.temporary && !temporaryOff}
+              disabled={temporaryOff}
+              title={
+                temporaryOff
+                  ? `Temporary chats: ${ADMIN_OFF}`
+                  : `Temporary chat: not saved to your history and not searchable; deleted after ${idleLabel(chatCatalog.data?.temporary_ttl_hours ?? 24)} idle`
+              }
               onClick={() => setPending((p) => ({ ...p, temporary: !p.temporary }))}
             >
               <svg
@@ -1683,16 +1699,13 @@ export default function ChatPage(): ReactNode {
         tools={chatCatalog.data?.tools ?? []}
         available={modelTools}
         off={toolsOff}
+        adminOff={adminOff}
+        features={chatCatalog.data?.features}
         onToolsOff={(off) => void saveToolsOff(off)}
         imageModels={chatCatalog.data?.image_models ?? []}
         videoModels={chatCatalog.data?.video_models ?? []}
         musicModels={chatCatalog.data?.music_models ?? []}
         childMediaOff={chatCatalog.data?.child_media_off ?? []}
-        onImageDefault={(m) => {
-          // The open chat follows the new default (a per-chat pick would
-          // otherwise win over it); new chats read the default.
-          if (conv?.image_model || pending.imageModel) void saveImageModel(m);
-        }}
         billedTo={billedTo}
         onOpenSettings={() => {
           setTrayOpen(false);
@@ -1704,6 +1717,8 @@ export default function ChatPage(): ReactNode {
         onClose={() => setSettingsOpen(false)}
         instructions={activeInstructions}
         effort={activeEffort}
+        instructionsOff={instructionsOff}
+        effortOff={effortOff}
         capabilities={chosenModel?.capabilities ?? chosenPlan?.janus?.capabilities}
         thinkingOff={chosenModel?.thinking_off ?? chosenPlan?.janus?.thinking_off}
         onSave={saveSettings}

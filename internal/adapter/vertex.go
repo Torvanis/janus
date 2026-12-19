@@ -135,6 +135,8 @@ func (a *Vertex) ExtractUsage(body []byte) (Usage, bool) {
 			PromptTokenCount     int64 `json:"promptTokenCount"`
 			CandidatesTokenCount int64 `json:"candidatesTokenCount"`
 			CachedContentTokens  int64 `json:"cachedContentTokenCount"`
+			// The audio, image and video parts (usage_details.go).
+			geminiModalityDetails
 		} `json:"usageMetadata"`
 	}
 	if err := json.Unmarshal(body, &env); err != nil {
@@ -146,6 +148,9 @@ func (a *Vertex) ExtractUsage(body []byte) (Usage, bool) {
 		TokensCached: env.UsageMetadata.CachedContentTokens,
 	}
 	u.Reported = u.TokensIn > 0 || u.TokensOut > 0
+	if u.Reported {
+		env.UsageMetadata.geminiModalityDetails.apply(&u)
+	}
 	return u, u.Reported
 }
 

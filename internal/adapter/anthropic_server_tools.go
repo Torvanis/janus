@@ -207,7 +207,7 @@ func (s *anthropicServerUsage) apply(u *Usage) {
 	if s.WebSearchRequests > 0 || s.WebFetchRequests > 0 {
 		u.ToolCalls = map[string]int64{}
 		if s.WebSearchRequests > 0 {
-			u.ToolCalls["web_search"] = s.WebSearchRequests
+			u.ToolCalls[ToolWebSearch] = s.WebSearchRequests
 		}
 		if s.WebFetchRequests > 0 {
 			u.ToolCalls["web_fetch"] = s.WebFetchRequests

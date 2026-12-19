@@ -30,6 +30,9 @@ func (s *Server) licenseSummary() map[string]any {
 		features = []string{}
 	}
 	out := map[string]any{"edition": st.Edition, "status": st.Status, "restricted": st.Restricted(), "features": features}
+	if st.Status == license.StatusUnlicensed {
+		out["community_key_url"] = license.CommunityKeyURL
+	}
 	out["renewal_notice"] = notice
 	if st.ExpiresAt != nil {
 		out["expires_at"] = st.ExpiresAt
@@ -100,18 +103,20 @@ func (s *Server) handleGetLicense(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	WriteJSON(w, http.StatusOK, map[string]any{
-		"license":        st,
-		"seats_used":     used,
-		"nodes_live":     liveNodes,
-		"seat_window":    "30d",
-		"instance_id":    instanceID,
-		"file":           s.Config.LicenseFile,
-		"version":        s.Config.BuildVersion,
-		"build_date":     s.Config.BuildDate,
-		"portal_url":     "https://janusedge.com/portal",
-		"update":         s.updateResult(),
-		"license_sync":   syncState,
-		"renewal_notice": notice,
+		"license":           st,
+		"seats_used":        used,
+		"nodes_live":        liveNodes,
+		"node":              s.Nodes.Status(),
+		"community_key_url": license.CommunityKeyURL,
+		"seat_window":       "30d",
+		"instance_id":       instanceID,
+		"file":              s.Config.LicenseFile,
+		"version":           s.Config.BuildVersion,
+		"build_date":        s.Config.BuildDate,
+		"portal_url":        "https://janusedge.com/portal",
+		"update":            s.updateResult(),
+		"license_sync":      syncState,
+		"renewal_notice":    notice,
 	})
 }
 

@@ -523,6 +523,42 @@ type upstreamPayload struct {
 	// AllowUntrustedTLS skips certificate verification for this upstream
 	// (refused by the FIPS edition and the STIG profile).
 	AllowUntrustedTLS *bool `json:"allow_untrusted_tls"`
+	// BillingConditions are how this account is billed when responses
+	// cannot say so ({"tier":"private","geo":"us"}); nil leaves them
+	// unchanged, an empty object clears them.
+	BillingConditions *map[string]string `json:"billing_conditions"`
+}
+
+// checkBillingConditions refuses malformed billing conditions before
+// anything is written.
+func checkBillingConditions(conds *map[string]string) *APIError {
+	if conds == nil {
+		return nil
+	}
+	if _, err := usage.CleanBillingConditions(*conds); err != nil {
+		return ErrInvalidRequest("Billing conditions: " + err.Error() + ".").WithParam("billing_conditions")
+	}
+	return nil
+}
+
+// applyUpstreamBillingConditions saves a payload's billing conditions on
+// up (no-op when the payload has none) and audits the change.
+func (s *Server) applyUpstreamBillingConditions(r *http.Request, up *store.Upstream, conds *map[string]string) error {
+	if conds == nil {
+		return nil
+	}
+	clean, _ := usage.CleanBillingConditions(*conds)
+	if usage.FormatConditions(clean) == usage.FormatConditions(up.BillingConditions) {
+		return nil
+	}
+	if err := s.Store.SetUpstreamBillingConditions(r.Context(), up.ID, clean); err != nil {
+		return err
+	}
+	s.audit(r, "upstream_billing_conditions_changed", "upstream", up.ID,
+		map[string]any{"billing_conditions": usage.FormatConditions(up.BillingConditions)},
+		map[string]any{"billing_conditions": usage.FormatConditions(clean)})
+	up.BillingConditions = clean
+	return nil
 }
 
 func (s *Server) handleCreateUpstream(w http.ResponseWriter, r *http.Request) {
@@ -541,6 +577,10 @@ func (s *Server) handleCreateUpstream(w http.ResponseWriter, r *http.Request) {
 	}
 	if err := validateBaseURL(body.BaseURL); err != nil {
 		WriteError(w, r, ErrInvalidRequest(err.Error()).WithParam("base_url"))
+		return
+	}
+	if apiErr := checkBillingConditions(body.BillingConditions); apiErr != nil {
+		WriteError(w, r, apiErr)
 		return
 	}
 	if body.AllowUntrustedTLS != nil && *body.AllowUntrustedTLS {
@@ -566,6 +606,10 @@ func (s *Server) handleCreateUpstream(w http.ResponseWriter, r *http.Request) {
 	}
 	if apiErr := s.applyUpstreamUntrustedTLS(r, up, up.BaseURL, body.AllowUntrustedTLS); apiErr != nil {
 		WriteError(w, r, apiErr)
+		return
+	}
+	if err := s.applyUpstreamBillingConditions(r, up, body.BillingConditions); err != nil {
+		WriteError(w, r, err)
 		return
 	}
 	s.InvalidateConfigCache()
@@ -623,6 +667,10 @@ func (s *Server) handleUpdateUpstream(w http.ResponseWriter, r *http.Request) {
 		WriteError(w, r, ErrInvalidRequest(err.Error()).WithParam("base_url"))
 		return
 	}
+	if apiErr := checkBillingConditions(body.BillingConditions); apiErr != nil {
+		WriteError(w, r, apiErr)
+		return
+	}
 	// Refuse an untrusted-TLS change before writing anything.
 	if body.AllowUntrustedTLS != nil && *body.AllowUntrustedTLS {
 		if apiErr := untrustedTLSRefusal(body.BaseURL); apiErr != nil {
@@ -668,6 +716,10 @@ func (s *Server) handleUpdateUpstream(w http.ResponseWriter, r *http.Request) {
 	}
 	if apiErr := s.applyUpstreamUntrustedTLS(r, existing, body.BaseURL, body.AllowUntrustedTLS); apiErr != nil {
 		WriteError(w, r, apiErr)
+		return
+	}
+	if err := s.applyUpstreamBillingConditions(r, existing, body.BillingConditions); err != nil {
+		WriteError(w, r, err)
 		return
 	}
 	if existing.AllowUntrustedTLS && body.BaseURL != existing.BaseURL {
@@ -961,13 +1013,21 @@ func (s *Server) handlePatchModel(w http.ResponseWriter, r *http.Request) {
 		// .../pricing/reset-to-catalog); false stops following the
 		// catalog and changes no price. Setting a price turns it off.
 		CatalogAligned *bool `json:"catalog_aligned"`
+		// BillingConditions override the upstream's billing conditions
+		// for this model ({"tier":"private"}); an empty object clears
+		// them so the upstream's apply.
+		BillingConditions *map[string]string `json:"billing_conditions"`
 	}
 	if err := decodeJSON(r, &body); err != nil {
 		WriteError(w, r, err)
 		return
 	}
+	if apiErr := checkBillingConditions(body.BillingConditions); apiErr != nil {
+		WriteError(w, r, apiErr)
+		return
+	}
 	patch := store.ModelPatch{DisplayName: body.DisplayName, Status: body.Status, Overrides: map[string]*int64{},
-		AllowUnpriced: s.Config != nil && s.Config.LocalOnly}
+		AllowUnpriced: s.Config != nil && s.Config.LocalOnly, BillingConditions: body.BillingConditions}
 	for _, rate := range []struct {
 		name, field string
 		value       modelPatchValue[float64]
@@ -1101,7 +1161,7 @@ func (s *Server) handlePatchModel(w http.ResponseWriter, r *http.Request) {
 		s.InvalidateModelNameCache(model.DisplayName, model.Name, updated.DisplayName)
 		s.audit(r, "model_renamed", "model", id, map[string]any{"display_name": model.DisplayName}, map[string]any{"display_name": updated.DisplayName})
 	}
-	if body.Status != nil || len(patch.Overrides) > 0 || patch.CatalogAligned != nil {
+	if body.Status != nil || len(patch.Overrides) > 0 || patch.CatalogAligned != nil || patch.BillingConditions != nil {
 		s.audit(r, "model_updated", "model", id, modelMetadataAudit(model), modelMetadataAudit(updated))
 	}
 	if model.Status != store.ModelEnabled && updated.Status == store.ModelEnabled {
@@ -1127,6 +1187,7 @@ func (v *modelPatchValue[T]) UnmarshalJSON(raw []byte) error {
 func modelMetadataAudit(m *store.Model) map[string]any {
 	return map[string]any{
 		"status": m.Status, "context_window": m.ContextWindow, "metadata": m.Metadata, "catalog_aligned": m.CatalogAligned,
+		"billing_conditions":   usage.FormatConditions(m.BillingConditions),
 		"rate_in_usd_per_mtok": usage.USD(m.RateInNano), "rate_out_usd_per_mtok": usage.USD(m.RateOutNano), "rate_cached_usd_per_mtok": usage.USD(m.RateCachedNano),
 		"rate_cache_write_5m_usd_per_mtok": usage.USD(m.RateCacheWrite5mNano), "rate_cache_write_1h_usd_per_mtok": usage.USD(m.RateCacheWrite1hNano),
 	}
@@ -1459,8 +1520,8 @@ func (s *Server) handlePatchUser(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	// Reactivating an account takes a licensed seat again, so it needs a
-	// free one (admins and bootstrap admins are exempt, as at sign-in).
-	if active && !user.IsActive && role != store.RoleAdmin && !user.AdminViaGroup && !s.isBootstrapAdmin(user.Email) {
+	// free one. Only the bootstrap admin is exempt, as at sign-in.
+	if active && !user.IsActive && !s.isBootstrapAdmin(user.Email) {
 		if err := s.checkSeatAvailableFor(r.Context(), user.ID); err != nil {
 			WriteError(w, r, newError(http.StatusPaymentRequired, "license.seats_exhausted", "license_error", err.Error()))
 			return

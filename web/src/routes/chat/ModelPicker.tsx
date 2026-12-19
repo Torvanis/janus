@@ -18,7 +18,8 @@ export interface ChatCatalogModel {
   category?: string;
   order?: number;
   recommended?: boolean;
-  /** Chat tools this model's provider runs (after the admin's switches). */
+  /** Chat tools this model's provider runs (the admin's and the person's
+   * switches are applied by the chat: admin_off, settings.tools_off). */
   tools?: string[];
   /** Janus-run tools it may call: create_file, create_video, create_music, memory. */
   assist?: string[];
@@ -30,7 +31,20 @@ export interface ChatCatalog {
   default_model: string;
   starter_prompts: string[];
   categories: string[];
-  features: { shares: boolean; export: boolean; personal_plans: boolean };
+  /** Features the administrator can turn off for everyone. */
+  features: {
+    shares: boolean;
+    export: boolean;
+    personal_plans: boolean;
+    temporary?: boolean;
+    attachments?: boolean;
+    research?: boolean;
+    compare?: boolean;
+    instructions?: boolean;
+    effort?: boolean;
+  };
+  /** Tools the administrator turned off for everyone. */
+  admin_off?: string[];
   /** How long an idle temporary chat is kept, in hours. */
   temporary_ttl_hours?: number;
   /** Every Chat tool, for labels. */

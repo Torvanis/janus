@@ -8,7 +8,6 @@ import (
 	"net/http"
 	"os"
 	"slices"
-	"strconv"
 	"strings"
 	"sync"
 	"time"
@@ -318,50 +317,44 @@ type chatConversationBody struct {
 	Pinned *bool   `json:"pinned"`
 	// Instructions apply to this conversation only (after the user's own).
 	Instructions *string `json:"instructions"`
-	// ReasoningEffort: "" (model default), or none, minimal, low, medium,
-	// high, xhigh, max.
-	ReasoningEffort *string `json:"reasoning_effort"`
 	// Temporary is set at creation only: never listed, never searchable,
 	// removed once idle for a day.
 	Temporary *bool `json:"temporary"`
-	// ToolsOff lists tools turned off for this conversation (on by default).
-	ToolsOff *[]string `json:"tools_off"`
-	// ImageModel is the model create_image uses in this chat ("" = automatic).
-	ImageModel *string `json:"image_model"`
+	// ReasoningEffort, ToolsOff and ImageModel are the person's settings
+	// for EVERY chat now (PUT /api/v1/chat/settings). Sent here they still
+	// change those settings, so an older client keeps working.
+	ReasoningEffort *string   `json:"reasoning_effort"`
+	ToolsOff        *[]string `json:"tools_off"`
+	ImageModel      *string   `json:"image_model"`
 }
 
-// applyChatConversationBody copies the editable settings onto c.
-func (s *Server) applyChatConversationBody(c *store.ChatConversation, body chatConversationBody) *APIError {
+// applyChatConversationBody copies the editable settings onto c, and the
+// lasting ones (thinking effort, tool switches, image model) onto the
+// person's own settings.
+func (s *Server) applyChatConversationBody(ctx context.Context, c *store.ChatConversation, body chatConversationBody) *APIError {
 	if body.Pinned != nil {
 		c.Pinned = *body.Pinned && !c.Temporary
 	}
-	if body.ReasoningEffort != nil {
-		v := strings.ToLower(strings.TrimSpace(*body.ReasoningEffort))
-		if !validChatEffort(v) {
-			return ErrInvalidRequest("Thinking effort must be none, minimal, low, medium, high, xhigh, max, or empty for the model's default").WithParam("reasoning_effort")
+	if body.ToolsOff != nil || body.ReasoningEffort != nil || body.ImageModel != nil {
+		st, err := s.Store.ChatUserSettings(ctx, c.UserID)
+		if err != nil {
+			return ErrInternal()
 		}
-		c.ReasoningEffort = v
-	}
-	if body.ToolsOff != nil {
-		for _, id := range *body.ToolsOff {
-			if !store.ValidChatTool(id) {
-				return ErrInvalidRequest("Unknown tool " + strconv.Quote(id) + ".").WithParam("tools_off")
-			}
+		memBefore := st.MemoryOff
+		if _, apiErr := s.applyChatPrefs(ctx, st, body.ToolsOff, body.ReasoningEffort, body.ImageModel); apiErr != nil {
+			return apiErr
 		}
-		c.ToolsOff = store.CleanChatTools(*body.ToolsOff)
-	}
-	if body.ImageModel != nil {
-		// Checked against what the person may use when the tool runs; an
-		// unavailable choice falls back to automatic there.
-		c.ImageModel = strings.TrimSpace(*body.ImageModel)
-		if len(c.ImageModel) > 200 {
-			return ErrInvalidRequest("That image model name is too long.").WithParam("image_model")
+		if err := s.saveChatPrefs(ctx, st, st.MemoryOff != memBefore); err != nil {
+			return ErrInternal()
 		}
 	}
 	if body.Instructions != nil {
 		v := strings.TrimSpace(*body.Instructions)
 		if len(v) > chatMaxInstructionChars {
 			return ErrInvalidRequest("Instructions can be at most 8,000 characters").WithParam("instructions")
+		}
+		if v != "" && v != strings.TrimSpace(s.chatDecrypt(c.InstructionsEnc)) && !s.chatAdmin(ctx).InstructionsEnabled {
+			return chatTurnedOff("Your own instructions").WithParam("instructions")
 		}
 		enc, err := s.chatEncrypt(v)
 		if err != nil {
@@ -387,10 +380,14 @@ func (s *Server) handleChatCreate(w http.ResponseWriter, r *http.Request) {
 		c.Title = strings.TrimSpace(*body.Title)
 	}
 	c.Temporary = body.Temporary != nil && *body.Temporary
+	if c.Temporary && !s.chatAdmin(r.Context()).TemporaryEnabled {
+		WriteError(w, r, chatTurnedOff("Temporary chats").WithParam("temporary"))
+		return
+	}
 	if c.Title != "" {
 		c.TitleNamedAt = store.FormatTime(time.Now().UTC())
 	}
-	if apiErr := s.applyChatConversationBody(c, body); apiErr != nil {
+	if apiErr := s.applyChatConversationBody(r.Context(), c, body); apiErr != nil {
 		WriteError(w, r, apiErr)
 		return
 	}
@@ -494,7 +491,7 @@ func (s *Server) handleChatUpdate(w http.ResponseWriter, r *http.Request) {
 	if body.LeafID != nil {
 		c.CurrentLeafID = *body.LeafID
 	}
-	if apiErr := s.applyChatConversationBody(c, body); apiErr != nil {
+	if apiErr := s.applyChatConversationBody(r.Context(), c, body); apiErr != nil {
 		WriteError(w, r, apiErr)
 		return
 	}
@@ -570,6 +567,18 @@ func (s *Server) handleChatSend(w http.ResponseWriter, r *http.Request) {
 	}
 	if !body.Regenerate && strings.TrimSpace(body.Content) == "" && len(body.AttachmentIDs) == 0 {
 		WriteError(w, r, ErrInvalidRequest("Type a message first."))
+		return
+	}
+	admin := s.chatAdmin(ctx)
+	switch {
+	case len(body.AttachmentIDs) > 0 && !admin.AttachmentsEnabled:
+		WriteError(w, r, chatTurnedOff("Attaching files").WithParam("attachment_ids"))
+		return
+	case body.Research && !admin.ResearchEnabled:
+		WriteError(w, r, chatTurnedOff("Deep research").WithParam("research"))
+		return
+	case len(body.CompareModels) > 0 && !admin.CompareEnabled:
+		WriteError(w, r, chatTurnedOff("Compare").WithParam("compare_models"))
 		return
 	}
 	if body.Regenerate && len(body.AttachmentIDs) > 0 {
@@ -764,15 +773,17 @@ func (s *Server) chatStartReply(r *http.Request, user *store.User, token *store.
 	var imageModel string
 	var assist chatAssist
 	var edit *chatEditPlan
+	// The person's settings for every chat: tool switches, thinking.
+	prefs := s.chatPrefsFor(ctx, user.ID)
 	imageRun := s.chatImageModel(ctx, model)
 	if !imageRun {
-		tools = s.chatToolsFor(ctx, c, model)
+		tools = s.chatToolsFor(ctx, prefs.ToolsOff, model)
 		if slices.Contains(tools, store.ChatToolImage) {
 			if imageModel = s.chatImageModelFor(ctx, user, c); imageModel == "" {
 				tools = slices.DeleteFunc(tools, func(t string) bool { return t == store.ChatToolImage })
 			}
 		}
-		assist = s.chatAssistFor(ctx, user, c, model, research)
+		assist = s.chatAssistFor(ctx, user, c, prefs, model, research)
 		if group != "" {
 			assist.Ask = false // Compare: several models would each stop to ask
 		}
@@ -847,7 +858,7 @@ func (s *Server) chatStartReply(r *http.Request, user *store.User, token *store.
 		// endpoints take one description).
 		go s.runChatImage(runCtx, run, live, user, token, model, question, requestID)
 	} else {
-		go s.runChat(runCtx, run, live, user, token, chatRunPlan{Model: model, Effort: c.ReasoningEffort, Tools: tools,
+		go s.runChat(runCtx, run, live, user, token, chatRunPlan{Model: model, Effort: prefs.Effort, Tools: tools,
 			ImageModel: imageModel, Edit: edit, Assist: assist, Research: research, History: history, RequestID: requestID, Question: question})
 	}
 	view.CompareGroup = group
@@ -1144,7 +1155,7 @@ func (k *chatSink) finishRaw() {
 	}
 	if json.Unmarshal(k.raw.Bytes(), &body) != nil {
 		if k.status >= 400 {
-			k.errCd, k.errMsg = "upstream.error", strings.TrimSpace(k.raw.String())
+			k.errCd, k.errMsg = "upstream.error", firstNonEmpty(upstreamErrorText(k.raw.Bytes()), strings.TrimSpace(k.raw.String()))
 		}
 		return
 	}

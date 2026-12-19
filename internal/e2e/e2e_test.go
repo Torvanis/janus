@@ -12,6 +12,8 @@ package e2e
 import (
 	"bytes"
 	"context"
+	"crypto/ed25519"
+	"crypto/rand"
 	"encoding/json"
 	"fmt"
 	"io"
@@ -31,6 +33,7 @@ import (
 	"github.com/torvanis/janus/internal/crypto"
 	"github.com/torvanis/janus/internal/discovery"
 	"github.com/torvanis/janus/internal/httpapi"
+	"github.com/torvanis/janus/internal/license"
 	"github.com/torvanis/janus/internal/quota"
 	"github.com/torvanis/janus/internal/store"
 	"github.com/torvanis/janus/internal/telemetry"
@@ -104,12 +107,36 @@ func startGateway(t *testing.T) string {
 		Metrics:   metrics,
 		Alerts:    alerts,
 		Discovery: discovery.New(db, cipher, httpClient, metrics, alerts, logger, cfg.DiscoveryInterval),
+		License:   communityLicense(t, db),
 		Logger:    logger,
 		StartedAt: time.Now().UTC(),
 	}
 	ts := httptest.NewServer(server.Handler())
 	t.Cleanup(ts.Close)
 	return ts.URL
+}
+
+// communityLicense installs a test-signed Community key, as a real install
+// would after first sign-in: with no key at all the gateway is unlicensed
+// and refuses to create the upstream the journey registers.
+func communityLicense(t *testing.T, db *store.Store) *license.Manager {
+	t.Helper()
+	pub, priv, err := ed25519.GenerateKey(rand.Reader)
+	if err != nil {
+		t.Fatal(err)
+	}
+	exp := time.Now().Add(365 * 24 * time.Hour)
+	raw, err := license.Sign(priv, license.Claims{KeyID: "e2e", LicenseID: "JNS-COM-E2E", Org: "E2E", IssuedTo: adminEmail,
+		Edition: license.EditionCommunity, Seats: license.CommunitySeats, Nodes: license.CommunityNodes,
+		Issued: time.Now().Add(-time.Hour), Exp: &exp, GraceDays: 30, Term: license.TermSubscription})
+	if err != nil {
+		t.Fatal(err)
+	}
+	mgr := license.NewManager("", db, map[string]ed25519.PublicKey{"e2e": pub}, nil)
+	if _, err := mgr.Install(context.Background(), raw); err != nil {
+		t.Fatalf("install license: %v", err)
+	}
+	return mgr
 }
 
 // browser is a cookie-carrying client that mimics the web app: it holds the

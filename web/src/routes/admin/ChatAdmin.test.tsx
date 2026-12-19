@@ -105,6 +105,85 @@ describe('Administration → Chat', () => {
     expect(body.export_enabled).toBe(false);
   });
 
+  it('every feature people can use is on by default and can be turned off for everyone', async () => {
+    mockGets(baseDoc);
+    mocked.put.mockImplementation(async (_p: string, body: unknown) => ({ ...(body as object) }) as never);
+    const user = userEvent.setup();
+    renderAt('/admin/chat');
+    await screen.findByRole('heading', { name: 'What people can use' });
+    const labels = ['Attach files', 'Deep research', 'Compare', 'Their own instructions', 'Choose thinking effort', 'Temporary chats'];
+    for (const l of labels) {
+      const box = screen.getByLabelText(l) as HTMLInputElement;
+      expect(box.checked).toBe(true);
+      await user.click(box);
+    }
+    // The temporary-chat lifetime has nothing to apply to once they are off.
+    expect((screen.getByLabelText('Keep temporary chats for') as HTMLSelectElement).disabled).toBe(true);
+    await user.click(screen.getByRole('button', { name: 'Save' }));
+    await waitFor(() => expect(mocked.put).toHaveBeenCalled());
+    const body = mocked.put.mock.calls[0]?.[1] as ChatAdminDoc;
+    expect(body).toMatchObject({
+      attachments_enabled: false,
+      research_enabled: false,
+      compare_enabled: false,
+      instructions_enabled: false,
+      effort_enabled: false,
+      temporary_enabled: false,
+    });
+  });
+
+  it('web pages: edits the rules, shows a field a variable set as locked, and saves the proxy write-only', async () => {
+    const policy = {
+      default: false,
+      allow_private: false,
+      allow_networks: [],
+      deny_networks: ['10.9.0.0/16'],
+      allow_domains: [],
+      deny_domains: [],
+      ports: ['80', '443', '8080', '8443'],
+      https_only: false,
+      proxy: '',
+      tls_trust: 'system' as const,
+    };
+    mockGets({
+      ...baseDoc,
+      web_pages: {
+        allow_private: false,
+        allow_networks: [],
+        deny_networks: [],
+        allow_domains: [],
+        deny_domains: [],
+        ports: [],
+        https_only: false,
+        tls_trust: '',
+      },
+      web_page_policy: policy,
+      web_page_locks: { deny_networks: 'JANUS_WEB_DENY_NETWORKS' },
+      web_page_proxy: '',
+    });
+    mocked.put.mockImplementation(async (_p: string, body: unknown) => body as never);
+    const user = userEvent.setup();
+    renderAt('/admin/chat/web');
+    const nets = (await screen.findByLabelText('Only these networks')) as HTMLTextAreaElement;
+    await user.type(nets, '10.20.0.0/16{Enter}192.168.5.7');
+    const deny = screen.getByLabelText('Never these networks') as HTMLTextAreaElement;
+    expect(deny.disabled).toBe(true);
+    expect(deny.value).toBe('10.9.0.0/16');
+    expect(screen.getByText(/Set by JANUS_WEB_DENY_NETWORKS when Janus started/)).toBeTruthy();
+    await user.click(screen.getByLabelText('Private networks and internal names'));
+    await user.type(screen.getByLabelText('Ports'), '443, 9443');
+    await user.type(screen.getByLabelText('Web proxy'), 'http://u:pw@proxy.corp:3128');
+    await user.click(screen.getByRole('button', { name: 'Save' }));
+    await waitFor(() => expect(mocked.put).toHaveBeenCalled());
+    const body = mocked.put.mock.calls[0]?.[1] as ChatAdminDoc;
+    expect(body.web_pages).toMatchObject({
+      allow_private: true,
+      allow_networks: ['10.20.0.0/16', '192.168.5.7'],
+      ports: ['443', '9443'],
+    });
+    expect(body.web_proxy).toBe('http://u:pw@proxy.corp:3128');
+  });
+
   it('tools are on by default; turning one off saves it in tools_off', async () => {
     mockGets(baseDoc);
     mocked.put.mockImplementation(async (_p: string, body: unknown) => body as never);

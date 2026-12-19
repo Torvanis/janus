@@ -4,6 +4,8 @@ import (
 	"context"
 	"database/sql"
 	"errors"
+	"slices"
+	"strings"
 	"time"
 )
 
@@ -52,8 +54,30 @@ type ChatUserSetting struct {
 	ImageModel string
 	VideoModel string
 	MusicModel string
-	UpdatedAt  time.Time
+	// ToolsOff lists the Chat tools (ChatTools) the person turned off for
+	// every chat (the chat tray's switches). Memory is not listed here:
+	// its switch is memory_off (ChatMemoryOff).
+	ToolsOff []string
+	// ReasoningEffort is the thinking effort sent with every chat
+	// (ChatReasoningEfforts; "" = the model's default).
+	ReasoningEffort string
+	// MemoryOff is the person's memory switch (read only here; set with
+	// SetChatMemoryOff).
+	MemoryOff bool
+	UpdatedAt time.Time
 }
+
+// chatUserPrefsMigration moves the chat tray's lasting switches from each
+// conversation to the person (owner ruling: a setting made in one chat
+// applies to every chat, new and existing). The per-conversation columns
+// stay in chat_conversation, unread, so a rollback loses nothing.
+var chatUserPrefsMigration = migration{name: "0108_chat_user_prefs", stmt: []string{
+	`ALTER TABLE chat_user_setting ADD COLUMN tools_off TEXT NOT NULL DEFAULT ''`,
+	`ALTER TABLE chat_user_setting ADD COLUMN reasoning_effort TEXT NOT NULL DEFAULT ''`,
+}, down: []string{
+	`ALTER TABLE chat_user_setting DROP COLUMN reasoning_effort`,
+	`ALTER TABLE chat_user_setting DROP COLUMN tools_off`,
+}}
 
 // chatModelDefaultsMigration adds the person's own image / video / music
 // model (the chat tray's "Models" section; "" = automatic).
@@ -71,16 +95,21 @@ var chatModelDefaultsMigration = migration{name: "0066_chat_user_models", stmt: 
 // never saved).
 func (s *Store) ChatUserSettings(ctx context.Context, userID string) (*ChatUserSetting, error) {
 	st := &ChatUserSetting{UserID: userID}
-	var updated string
-	err := s.queryRow(ctx, `SELECT instructions_enc, default_model, image_model, video_model, music_model, updated_at
-		FROM chat_user_setting WHERE user_id = ?`, userID).
-		Scan(&st.InstructionsEnc, &st.DefaultModel, &st.ImageModel, &st.VideoModel, &st.MusicModel, &updated)
+	var updated, toolsOff string
+	var memoryOff int
+	st.ToolsOff = []string{}
+	err := s.queryRow(ctx, `SELECT instructions_enc, default_model, image_model, video_model, music_model, tools_off, reasoning_effort,
+		memory_off, updated_at FROM chat_user_setting WHERE user_id = ?`, userID).
+		Scan(&st.InstructionsEnc, &st.DefaultModel, &st.ImageModel, &st.VideoModel, &st.MusicModel, &toolsOff, &st.ReasoningEffort,
+			&memoryOff, &updated)
 	if errors.Is(err, sql.ErrNoRows) {
 		return st, nil
 	}
 	if err != nil {
 		return nil, err
 	}
+	st.ToolsOff = splitToolList(toolsOff)
+	st.MemoryOff = memoryOff != 0
 	st.UpdatedAt = ParseTime(updated)
 	return st, nil
 }
@@ -88,12 +117,17 @@ func (s *Store) ChatUserSettings(ctx context.Context, userID string) (*ChatUserS
 // SaveChatUserSettings upserts the user's chat preferences.
 func (s *Store) SaveChatUserSettings(ctx context.Context, st *ChatUserSetting) error {
 	st.UpdatedAt = nowUTC()
-	return s.exec(ctx, `INSERT INTO chat_user_setting (user_id, instructions_enc, default_model, image_model, video_model, music_model, updated_at)
-		VALUES (?,?,?,?,?,?,?)
+	// Memory has its own column (memory_off), never a tools_off entry.
+	off := slices.DeleteFunc(CleanChatTools(st.ToolsOff), func(id string) bool { return id == ChatToolMemory })
+	return s.exec(ctx, `INSERT INTO chat_user_setting (user_id, instructions_enc, default_model, image_model, video_model, music_model,
+		tools_off, reasoning_effort, updated_at)
+		VALUES (?,?,?,?,?,?,?,?,?)
 		ON CONFLICT (user_id) DO UPDATE SET instructions_enc = excluded.instructions_enc,
 		default_model = excluded.default_model, image_model = excluded.image_model, video_model = excluded.video_model,
-		music_model = excluded.music_model, updated_at = excluded.updated_at`,
-		st.UserID, st.InstructionsEnc, st.DefaultModel, st.ImageModel, st.VideoModel, st.MusicModel, FormatTime(st.UpdatedAt))
+		music_model = excluded.music_model, tools_off = excluded.tools_off, reasoning_effort = excluded.reasoning_effort,
+		updated_at = excluded.updated_at`,
+		st.UserID, st.InstructionsEnc, st.DefaultModel, st.ImageModel, st.VideoModel, st.MusicModel,
+		strings.Join(off, ","), st.ReasoningEffort, FormatTime(st.UpdatedAt))
 }
 
 // StaleTemporaryChats lists temporary conversations idle since before

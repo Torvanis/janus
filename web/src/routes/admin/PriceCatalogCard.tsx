@@ -22,6 +22,10 @@ export interface PriceCatalogStatus {
     key_id?: string;
     entries: number;
     defaults: number;
+    /** janus-price-catalog/1 or /2 (older servers leave it out). */
+    format?: string;
+    /** Prices a newer catalog holds that this Janus version skipped. */
+    not_understood?: { count: number; samples?: string[] };
   };
   bundled?: { version: string; generated_at: string };
   bundled_error?: string;
@@ -57,6 +61,17 @@ const RESULT: Record<string, { text: string; tone: Tone }> = {
   up_to_date: { text: 'Up to date', tone: 'neutral' },
   error: { text: 'Failed', tone: 'danger' },
 };
+
+/**
+ * The catalog was published for a newer Janus: the prices this version
+ * cannot read are skipped (their models stay unpriced, never free). Not an
+ * error; an update brings them in.
+ */
+export function newerJanusText(count: number): string {
+  return count === 1
+    ? '1 price in this catalog needs a newer Janus. Update Janus to use it.'
+    : `${count.toLocaleString('en-US')} prices in this catalog need a newer Janus. Update Janus to use them.`;
+}
 
 export function PriceCatalogCard(): ReactNode {
   const localOnly = useLocalOnly();
@@ -151,6 +166,11 @@ export function PriceCatalogCard(): ReactNode {
                 No price catalog is in use{data.bundled_error ? `: ${data.bundled_error}` : ''}.
               </p>
             )}
+            {data.catalog && (data.catalog.not_understood?.count ?? 0) > 0 ? (
+              <div className="banner banner-info" role="status" data-testid="price-catalog-not-understood">
+                <p>{newerJanusText(data.catalog.not_understood?.count ?? 0)}</p>
+              </div>
+            ) : null}
             {!s.require_signature ? (
               <div className="banner banner-warning" role="status">
                 <p>

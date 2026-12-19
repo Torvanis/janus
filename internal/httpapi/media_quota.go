@@ -12,6 +12,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/torvanis/janus/internal/adapter"
 	"github.com/torvanis/janus/internal/quota"
 	"github.com/torvanis/janus/internal/store"
 	"github.com/torvanis/janus/internal/usage"
@@ -74,7 +75,7 @@ func mediaKindOf(method, path string, modelNames ...string) string {
 		return store.MediaKindTranscription
 	}
 	for _, n := range modelNames {
-		if n != "" && chatMusicModelName(n) {
+		if n != "" && adapter.MusicModel(n) {
 			return store.MediaKindSound
 		}
 	}
@@ -201,6 +202,20 @@ func stampMediaUse(event *store.UsageEvent) {
 			event.MediaSeconds = m.Quantity
 		}
 	case store.MediaKindSound:
+		if event.MusicReply {
+			// What the music model made: no track (and no seconds) when
+			// the provider blocked the prompt.
+			event.MediaCount = int64(event.MusicTracks)
+			switch {
+			case event.MusicTracks == 0:
+				event.MediaSeconds = 0
+			case event.SoundSeconds > 0:
+				event.MediaSeconds = event.SoundSeconds
+			default:
+				event.MediaSeconds = float64(musicPlanSeconds * event.MusicTracks)
+			}
+			return
+		}
 		event.MediaCount = 1
 		switch {
 		case event.SoundSeconds > 0:
@@ -227,16 +242,17 @@ func mediaDelta(event *store.UsageEvent) quota.Media {
 		Seconds: int64(math.Round(event.MediaSeconds)), CostNano: event.CostNano}
 }
 
-// replySoundSeconds is the length of the sound a buffered reply carries:
-// the body of /audio/speech, or a chat reply's message.audio (music).
-// 0 when there is none or Janus cannot read its format.
-func replySoundSeconds(path string, payload []byte) float64 {
+// replySound is the length of the sound a buffered reply carries: the body
+// of /audio/speech, or a chat reply's message.audio (music), and for a chat
+// reply the number of tracks in it (0 when the provider blocked the prompt
+// and sent none). seconds is 0 when Janus cannot read the format.
+func replySound(path string, payload []byte) (seconds float64, tracks int) {
 	p := strings.TrimRight(path, "/")
 	if strings.HasSuffix(p, "/audio/speech") {
-		return audioSeconds(payload)
+		return audioSeconds(payload), 0
 	}
 	if !strings.HasSuffix(p, "/chat/completions") || !strings.Contains(string(payload[:min(len(payload), 1<<20)]), `"audio"`) {
-		return 0
+		return 0, 0
 	}
 	var resp struct {
 		Choices []struct {
@@ -247,14 +263,63 @@ func replySoundSeconds(path string, payload []byte) float64 {
 			} `json:"message"`
 		} `json:"choices"`
 	}
-	if json.Unmarshal(payload, &resp) != nil || len(resp.Choices) == 0 || resp.Choices[0].Message.Audio.Data == "" {
-		return 0
+	if json.Unmarshal(payload, &resp) != nil {
+		return 0, 0
 	}
-	data, err := base64.StdEncoding.DecodeString(resp.Choices[0].Message.Audio.Data)
-	if err != nil {
-		return 0
+	for _, c := range resp.Choices {
+		if c.Message.Audio.Data == "" {
+			continue
+		}
+		tracks++
+		if data, err := base64.StdEncoding.DecodeString(c.Message.Audio.Data); err == nil {
+			seconds += audioSeconds(data)
+		}
 	}
-	return audioSeconds(data)
+	return seconds, tracks
+}
+
+// musicItemKind is the price_item_nanousd kind a music track is priced by
+// (price_item_nanousd@kind=song).
+const musicItemKind = "song"
+
+// meterMusic records a music model's reply by what it made. Google bills
+// Lyria per song, not per token: the reply's usage carries the prompt's
+// tokens only, so pricing those recorded every track as a silent $0
+// "reported by the provider". Each track is one item of kind song, priced
+// by the model's price_item_nanousd@kind=song line; without that line the
+// reply is recorded as measured and unpriced (on the System metering tile
+// as a missing price). A reply without a track (Google's filter blocked the
+// prompt) made nothing and is not billable. The prompt's reported tokens
+// stay on the row; a cost the provider quoted is kept.
+func (s *Server) meterMusic(event *store.UsageEvent, rates usage.Rates) {
+	if !event.MusicReply {
+		return
+	}
+	switch event.AccountingMode {
+	case usage.AccountingUpstreamCost, usage.AccountingNone:
+		return
+	}
+	m := &usage.UnitUse{Base: usage.LineItem, Quantity: float64(event.MusicTracks),
+		Attrs: map[string]string{usage.CondKind: musicItemKind}, Source: usage.MeasureResponse}
+	event.Measured = m
+	event.CostNano, event.BilledLine = 0, ""
+	event.BilledUnit, event.BilledQuantity = m.Unit(), m.Quantity
+	if event.MusicTracks == 0 {
+		event.AccountingMode = usage.AccountingNone
+		return
+	}
+	if nano, key, ok := rates.PriceUnit(m.WithConditions(event.BillingConditions)); ok {
+		event.AccountingMode = usage.AccountingMeasured
+		event.BilledLine = key
+		if !s.Config.LocalOnly {
+			event.CostNano = nano
+		}
+		return
+	}
+	event.AccountingMode = usage.AccountingMeasuredUnpriced
+	if s.Metrics != nil && s.Metrics.UnmeteredRequests != nil {
+		s.Metrics.UnmeteredRequests.WithLabelValues(event.UpstreamID, event.ModelName, event.Modality).Inc()
+	}
 }
 
 // audioSeconds is the length of a WAV or MP3 file, 0 for another format.

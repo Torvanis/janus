@@ -3,7 +3,9 @@
  * composer used to crowd onto its bar.
  *
  * - This message: Deep research, Compare (up to two more models).
- * - Tools: what this chat's model may use (switches are per chat).
+ * - Tools: what the chat's model may use. The switches are the person's
+ *   own and apply to every chat, new and existing (PUT /api/v1/chat/settings);
+ *   a tool the administrator turned off shows switched off with the reason.
  * - Your models: the person's own model for chat, images, video and music.
  *   These are personal defaults, used in every chat while they are still
  *   available to them (PUT /api/v1/chat/settings); "Automatic" = the plan's
@@ -17,8 +19,23 @@ import { useState, type ReactNode } from 'react';
 import { useQueryClient } from '@tanstack/react-query';
 import { api, ApiError } from '../../lib/api';
 import { Drawer } from '../../components/ui';
-import { CHAT_SETTINGS_KEY, useChatSettings, type ChatUserSettings } from './ChatSettings';
+import { ADMIN_OFF, CHAT_SETTINGS_KEY, useChatSettings, type ChatUserSettings } from './ChatSettings';
+
+export { ADMIN_OFF };
 import type { ToolInfo } from './ChatTools';
+
+/** The chat features an administrator can turn off (catalog `features`). */
+export interface ChatFeatures {
+  shares?: boolean;
+  export?: boolean;
+  personal_plans?: boolean;
+  temporary?: boolean;
+  attachments?: boolean;
+  research?: boolean;
+  compare?: boolean;
+  instructions?: boolean;
+  effort?: boolean;
+}
 
 export interface TrayOption {
   value: string;
@@ -149,18 +166,22 @@ function Switch({
   hint,
   checked,
   disabled,
+  adminOff,
   onChange,
 }: {
   label: string;
   hint?: string;
   checked: boolean;
   disabled?: boolean;
+  /** Turned off for everyone: shown off, disabled, with the reason. */
+  adminOff?: boolean;
   onChange: (v: boolean) => void;
 }): ReactNode {
   return (
-    <label className="chat-tools-row">
+    <label className={adminOff ? 'chat-tools-row chat-tools-row-off' : 'chat-tools-row'}>
       <span className="chat-tools-text">
         <span className="chat-tools-name">{label}</span>
+        {adminOff ? <span className="chat-tools-desc chat-tools-admin-off">{ADMIN_OFF}</span> : null}
         {hint ? <span className="chat-tools-desc">{hint}</span> : null}
       </span>
       <input
@@ -168,9 +189,12 @@ function Switch({
         role="switch"
         className="chat-tools-switch"
         aria-label={label}
-        checked={checked}
-        disabled={disabled}
-        onChange={(e) => onChange(e.target.checked)}
+        title={adminOff ? ADMIN_OFF : undefined}
+        checked={adminOff ? false : checked}
+        disabled={disabled || adminOff}
+        onChange={(e) => {
+          if (!adminOff && !disabled) onChange(e.target.checked);
+        }}
       />
     </label>
   );
@@ -191,6 +215,8 @@ export function ChatTray({
   tools,
   available,
   off,
+  adminOff = [],
+  features,
   onToolsOff,
   imageModels,
   videoModels,
@@ -212,7 +238,11 @@ export function ChatTray({
   onCompare: (v: string[]) => void;
   tools: ToolInfo[];
   available: string[];
+  /** The person's own switches (every chat). */
   off: string[];
+  /** Tools the administrator turned off for everyone. */
+  adminOff?: string[];
+  features?: ChatFeatures;
   onToolsOff: (off: string[]) => void;
   imageModels: string[];
   videoModels: string[];
@@ -296,6 +326,7 @@ export function ChatTray({
             hint="Many searches and page reads, then a cited report. Takes a few minutes."
             checked={research}
             disabled={busy}
+            adminOff={features?.research === false}
             onChange={(v) => {
               onResearch(v);
               if (v) onCompare([]);
@@ -304,12 +335,17 @@ export function ChatTray({
           <div className="chat-tray-compare" role="group" aria-label="Compare with">
             <div className="chat-tools-text">
               <span className="chat-tools-name">Compare</span>
+              {features?.compare === false ? (
+                <span className="chat-tools-desc chat-tools-admin-off" role="note">
+                  {ADMIN_OFF}
+                </span>
+              ) : null}
               <span className="chat-tools-desc">
                 Send the message to two or three models and see the answers side by side. Only the models you pick answer; the
                 first one is preferred and the chat goes on from it. Each is billed for its own reply.
               </span>
             </div>
-            {others.length < 2 ? (
+            {features?.compare === false ? null : others.length < 2 ? (
               <p className="chat-tray-hint">You need two chat models to compare.</p>
             ) : (
               <>
@@ -377,8 +413,12 @@ export function ChatTray({
         </Section>
 
         <Section
-          title="Tools for this chat"
-          hint={here.length > 0 ? `What ${label(model) || 'this model'} may use. The model decides when.` : undefined}
+          title="Tools"
+          hint={
+            here.length > 0
+              ? `What ${label(model) || 'this model'} may use; the model decides when. Your switches apply to all your chats.`
+              : undefined
+          }
         >
           {here.length === 0 ? (
             <p className="chat-tray-hint">This model cannot use tools.</p>
@@ -390,6 +430,7 @@ export function ChatTray({
                   label={t.label}
                   hint={t.description}
                   checked={!off.includes(t.id)}
+                  adminOff={adminOff.includes(t.id)}
                   onChange={(v) => onToolsOff(v ? off.filter((x) => x !== t.id) : [...off, t.id])}
                 />
               ))}

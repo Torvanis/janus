@@ -27,7 +27,10 @@ const base = {
   created_at: '2026-10-22T00:00:00Z',
 };
 
-function mockGets(conversation?: unknown) {
+function mockGets(
+  conversation?: unknown,
+  opts: { settings?: Record<string, unknown>; adminOff?: string[]; conversations?: Record<string, unknown> } = {},
+) {
   mocked.get.mockImplementation(async (path: string) => {
     if (path === '/api/v1/models')
       return {
@@ -46,15 +49,18 @@ function mockGets(conversation?: unknown) {
         starter_prompts: [],
         categories: [],
         features: { shares: true, export: true, personal_plans: true },
+        admin_off: opts.adminOff ?? [],
         tools: [
           { id: 'web_search', label: 'Web search', description: 'Searches the web.' },
           { id: 'x_search', label: 'X search', description: 'Searches X.' },
         ],
       } as never;
-    if (path === '/api/v1/chat/settings') return { instructions: '', default_model: '' } as never;
+    if (path === '/api/v1/chat/settings') return { instructions: '', default_model: '', ...opts.settings } as never;
     if (path === '/api/v1/chat/prompts') return { prompts: [] } as never;
     if (path === '/api/v1/dashboard/quota') return { quotas: [] } as never;
     if (path === '/api/v1/chat/conversations/c1' && conversation) return conversation as never;
+    const other = opts.conversations?.[path.replace('/api/v1/chat/conversations/', '')];
+    if (other) return other as never;
     if (path.startsWith('/api/v1/chat/conversations')) return { conversations: [] } as never;
     throw new Error(`unexpected GET ${path}`);
   });
@@ -90,10 +96,10 @@ afterEach(() => {
 });
 
 describe('chat tools', () => {
-  it('shows the model’s tools (on by default) and saves a switch-off on the chat', async () => {
-    const conv = { id: 'c1', title: 'News', model: 'grok-4.6', current_leaf_id: '', team_id: '', tools_off: [] };
+  it('shows the model’s tools (on by default) and saves a switch-off for every chat', async () => {
+    const conv = { id: 'c1', title: 'News', model: 'grok-4.6', current_leaf_id: '', team_id: '' };
     mockGets({ conversation: conv, messages: [] });
-    mocked.patch.mockImplementation(async (_p: string, body: unknown) => ({ ...conv, ...(body as object) }) as never);
+    mocked.put.mockImplementation(async (_p: string, body: unknown) => ({ instructions: '', default_model: '', ...(body as object) }) as never);
     const user = userEvent.setup();
     renderAt('/chat/c1');
     const button = await screen.findByRole('button', { name: 'Tools: Web search, X search' });
@@ -102,8 +108,42 @@ describe('chat tools', () => {
     const x = within(menu).getByRole('switch', { name: 'X search' }) as HTMLInputElement;
     expect(x.checked).toBe(true);
     await user.click(x);
-    await waitFor(() => expect(mocked.patch).toHaveBeenCalledWith('/api/v1/chat/conversations/c1', { tools_off: ['x_search'] }));
+    // The person's own setting (all chats), never the conversation.
+    await waitFor(() => expect(mocked.put).toHaveBeenCalledWith('/api/v1/chat/settings', { tools_off: ['x_search'] }));
+    expect(mocked.patch).not.toHaveBeenCalled();
     expect(screen.getByRole('button', { name: 'Tools: Web search' })).toBeTruthy();
+  });
+
+  it('a switch turned off once stays off in another chat and in a new chat', async () => {
+    const c2 = { id: 'c2', title: 'Other', model: 'grok-4.6', current_leaf_id: '', team_id: '' };
+    for (const path of ['/chat/c2', '/chat']) {
+      mockGets(undefined, {
+        settings: { tools_off: ['x_search'] },
+        conversations: { c2: { conversation: c2, messages: [] } },
+      });
+      const user = userEvent.setup();
+      renderAt(path);
+      await user.click(await screen.findByRole('button', { name: 'Tools: Web search' }));
+      const menu = screen.getByRole('group', { name: 'Tools' });
+      expect((within(menu).getByRole('switch', { name: 'X search' }) as HTMLInputElement).checked).toBe(false);
+      expect((within(menu).getByRole('switch', { name: 'Web search' }) as HTMLInputElement).checked).toBe(true);
+      cleanup();
+    }
+  });
+
+  it('shows a tool the administrator turned off as off and disabled, with the reason', async () => {
+    const conv = { id: 'c1', title: 'News', model: 'grok-4.6', current_leaf_id: '', team_id: '' };
+    mockGets({ conversation: conv, messages: [] }, { adminOff: ['x_search'] });
+    const user = userEvent.setup();
+    renderAt('/chat/c1');
+    // Counted as off on the button too.
+    await user.click(await screen.findByRole('button', { name: 'Tools: Web search' }));
+    const menu = screen.getByRole('group', { name: 'Tools' });
+    const x = within(menu).getByRole('switch', { name: 'X search' }) as HTMLInputElement;
+    expect(x.checked).toBe(false);
+    expect(x.disabled).toBe(true);
+    expect(within(menu).getByText('Turned off by your administrator')).toBeTruthy();
+    expect((within(menu).getByRole('switch', { name: 'Web search' }) as HTMLInputElement).disabled).toBe(false);
   });
 
   it('offers no tools for a model whose provider runs none', async () => {

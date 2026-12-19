@@ -17,6 +17,14 @@ import { SearchInput, SortHeader, useTableSort } from '../shared';
 import { availablePresets, presetForUpstream, providerLabel, type ProviderPreset } from './providerPresets';
 import { ComfyWorkflows } from './ComfyWorkflows';
 import { CustomEngineModels } from './CustomEngineModels';
+import {
+  BillingConditionsFields,
+  conditionDraft,
+  conditionErrors,
+  conditionsPatch,
+  sameConditions,
+  type ConditionDraft,
+} from './BillingConditionsFields';
 
 interface UpstreamsResponse {
   upstreams: Upstream[];
@@ -578,6 +586,7 @@ function UpstreamDrawer({
   const [apiKey, setApiKey] = useState('');
   const [enabled, setEnabled] = useState(true);
   const [untrusted, setUntrusted] = useState(false);
+  const [conditions, setConditions] = useState<ConditionDraft>(conditionDraft());
   const [touched, setTouched] = useState(false);
   // Whether this edition/profile offers "Allow untrusted certificate".
   const trust = useQuery({
@@ -614,6 +623,7 @@ function UpstreamDrawer({
     setApiKey('');
     setEnabled(existing?.enabled ?? true);
     setUntrusted(existing?.allow_untrusted_tls ?? false);
+    setConditions(conditionDraft(existing?.billing_conditions));
     setTouched(false);
     setTab('settings');
     setBuilderDirty(null);
@@ -641,16 +651,21 @@ function UpstreamDrawer({
   const dirty =
     Boolean(value) &&
     (isNew
-      ? apiKey !== '' || name !== (preset?.name ?? '') || baseURL !== (preset?.baseURL ?? '')
+      ? apiKey !== '' ||
+        name !== (preset?.name ?? '') ||
+        baseURL !== (preset?.baseURL ?? '') ||
+        !sameConditions(conditions, undefined)
       : name !== (existing?.name ?? '') ||
         baseURL !== (existing?.base_url ?? '') ||
         apiKey !== '' ||
-        untrusted !== (existing?.allow_untrusted_tls ?? false));
+        untrusted !== (existing?.allow_untrusted_tls ?? false) ||
+        !sameConditions(conditions, existing?.billing_conditions));
   useUnsavedGuard(dirty);
 
   const nameError = touched && !name.trim() ? t('adminUpstreams.nameError') : undefined;
   const urlError = touched && !/^https?:\/\/.+/.test(baseURL.trim()) ? t('adminUpstreams.baseUrlError') : undefined;
-  const valid = Boolean(name.trim()) && /^https?:\/\/.+/.test(baseURL.trim());
+  const valid =
+    Boolean(name.trim()) && /^https?:\/\/.+/.test(baseURL.trim()) && Object.keys(conditionErrors(conditions)).length === 0;
 
   const save = useMutation({
     mutationFn: () =>
@@ -661,6 +676,7 @@ function UpstreamDrawer({
             base_url: baseURL.trim(),
             api_key: apiKey,
             ...(untrusted ? { allow_untrusted_tls: true } : {}),
+            ...(sameConditions(conditions, undefined) ? {} : { billing_conditions: conditionsPatch(conditions) }),
           })
         : api.put(`/api/v1/admin/upstreams/${existing?.id}`, {
             name: name.trim(),
@@ -668,6 +684,9 @@ function UpstreamDrawer({
             api_key: apiKey,
             enabled,
             ...(untrustedAvailable || existing?.allow_untrusted_tls ? { allow_untrusted_tls: untrusted } : {}),
+            ...(sameConditions(conditions, existing?.billing_conditions)
+              ? {}
+              : { billing_conditions: conditionsPatch(conditions) }),
           }),
     onSuccess: () => {
       toast(isNew ? t('adminUpstreams.createdToast') : t('adminUpstreams.updatedToast'));
@@ -858,6 +877,16 @@ function UpstreamDrawer({
             {untrustedAvailable ? t('adminUpstreams.untrustedHint') : t('adminUpstreams.untrustedRefused')}
           </span>
         </div>
+      ) : null}
+
+      {!localOnly ? (
+        <BillingConditionsFields
+          value={conditions}
+          onChange={setConditions}
+          hint={t('billingConditions.upstreamHint')}
+          disabled={save.isPending}
+          showErrors={touched}
+        />
       ) : null}
 
       <div className="row" style={{ marginTop: 'var(--janus-space-4)' }}>

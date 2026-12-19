@@ -1,6 +1,7 @@
 package httpapi
 
 import (
+	"context"
 	"encoding/json"
 	"errors"
 	"image/png"
@@ -121,7 +122,18 @@ func (s *Server) handleLocalSetup(w http.ResponseWriter, r *http.Request) {
 	s.Logger.InfoContext(r.Context(), "first administrator created", "email", u.Email)
 	_ = s.appendAudit(r.Context(), &store.AuditEntry{ActorUserID: u.ID, ActorLabel: u.Email, Action: "user_created", ResourceType: "user", ResourceID: u.ID,
 		NewValue: encodeAuditValue(map[string]any{"email": u.Email, "role": store.RoleAdmin, "source": "local_setup"})})
-	s.finishLocalLogin(w, r, u, "/dashboard")
+	// The first-run administrator is a bootstrap admin: it always gets a
+	// seat, so the person setting the gateway up can install the license.
+	s.finishLocalLogin(w, r.WithContext(context.WithValue(r.Context(), firstRunSetupKey{}, true)), u, "/dashboard")
+}
+
+// firstRunSetupKey marks the sign-in that completes first-run setup.
+type firstRunSetupKey struct{}
+
+// firstRunSetup reports whether ctx is the first-run setup sign-in.
+func firstRunSetup(ctx context.Context) bool {
+	v, _ := ctx.Value(firstRunSetupKey{}).(bool)
+	return v
 }
 
 func (s *Server) handleLocalLogin(w http.ResponseWriter, r *http.Request) {

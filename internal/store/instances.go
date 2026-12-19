@@ -40,6 +40,34 @@ func (s *Store) LiveInstanceCount(ctx context.Context, now time.Time) (int, erro
 	return n, nil
 }
 
+// InstanceRank is id's 1-based position among the live processes ordered by
+// start time (ties by id), plus the live count. The license node limit
+// licenses the first N, so every replica reaches the same answer from the
+// same rows. rank is 0 when id has no live row (its heartbeat just failed or
+// expired).
+func (s *Store) InstanceRank(ctx context.Context, id string, now time.Time) (rank, live int, err error) {
+	rows, err := s.query(ctx, `SELECT id FROM gateway_instance WHERE seen_at > ? ORDER BY started_at, id`,
+		FormatTime(now.Add(-InstanceStaleAfter)))
+	if err != nil {
+		return 0, 0, fmt.Errorf("rank live instances: %w", err)
+	}
+	defer rows.Close()
+	for rows.Next() {
+		var got string
+		if err := rows.Scan(&got); err != nil {
+			return 0, 0, fmt.Errorf("rank live instances: %w", err)
+		}
+		live++
+		if got == id {
+			rank = live
+		}
+	}
+	if err := rows.Err(); err != nil {
+		return 0, 0, fmt.Errorf("rank live instances: %w", err)
+	}
+	return rank, live, nil
+}
+
 // RemoveInstance deletes this process's row on clean shutdown so the
 // divisor drops immediately instead of after InstanceStaleAfter.
 func (s *Store) RemoveInstance(ctx context.Context, id string) error {

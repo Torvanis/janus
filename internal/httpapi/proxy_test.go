@@ -220,6 +220,10 @@ func newHarnessOn(t *testing.T, db *store.Store) *harness {
 		t.Fatalf("create token: %v", err)
 	}
 	h.token = plaintext
+	// No key is unlicensed (creation blocked), so the harness runs on a
+	// test-signed Community key like a real install; tests about Business,
+	// expiry or no key install their own.
+	withCommunityLicense(t, h)
 	return h
 }
 

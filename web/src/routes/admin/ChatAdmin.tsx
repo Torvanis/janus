@@ -2,7 +2,13 @@
  * Administration → Chat. Instance-wide Janus Chat settings:
  *
  * - General: on/off, default model, organization instructions, starter
- *   suggestions, temporary-chat lifetime, share links, export, personal plans.
+ *   suggestions, and what people can use (temporary chats, attachments,
+ *   deep research, compare, their own instructions and thinking choice,
+ *   share links, export, personal plans) — each can be turned off for
+ *   everyone, which wins over a person's own setting.
+ * - Tools: the chat tools, each can be turned off for everyone.
+ * - Web pages: which pages models may make Janus read (JANUS_WEB_*
+ *   variables set at startup win and show locked).
  * - Models: what the picker shows — hide, category, order, recommended —
  *   for every model granted to anyone; chat names/descriptions live on
  *   grants (Administration → Grants) and are shown here read-only.
@@ -21,6 +27,7 @@ import { publicModelName, type Grant, type ManagedModel, type Model } from '../.
 import { formatDateTime } from '../../lib/format';
 import { useSession } from '../../app/session';
 import { ToolsTab } from './ChatToolsTab';
+import { WebPagesTab } from './WebPagePolicyCard';
 
 export interface ChatModelSetting {
   hidden?: boolean;
@@ -42,6 +49,19 @@ export interface WebPagePolicy {
   tls_trust: 'system' | 'custom' | 'custom-only';
 }
 
+/** The editable web page rules (Admin → Chat → Web pages). */
+export interface ChatWebPages {
+  allow_private: boolean;
+  allow_networks: string[];
+  deny_networks: string[];
+  allow_domains: string[];
+  deny_domains: string[];
+  ports: string[];
+  https_only: boolean;
+  /** '' (system), custom or custom-only. */
+  tls_trust: string;
+}
+
 export interface ChatAdminDoc {
   enabled: boolean;
   access: { mode: 'everyone' | 'restricted'; groups: string[]; teams: string[]; users: string[]; message: string };
@@ -50,6 +70,13 @@ export interface ChatAdminDoc {
   shares_enabled: boolean;
   export_enabled: boolean;
   personal_plans: boolean;
+  /** Features people can use; an administrator can turn each off for everyone. */
+  temporary_enabled?: boolean;
+  attachments_enabled?: boolean;
+  research_enabled?: boolean;
+  compare_enabled?: boolean;
+  instructions_enabled?: boolean;
+  effort_enabled?: boolean;
   org_instructions: string;
   starter_prompts: string[];
   /** Tools turned off for everyone (tools are on by default). */
@@ -70,8 +97,17 @@ export interface ChatAdminDoc {
   search?: ChatSearchSettings;
   /** Read-only: which search services have a stored key. */
   search_keys_set?: Record<string, boolean>;
-  /** What read_page may open (JANUS_WEB_*, startup only). Read-only. */
+  /** The web page rules in use now (web_pages with the JANUS_WEB_* variables winning). Read-only. */
   web_page_policy?: WebPagePolicy;
+  /** Saved web page rules. */
+  web_pages?: ChatWebPages;
+  /** Per web_pages field, the JANUS_WEB_* variable that wins over it. Read-only. */
+  web_page_locks?: Record<string, string>;
+  /** The saved web proxy without its password. Read-only. */
+  web_page_proxy?: string;
+  /** Write-only: a new web proxy URL, or clear it. */
+  web_proxy?: string;
+  web_proxy_clear?: boolean;
   /** Write-only: a new key for search.provider, or clear it. */
   search_key?: string;
   search_key_clear?: boolean;
@@ -102,9 +138,15 @@ export const CATEGORY_LABELS: Record<string, string> = {
   creative: 'Creative',
 };
 
-const TABS = ['general', 'models', 'tools', 'access'] as const;
+const TABS = ['general', 'models', 'tools', 'web', 'access'] as const;
 type Tab = (typeof TABS)[number];
-const TAB_LABELS: Record<Tab, string> = { general: 'General', models: 'Models', tools: 'Tools', access: 'Who can use Chat' };
+const TAB_LABELS: Record<Tab, string> = {
+  general: 'General',
+  models: 'Models',
+  tools: 'Tools',
+  web: 'Web pages',
+  access: 'Who can use Chat',
+};
 
 export function ChatAdminPage(): ReactNode {
   const params = useParams<{ tab?: string }>();
@@ -141,6 +183,7 @@ export function ChatAdminPage(): ReactNode {
             {tab === 'general' ? <GeneralTab doc={d} /> : null}
             {tab === 'models' ? <ModelsTab doc={d} /> : null}
             {tab === 'tools' ? <ToolsTab doc={d} /> : null}
+            {tab === 'web' ? <WebPagesTab doc={d} /> : null}
             {tab === 'access' ? <AccessTab doc={d} /> : null}
           </>
         )}
@@ -315,9 +358,54 @@ function GeneralTab({ doc }: { doc: ChatAdminDoc }): ReactNode {
       </section>
 
       <section className="card stack" aria-labelledby="chat-features-title">
-        <h2 id="chat-features-title" style={{ margin: 0 }}>
-          Features
-        </h2>
+        <div>
+          <h2 id="chat-features-title" style={{ margin: 0 }}>
+            What people can use
+          </h2>
+          <p className="small secondary" style={{ margin: '4px 0 0', maxWidth: '62ch' }}>
+            All on by default. Turning one off applies to everyone and wins over their own settings: Chat shows it as turned off
+            by your administrator, and Janus refuses it. Tools, memory and past-chat search are on the Tools tab.
+          </p>
+        </div>
+        <h3 className="field-label" style={{ margin: 0 }}>
+          Sending
+        </h3>
+        <ToggleRow
+          label="Attach files"
+          hint="People can attach documents, pictures, sound and video to a message."
+          checked={draft.attachments_enabled !== false}
+          onChange={(v) => set('attachments_enabled', v)}
+        />
+        <ToggleRow
+          label="Deep research"
+          hint="Many searches and page reads, then a cited report. Takes a few minutes and more tokens."
+          checked={draft.research_enabled !== false}
+          onChange={(v) => set('research_enabled', v)}
+        />
+        <ToggleRow
+          label="Compare"
+          hint="Send one message to two or three models and see the answers side by side. Each reply is billed."
+          checked={draft.compare_enabled !== false}
+          onChange={(v) => set('compare_enabled', v)}
+        />
+        <h3 className="field-label" style={{ margin: 0 }}>
+          Personal settings
+        </h3>
+        <ToggleRow
+          label="Their own instructions"
+          hint="People can add instructions for all their chats and for one chat. Off: only the instructions above are sent."
+          checked={draft.instructions_enabled !== false}
+          onChange={(v) => set('instructions_enabled', v)}
+        />
+        <ToggleRow
+          label="Choose thinking effort"
+          hint="People can pick how long models think before answering. Off: every model uses its own default."
+          checked={draft.effort_enabled !== false}
+          onChange={(v) => set('effort_enabled', v)}
+        />
+        <h3 className="field-label" style={{ margin: 0 }}>
+          Chats
+        </h3>
         <ToggleRow
           label="Share links"
           hint="People can share a read-only copy of a chat with others signed in to this instance."
@@ -336,11 +424,18 @@ function GeneralTab({ doc }: { doc: ChatAdminDoc }): ReactNode {
           checked={draft.personal_plans}
           onChange={(v) => set('personal_plans', v)}
         />
+        <ToggleRow
+          label="Temporary chats"
+          hint="Chats that are not saved to history or searchable, and are deleted once idle."
+          checked={draft.temporary_enabled !== false}
+          onChange={(v) => set('temporary_enabled', v)}
+        />
         <Field label="Keep temporary chats for" hint="Temporary chats are deleted once idle this long.">
           <select
             className="select"
             aria-label="Keep temporary chats for"
             value={draft.temporary_ttl_hours}
+            disabled={draft.temporary_enabled === false}
             onChange={(e) => set('temporary_ttl_hours', Number(e.target.value))}
           >
             {[1, 6, 24, 72, 168, 720].map((h) => (

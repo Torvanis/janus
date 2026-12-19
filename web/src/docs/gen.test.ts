@@ -62,10 +62,10 @@ describe('generated changelog (gen-docs.mjs)', () => {
   it('ends the public history with the initial public release and leads with the newest', () => {
     expect(CHANGELOG.length).toBeGreaterThanOrEqual(2);
     const latest = CHANGELOG[0];
-    expect(latest?.version).toBe('2026.12.1');
-    expect(latest?.date).toBe('2026-12-15');
-    expect(JSON.stringify(latest)).toContain('Custom engines: connect any HTTP inference server');
-    expect(JSON.stringify(latest)).toContain('An identity-provider outage no longer makes a replica unready');
+    expect(latest?.version).toBe('2026.12.2');
+    expect(latest?.date).toBe('2026-12-19');
+    expect(JSON.stringify(latest)).toContain('A license key is now required');
+    expect(JSON.stringify(latest)).toContain('Price catalog format 2');
     const release = CHANGELOG[CHANGELOG.length - 1];
     expect(release?.version).toBe('2026.9.1');
     expect(release?.date).toBe('2026-09-20');

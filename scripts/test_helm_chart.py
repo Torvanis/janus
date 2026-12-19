@@ -314,15 +314,15 @@ class ChartTest(unittest.TestCase):
         self.assertTrue(labelled)
         for doc in labelled:
             self.assertEqual(doc["metadata"]["labels"]["app.kubernetes.io/name"], "janus")
-            self.assertEqual(doc["metadata"]["labels"]["helm.sh/chart"], "janus-helm-chart-2026.12.1")
+            self.assertEqual(doc["metadata"]["labels"]["helm.sh/chart"], "janus-helm-chart-2026.12.2")
         for work in (d for d in docs if d["kind"] in ["Deployment", "StatefulSet"]):
             self.assertEqual(work["spec"]["selector"]["matchLabels"]["app.kubernetes.io/name"], "janus")
 
     def test_image_digest_and_tag(self):
         image = deployment(self.render())["spec"]["template"]["spec"]["containers"][0]["image"]
         self.assertEqual(image, "ghcr.io/torvanis/janus@sha256:272c504db951631aa6576194f241f3387b194baf6830c1a0dc86b26b7a0e28c5")
-        image = deployment(self.render({"image": {"digest": "", "tag": "2026.12.1"}}))["spec"]["template"]["spec"]["containers"][0]["image"]
-        self.assertEqual(image, "ghcr.io/torvanis/janus:2026.12.1")
+        image = deployment(self.render({"image": {"digest": "", "tag": "2026.12.2"}}))["spec"]["template"]["spec"]["containers"][0]["image"]
+        self.assertEqual(image, "ghcr.io/torvanis/janus:2026.12.2")
 
     def test_lint_variants(self):
         for value in [{}, {"database": {"type": "sqlite"}, "postgresql": {"enabled": False}},
@@ -485,7 +485,7 @@ class ChartTest(unittest.TestCase):
             result = subprocess.run([HELM, "package", str(CHART), "--destination", temp],
                                     capture_output=True, text=True, check=False)
             self.assertEqual(result.returncode, 0, result.stderr)
-            package = Path(temp) / "janus-helm-chart-2026.12.1.tgz"
+            package = Path(temp) / "janus-helm-chart-2026.12.2.tgz"
             self.assertTrue(package.exists())
             self.assertEqual(self.render(), self.render(chart=package))
             if ARTIFACTS:

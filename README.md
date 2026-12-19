@@ -40,20 +40,25 @@ to every client.
   and provisioning. Availability of advanced features depends on the edition.
 - **Self-hosting:** one executable with an embedded web UI, container images,
   SQLite for evaluation, and PostgreSQL for production deployments.
+- **Editions.** Janus needs a license key. The Community key (25 active
+  users, one node) is free at <https://janusedge.com/download#community-key>;
+  Business and Enterprise keys are verified offline. Without any key the
+  gateway is unlicensed: what is configured keeps running, creating new items
+  is paused until a key is installed.
 
 Product information and licensing: [janusedge.com](https://janusedge.com).
 
-## Release 2026.12.1
+## Release 2026.12.2
 
-Versions use **YEAR.MONTH.RELEASE_NUMBER**. The release tag is `v2026.12.1`.
+Versions use **YEAR.MONTH.RELEASE_NUMBER**. The release tag is `v2026.12.2`.
 
 - [Releases and downloads](https://github.com/torvanis/janus/releases)
-- Container: `ghcr.io/torvanis/janus:2026.12.1` (public, Linux amd64/arm64); alternatively build locally using the Dockerfile below.
-- [Linux server installer and architecture archives](https://github.com/Torvanis/janus/releases/tag/v2026.12.1): see [Install on a Linux server](#install-on-a-linux-server)
+- Container: `ghcr.io/torvanis/janus:2026.12.2` (public, Linux amd64/arm64); alternatively build locally using the Dockerfile below.
+- [Linux server installer and architecture archives](https://github.com/Torvanis/janus/releases/tag/v2026.12.2): see [Install on a Linux server](#install-on-a-linux-server)
 - [Helm chart installation guide](charts/janus-helm-chart/README.md): bundled single-instance PostgreSQL by default, existing PostgreSQL, or SQLite **for evaluation only**.
-- [Download Helm chart 2026.12.1](https://github.com/Torvanis/janus/releases/download/v2026.12.1/janus-helm-chart-2026.12.1.tgz)
-- Offline container images for air-gapped installs: `janus-container-image-2026.12.1-linux-amd64.tar` and `janus-container-image-2026.12.1-linux-arm64.tar` on the [release page](https://github.com/Torvanis/janus/releases/tag/v2026.12.1) (`docker load -i` or `podman load -i`).
-- **Janus FIPS edition** (Business): `ghcr.io/torvanis/janus:2026.12.1-fips`, plus `janus-fips_2026.12.1_linux_<arch>.tar.gz` and `janus-fips-container-image-2026.12.1-linux-<arch>.tar` on the release page. See [FIPS edition and STIG profile](#fips-edition-and-stig-profile).
+- [Download Helm chart 2026.12.2](https://github.com/Torvanis/janus/releases/download/v2026.12.2/janus-helm-chart-2026.12.2.tgz)
+- Offline container images for air-gapped installs: `janus-container-image-2026.12.2-linux-amd64.tar` and `janus-container-image-2026.12.2-linux-arm64.tar` on the [release page](https://github.com/Torvanis/janus/releases/tag/v2026.12.2) (`docker load -i` or `podman load -i`).
+- **Janus FIPS edition** (Business): `ghcr.io/torvanis/janus:2026.12.2-fips`, plus `janus-fips_2026.12.2_linux_<arch>.tar.gz` and `janus-fips-container-image-2026.12.2-linux-<arch>.tar` on the release page. See [FIPS edition and STIG profile](#fips-edition-and-stig-profile).
 - [Release notes](CHANGELOG.md)
 
 Use a versioned image or an immutable digest rather than an unpinned tag.
@@ -64,7 +69,7 @@ On any systemd distribution (tested on Ubuntu 24.04 and Rocky Linux 9) with
 Python 3.9+ and openssl:
 
 ```sh
-curl -fLO https://github.com/Torvanis/janus/releases/download/v2026.12.1/install.py
+curl -fLO https://github.com/Torvanis/janus/releases/download/v2026.12.2/install.py
 sudo python3 install.py --admin-email you@example.com --hostname ai.example.com
 ```
 
@@ -82,11 +87,11 @@ PostgreSQL and offline installation: [deploy/README.md](deploy/README.md#linux-s
 
 ## Quick start with a container
 
-Requires Docker and OpenSSL. Pull `ghcr.io/torvanis/janus:2026.12.1` or build
+Requires Docker and OpenSSL. Pull `ghcr.io/torvanis/janus:2026.12.2` or build
 the image from a checkout of this release (see Build from source):
 
 ```sh
-docker build -t janus:2026.12.1 .
+docker build -t janus:2026.12.2 .
 ```
 
 This starts a **local evaluation** instance;
@@ -105,20 +110,30 @@ docker run -d --name janus \
   --env-file janus.env \
   -e JANUS_PUBLIC_URL=http://localhost:8080 \
   -v janus-data:/data \
-  janus:2026.12.1
+  janus:2026.12.2
 ```
 
 Open **http://localhost:8080** and create the first administrator. There is no
 shared default administrator password. After setup:
 
-1. Add an upstream and its credentials.
-2. Discover and enable the models you want to expose.
-3. Grant access to users, groups, or teams.
-4. Create a client API token and follow the in-product connection instructions.
-5. Set quotas and security policies as appropriate for your deployment.
+1. Install a license key under Administration → Settings → License & updates
+   (paste the key or the activation code from the portal), or mount it and set
+   `JANUS_LICENSE_FILE`. **A license key is required; the Community key is
+   free** at <https://janusedge.com/download#community-key>. Until a key is installed
+   every page shows a banner and creating new tokens, models, quotas, rules and
+   teams answers 402 `license.required`; installing the key and first-run setup
+   are never blocked.
+2. Add an upstream and its credentials.
+3. Discover and enable the models you want to expose.
+4. Grant access to users, groups, or teams.
+5. Create a client API token and follow the in-product connection instructions.
+6. Set quotas and security policies as appropriate for your deployment.
 
 The named volume preserves the evaluation database across container restarts.
-Use the same encryption key on every restart and on every replica.
+Use the same encryption key on every restart and on every replica. Run no more
+gateway replicas than the key's node count (Community: one): a replica outside
+the licensed count stops serving after 15 minutes (`/readyz` 503, reason
+`license_node_limit`).
 
 ## Docker Compose with PostgreSQL
 
@@ -151,15 +166,15 @@ Janus reads configuration from environment variables. Common settings:
 | `JANUS_OIDC_PROVIDER_URL` | Optional OIDC issuer URL. |
 | `JANUS_OIDC_CLIENT_ID` | OIDC client identifier; required when configuring the environment-based provider. |
 | `JANUS_OIDC_CLIENT_SECRET` | OIDC client secret; required with that provider. |
-| `JANUS_BOOTSTRAP_ADMIN_EMAILS` | Optional comma-separated administrator emails for external identity sign-in. |
+| `JANUS_BOOTSTRAP_ADMIN_EMAILS` | Optional comma-separated administrator emails for external identity sign-in. Administrators take license seats like everyone else (group admins and pre-created admin accounts included); only a bootstrap address, and the administrator created by first-run setup, can sign in when every seat is used. |
 | `JANUS_SMTP_HOST`, `JANUS_SMTP_PORT` | SMTP server for alert and scheduled report email; unset host turns email off. Port defaults to 587 (STARTTLS when the server offers it); 465 uses TLS from the start. |
 | `JANUS_SMTP_USER`, `JANUS_SMTP_PASSWORD` | Optional SMTP credentials. |
 | `JANUS_SMTP_FROM` | Sender address; defaults to `janus@localhost`. It may carry a display name (`Janus <janus@example.com>`); the mail envelope uses the bare address. Providers such as Amazon SES send only from a domain you have verified with them (with SPF, DKIM and DMARC). Administration → People & Usage → Report delivery → Send test email checks the settings. |
-| `JANUS_LICENSE_FILE` | Optional path to a signed license file. |
+| `JANUS_LICENSE_FILE` | Optional path to a signed license file (otherwise install the key in the UI). A license key is required; the Community key is free at <https://janusedge.com/download#community-key>. |
 | `JANUS_OFFLINE` | Disables update checks when set to `true`, and keeps the price catalog refresh off unless `JANUS_PRICE_CATALOG_URL` is set. |
 | `JANUS_UPDATE_CHECK` | Opt-in version checking; disabled by default. |
 | `JANUS_PRICE_CATALOG_REFRESH` | `daily` or `off`. Unset leaves the opt-in daily refresh of the signed Janus price catalog to Administration → Settings → License & updates (off by default); when set it wins and the setting is locked. |
-| `JANUS_PRICE_CATALOG_URL` | Where the refresh downloads the catalog (its signature is at `<url>.sig`); defaults to `https://janusedge.com/pricing/catalog.json`. Point it at your own mirror to price many gateways from one publisher. |
+| `JANUS_PRICE_CATALOG_URL` | Where the refresh downloads the catalog (its signature is at `<url>.sig`); defaults to `https://janusedge.com/pricing/catalog-v2.json`, falling back to `https://janusedge.com/pricing/catalog.json` only when the format 2 file is not published (a URL you set is fetched exactly as given). Point it at your own mirror to price many gateways from one publisher. Format 2 adds token rates per modality (audio, image, video), service tier and location conditions, per-song, per-second-of-audio, per-1,000-searches and per-hour prices, and modifiers; prices a catalog made for a newer Janus holds are skipped, counted and shown in the Price catalog card, and a model whose prices were all skipped is unpriced, never free. |
 | `JANUS_PRICE_CATALOG_REQUIRE_SIGNATURE` | Defaults to `true`; `false` accepts an unsigned or edited catalog (environment only, for offline sites). |
 | `JANUS_PRICE_CATALOG_KEYS` | Extra trusted Ed25519 public keys for catalogs you sign yourself, base64, comma-separated. `janus-price-catalog` (in `cmd/`) builds, signs and verifies catalogs. |
 | `JANUS_PERFORMANCE_MODE` | Business: batch usage writes for the busiest gateways (see below). Defaults to `false`. |
@@ -210,11 +225,11 @@ prints the edition, the module and the features it restricts. It needs a
 Business, Enterprise or trial license and PostgreSQL (it refuses SQLite).
 
 ```bash
-docker run --rm ghcr.io/torvanis/janus:2026.12.1-fips --fips-status
+docker run --rm ghcr.io/torvanis/janus:2026.12.2-fips --fips-status
 make build-fips            # from source: GOFIPS140=v1.0.0, -tags fips
 ```
 
-With Helm: `--set image.tag=2026.12.1-fips --set image.digest=` (or that
+With Helm: `--set image.tag=2026.12.2-fips --set image.digest=` (or that
 image's digest).
 
 `JANUS_STIG_PROFILE=true` (either edition, Business) applies the documented
@@ -247,7 +262,9 @@ configuration, not a certification. The in-product documentation
 
 `/healthz` is the liveness endpoint. `/readyz` checks readiness and returns
 `{"ready": bool, "degraded": bool, "checks": {...}}`: it answers 503 only when
-the database does not answer a ping or the replica is draining for shutdown.
+the database does not answer a ping, the replica is draining for shutdown, or
+the replica has been over the license node limit for more than 15 minutes
+(`"reason": "license_node_limit"` plus a `message`).
 Probe it every 10 s with a 5 s timeout and mark the replica unready after 3
 failures (the Helm chart's settings). An identity-provider outage does not
 make a replica unready: the IdP is shared by every replica, so failing on it
@@ -269,7 +286,7 @@ recorded in the Go module files and `web/package-lock.json`.
 ```sh
 git clone https://github.com/torvanis/janus.git
 cd janus
-git checkout v2026.12.1
+git checkout v2026.12.2
 make web-deps
 make verify
 make build

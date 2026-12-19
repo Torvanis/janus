@@ -181,7 +181,10 @@ func verify(args []string) error {
 		return err
 	}
 	n, d := c.Counts()
-	fmt.Printf("ok: %s, signed by key %s, %d models, %d defaults\n", c.Label(), id, n, d)
+	fmt.Printf("ok: %s (%s), signed by key %s, %d models, %d defaults\n", c.Label(), c.Format, id, n, d)
+	if nu := c.NotUnderstood; nu.Count > 0 {
+		fmt.Printf("%d prices need a newer Janus than this tool, for example: %s\n", nu.Count, strings.Join(nu.Samples, "; "))
+	}
 	return nil
 }
 

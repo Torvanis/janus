@@ -586,15 +586,6 @@ func (s *Server) chatMemoryPrompt(ctx context.Context, userID string) string {
 
 // --- media models ------------------------------------------------------------------
 
-// chatMusicModelName reports a music generation model (Google Lyria).
-func chatMusicModelName(name string) bool {
-	n := strings.ToLower(name)
-	if i := strings.LastIndex(n, "/"); i >= 0 {
-		n = n[i+1:]
-	}
-	return strings.HasPrefix(n, "lyria") && !strings.Contains(n, "realtime")
-}
-
 // chatMediaModels lists the video or music models this person may use:
 // their plan's first (video only), then granted ones not hidden in Chat.
 func (s *Server) chatMediaModels(ctx context.Context, user *store.User, kind string) []string {
@@ -634,7 +625,7 @@ func (s *Server) chatMediaModels(ctx context.Context, user *store.User, kind str
 				out = append(out, name)
 			}
 		case store.ChatToolMusic:
-			if chatMusicModelName(m.Name) {
+			if adapter.MusicModel(m.Name) {
 				out = append(out, name)
 			}
 		}
@@ -675,18 +666,21 @@ func (s *Server) chatMediaModelFor(ctx context.Context, user *store.User, chatMo
 	return avail[0]
 }
 
-// chatAssistFor decides the assistant tools of a run.
-func (s *Server) chatAssistFor(ctx context.Context, user *store.User, c *store.ChatConversation, model string, research bool) chatAssist {
+// chatAssistFor decides the assistant tools of a run: everything the
+// administrator and the person (prefs, their settings for every chat)
+// left on.
+func (s *Server) chatAssistFor(ctx context.Context, user *store.User, c *store.ChatConversation, prefs chatPrefs, model string, research bool) chatAssist {
+	adminOff := s.chatAdmin(ctx).ToolsOff
+	return s.chatAssistWith(ctx, user, c, model, research, func(id string) bool {
+		return slices.Contains(adminOff, id) || slices.Contains(prefs.ToolsOff, id)
+	})
+}
+
+// chatAssistWith is chatAssistFor with the tools off decided by off.
+func (s *Server) chatAssistWith(ctx context.Context, user *store.User, c *store.ChatConversation, model string, research bool, off func(string) bool) chatAssist {
 	var a chatAssist
-	off := func(id string) bool {
-		return slices.Contains(s.chatAdmin(ctx).ToolsOff, id) || (c != nil && slices.Contains(c.ToolsOff, id))
-	}
 	a.File = !off(store.ChatToolFile)
-	if !off(store.ChatToolMemory) && (c == nil || !c.Temporary) {
-		if memOff, err := s.Store.ChatMemoryOff(ctx, user.ID); err == nil && !memOff {
-			a.Memory = true
-		}
-	}
+	a.Memory = !off(store.ChatToolMemory) && (c == nil || !c.Temporary)
 	if !off(store.ChatToolVideo) {
 		a.VideoModel = s.chatMediaModelFor(ctx, user, model, store.ChatToolVideo)
 	}
@@ -1039,14 +1033,27 @@ func (b *chatToolbox) createMusic(ctx context.Context, args string) string {
 		Choices []struct {
 			Message struct {
 				Content string `json:"content"`
+				Refusal string `json:"refusal"`
 				Audio   struct {
 					Data   string `json:"data"`
 					Format string `json:"format"`
 				} `json:"audio"`
 			} `json:"message"`
+			FinishReason string `json:"finish_reason"`
 		} `json:"choices"`
 	}
 	if json.Unmarshal(k.raw.Bytes(), &resp) != nil || len(resp.Choices) == 0 || resp.Choices[0].Message.Audio.Data == "" {
+		if len(resp.Choices) > 0 {
+			if blocked := musicBlockReason(resp.Choices[0].Message.Refusal, resp.Choices[0].FinishReason); blocked != "" {
+				// The provider's filter refused the prompt (usually a real
+				// artist or song named in it): say which filter and why, and
+				// let the model reword and try again.
+				return end(blocked+". Describe the style without naming a real artist or song.",
+					"No music was made: "+blocked+". This usually means the prompt names a real artist, band or song. "+
+						"Rewrite the prompt to describe the style instead (genre, era, tempo, instruments, voice, mood) without naming any real artist or song, "+
+						"and call create_music again; if it is refused again, tell the user why.")
+			}
+		}
 		return end("the music model sent no track", "The music model finished without a track. Tell the user.")
 	}
 	msg := resp.Choices[0].Message
@@ -1070,6 +1077,26 @@ func (b *chatToolbox) createMusic(ctx context.Context, args string) string {
 		out += " It is instrumental."
 	}
 	return done(out)
+}
+
+// musicBlockReason is the sentence saying a provider's content filter
+// refused a music prompt: the reply's refusal (Janus's Gemini adapter
+// writes "Google's content filter blocked this prompt (PROHIBITED_CONTENT)")
+// or a finish reason "content_filter", which Google's OpenAI-compatible
+// endpoint sends as "content_filter: PROHIBITED_CONTENT". "" when the reply
+// was not filtered.
+func musicBlockReason(refusal, finish string) string {
+	if r := strings.TrimSuffix(strings.TrimSpace(refusal), "."); r != "" {
+		return r
+	}
+	f := strings.TrimSpace(finish)
+	if !strings.HasPrefix(strings.ToLower(f), "content_filter") {
+		return ""
+	}
+	if _, why, ok := strings.Cut(f, ":"); ok && strings.TrimSpace(why) != "" {
+		return "The provider's content filter blocked this prompt (" + strings.TrimSpace(why) + ")"
+	}
+	return "The provider's content filter blocked this prompt"
 }
 
 func clipText(s string, n int) string {

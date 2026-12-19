@@ -5,7 +5,6 @@ import (
 	"database/sql"
 	"errors"
 	"fmt"
-	"strings"
 	"time"
 )
 
@@ -125,14 +124,10 @@ type ChatConversation struct {
 	// InstructionsEnc is this conversation's own instructions (Cipher
 	// envelope); the API returns the plaintext as "instructions".
 	InstructionsEnc string `json:"-"`
-	// ReasoningEffort is sent as reasoning_effort ("" = model default).
-	ReasoningEffort string `json:"reasoning_effort"`
-	// ToolsOff lists the Chat tools (ChatTools) turned off for this
-	// conversation; tools are on by default.
-	ToolsOff []string `json:"tools_off"`
-	// ImageModel is the model this chat makes images with ("" = the
-	// default: the plan's own image model, else the admin's choice).
-	ImageModel string `json:"image_model"`
+	// Thinking effort, tool switches and the image model are the
+	// person's own settings for every chat (ChatUserSetting), not per
+	// conversation: the old reasoning_effort / tools_off / image_model
+	// columns stay in the table but are no longer read or written.
 	// TitleNamedAt is when the chat was named (automatically or by a
 	// person); "" = not yet, so automatic naming may still name it.
 	TitleNamedAt string `json:"-"`
@@ -217,18 +212,16 @@ func (s *Store) ChatToken(ctx context.Context, userID, teamID string) (*Token, e
 }
 
 const chatConversationColumns = `id, user_id, team_id, title, model_name, current_leaf_id, created_at, updated_at,
-	pinned, temporary, instructions_enc, reasoning_effort, tools_off, image_model, title_named_at`
+	pinned, temporary, instructions_enc, title_named_at`
 
 func scanChatConversation(scan func(...any) error) (*ChatConversation, error) {
 	var c ChatConversation
 	var created, updated string
 	var pinned, temporary int
-	var toolsOff string
 	if err := scan(&c.ID, &c.UserID, &c.TeamID, &c.Title, &c.ModelName, &c.CurrentLeafID, &created, &updated,
-		&pinned, &temporary, &c.InstructionsEnc, &c.ReasoningEffort, &toolsOff, &c.ImageModel, &c.TitleNamedAt); err != nil {
+		&pinned, &temporary, &c.InstructionsEnc, &c.TitleNamedAt); err != nil {
 		return nil, err
 	}
-	c.ToolsOff = splitToolList(toolsOff)
 	c.CreatedAt, c.UpdatedAt = ParseTime(created), ParseTime(updated)
 	c.Pinned, c.Temporary = pinned != 0, temporary != 0
 	return &c, nil
@@ -242,9 +235,9 @@ func (s *Store) CreateChatConversation(ctx context.Context, c *ChatConversation)
 	now := nowUTC()
 	c.CreatedAt, c.UpdatedAt = now, now
 	return s.exec(ctx, `INSERT INTO chat_conversation (id, user_id, team_id, title, model_name, current_leaf_id, created_at, updated_at, deleted_at,
-		pinned, temporary, instructions_enc, reasoning_effort, tools_off, image_model, title_named_at)
-		VALUES (?,?,?,?,?,?,?,?,'',?,?,?,?,?,?,?)`, c.ID, c.UserID, c.TeamID, c.Title, c.ModelName, c.CurrentLeafID, FormatTime(now), FormatTime(now),
-		boolInt(c.Pinned), boolInt(c.Temporary), c.InstructionsEnc, c.ReasoningEffort, strings.Join(c.ToolsOff, ","), c.ImageModel, c.TitleNamedAt)
+		pinned, temporary, instructions_enc, title_named_at)
+		VALUES (?,?,?,?,?,?,?,?,'',?,?,?,?)`, c.ID, c.UserID, c.TeamID, c.Title, c.ModelName, c.CurrentLeafID, FormatTime(now), FormatTime(now),
+		boolInt(c.Pinned), boolInt(c.Temporary), c.InstructionsEnc, c.TitleNamedAt)
 }
 
 // ChatConversation loads one live thread owned by userID.
@@ -283,9 +276,9 @@ func (s *Store) ListChatConversations(ctx context.Context, userID string, limit 
 func (s *Store) UpdateChatConversation(ctx context.Context, c *ChatConversation) error {
 	c.UpdatedAt = nowUTC()
 	return s.exec(ctx, `UPDATE chat_conversation SET title = ?, model_name = ?, team_id = ?, current_leaf_id = ?, updated_at = ?,
-		pinned = ?, instructions_enc = ?, reasoning_effort = ?, tools_off = ?, image_model = ?
+		pinned = ?, instructions_enc = ?
 		WHERE id = ? AND user_id = ?`, c.Title, c.ModelName, c.TeamID, c.CurrentLeafID, FormatTime(c.UpdatedAt),
-		boolInt(c.Pinned), c.InstructionsEnc, c.ReasoningEffort, strings.Join(c.ToolsOff, ","), c.ImageModel, c.ID, c.UserID)
+		boolInt(c.Pinned), c.InstructionsEnc, c.ID, c.UserID)
 }
 
 // DeleteChatConversation soft-deletes a thread and drops its search terms,

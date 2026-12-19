@@ -18,9 +18,11 @@ import (
 )
 
 // PagePolicy decides which web pages chat models may make Janus read
-// (read_page, deep research). It is set once at startup from JANUS_WEB_*
-// variables; the zero value is the default: the public internet only, on
-// standard web ports, verified against the system roots, directly.
+// (read_page, deep research). It comes from the administrator's settings
+// (Administration → Chat → Web pages) with every JANUS_WEB_* variable set
+// at startup winning over its field (settings.go); the zero value is the
+// default: the public internet only, on standard web ports, verified
+// against the system roots, directly.
 type PagePolicy struct {
 	// AllowPrivate (JANUS_WEB_ALLOW_PRIVATE) also allows private networks
 	// (RFC 1918, carrier-grade NAT, IPv6 unique-local) and internal names
@@ -139,9 +141,9 @@ func internalName(h string) bool {
 // blocks the page and, for administrators, the setting involved.
 var (
 	ErrBlockedAddress   = errors.New("that address is not on the public internet")
-	errBlockedPrivate   = errors.New("that address is on a private or internal network, which this deployment does not let chat read (an administrator can allow it with JANUS_WEB_ALLOW_PRIVATE)")
-	errBlockedPolicy    = errors.New("that address is not allowed by this deployment's web page policy (JANUS_WEB_ALLOW_NETWORKS / JANUS_WEB_DENY_NETWORKS)")
-	errBlockedDomain    = errors.New("that site is not allowed by this deployment's web page policy (JANUS_WEB_ALLOW_DOMAINS / JANUS_WEB_DENY_DOMAINS)")
+	errBlockedPrivate   = errors.New("that address is on a private or internal network, which this deployment does not let chat read (an administrator can allow it under Administration → Chat → Web pages, or with JANUS_WEB_ALLOW_PRIVATE)")
+	errBlockedPolicy    = errors.New("that address is not allowed by this deployment's web page policy (Administration → Chat → Web pages: networks; JANUS_WEB_ALLOW_NETWORKS / JANUS_WEB_DENY_NETWORKS)")
+	errBlockedDomain    = errors.New("that site is not allowed by this deployment's web page policy (Administration → Chat → Web pages: sites; JANUS_WEB_ALLOW_DOMAINS / JANUS_WEB_DENY_DOMAINS)")
 	errBlockedThisHost  = errors.New("that address is this server itself, a link-local or a metadata address, which chat can never read")
 	errHTTPSOnly        = errors.New("only https pages can be read on this deployment")
 	errBlockedPortNamed = "only these ports can be read: %s"
@@ -296,49 +298,59 @@ func (p *PagePolicy) tlsConfig() *tls.Config {
 // custom-only). Every mistake is refused by name, so a bad setting stops
 // startup instead of silently opening (or closing) the web.
 func ParsePagePolicy(getenv func(string) string, caBundlePath string) (*PagePolicy, error) {
+	return parsePolicy(func(key string) (string, string) { return getenv(key), key }, caBundlePath)
+}
+
+// parsePolicy builds a policy from get, which returns each JANUS_WEB_*
+// key's value and the name to blame in an error (the variable, or the
+// admin setting it came from).
+func parsePolicy(get func(key string) (value, label string), caBundlePath string) (*PagePolicy, error) {
 	p := &PagePolicy{}
 	var err error
-	if p.AllowPrivate, err = parseBool(getenv, "JANUS_WEB_ALLOW_PRIVATE"); err != nil {
+	if p.AllowPrivate, err = parseBool(get, "JANUS_WEB_ALLOW_PRIVATE"); err != nil {
 		return nil, err
 	}
-	if p.HTTPSOnly, err = parseBool(getenv, "JANUS_WEB_HTTPS_ONLY"); err != nil {
+	if p.HTTPSOnly, err = parseBool(get, "JANUS_WEB_HTTPS_ONLY"); err != nil {
 		return nil, err
 	}
-	if p.AllowNetworks, err = parseNets(getenv, "JANUS_WEB_ALLOW_NETWORKS"); err != nil {
+	if p.AllowNetworks, err = parseNets(get, "JANUS_WEB_ALLOW_NETWORKS"); err != nil {
 		return nil, err
 	}
 	for _, n := range p.AllowNetworks {
 		if hardBlocked(n.Addr()) && (n.Bits() >= 8 || n.Addr().Is6() && n.Bits() >= 10) {
-			return nil, fmt.Errorf("JANUS_WEB_ALLOW_NETWORKS contains %s: loopback, link-local and metadata addresses can never be read by chat", n)
+			_, label := get("JANUS_WEB_ALLOW_NETWORKS")
+			return nil, fmt.Errorf("%s contains %s: loopback, link-local and metadata addresses can never be read by chat", label, n)
 		}
 	}
-	if p.DenyNetworks, err = parseNets(getenv, "JANUS_WEB_DENY_NETWORKS"); err != nil {
+	if p.DenyNetworks, err = parseNets(get, "JANUS_WEB_DENY_NETWORKS"); err != nil {
 		return nil, err
 	}
-	if p.AllowDomains, err = parseDomains(getenv, "JANUS_WEB_ALLOW_DOMAINS"); err != nil {
+	if p.AllowDomains, err = parseDomains(get, "JANUS_WEB_ALLOW_DOMAINS"); err != nil {
 		return nil, err
 	}
-	if p.DenyDomains, err = parseDomains(getenv, "JANUS_WEB_DENY_DOMAINS"); err != nil {
+	if p.DenyDomains, err = parseDomains(get, "JANUS_WEB_DENY_DOMAINS"); err != nil {
 		return nil, err
 	}
-	if raw := strings.TrimSpace(getenv("JANUS_WEB_ALLOW_PORTS")); raw != "" {
+	if raw, label := get("JANUS_WEB_ALLOW_PORTS"); strings.TrimSpace(raw) != "" {
 		p.Ports = map[string]bool{}
 		for _, s := range splitList(raw) {
 			n, err := strconv.Atoi(s)
 			if err != nil || n < 1 || n > 65535 {
-				return nil, fmt.Errorf("JANUS_WEB_ALLOW_PORTS contains %q, which is not a port number", s)
+				return nil, fmt.Errorf("%s contains %q, which is not a port number (1 to 65535)", label, s)
 			}
 			p.Ports[strconv.Itoa(n)] = true
 		}
 	}
-	if raw := strings.TrimSpace(getenv("JANUS_WEB_PROXY")); raw != "" {
+	if raw, label := get("JANUS_WEB_PROXY"); strings.TrimSpace(raw) != "" {
+		raw = strings.TrimSpace(raw)
 		u, err := url.Parse(raw)
 		if err != nil || (u.Scheme != "http" && u.Scheme != "https" && u.Scheme != "socks5" && u.Scheme != "socks5h") || u.Host == "" {
-			return nil, fmt.Errorf("JANUS_WEB_PROXY must be an http://, https:// or socks5:// proxy URL (got %q)", redactURL(raw))
+			return nil, fmt.Errorf("%s must be an http://, https:// or socks5:// proxy URL (got %q)", label, redactURL(raw))
 		}
 		p.Proxy = u
 	}
-	switch p.TLSTrust = strings.ToLower(strings.TrimSpace(getenv("JANUS_WEB_TLS_TRUST"))); p.TLSTrust {
+	raw, label := get("JANUS_WEB_TLS_TRUST")
+	switch p.TLSTrust = strings.ToLower(strings.TrimSpace(raw)); p.TLSTrust {
 	case "", "system":
 		p.TLSTrust = "system"
 	case "custom", "custom-only":
@@ -348,11 +360,11 @@ func ParsePagePolicy(getenv func(string) string, caBundlePath string) (*PagePoli
 				// JANUS_CA_DIR, uploads under Settings → Certificates).
 				break
 			}
-			return nil, fmt.Errorf("JANUS_WEB_TLS_TRUST=%s needs JANUS_CA_BUNDLE (the CAs to trust)", p.TLSTrust)
+			return nil, fmt.Errorf("%s=%s needs JANUS_CA_BUNDLE (the CAs to trust)", label, p.TLSTrust)
 		}
 		pemBytes, err := os.ReadFile(caBundlePath)
 		if err != nil {
-			return nil, fmt.Errorf("JANUS_WEB_TLS_TRUST=%s: JANUS_CA_BUNDLE cannot be read: %v", p.TLSTrust, err)
+			return nil, fmt.Errorf("%s=%s: JANUS_CA_BUNDLE cannot be read: %v", label, p.TLSTrust, err)
 		}
 		if p.TLSTrust == "custom" {
 			if p.roots, err = x509.SystemCertPool(); err != nil || p.roots == nil {
@@ -362,10 +374,10 @@ func ParsePagePolicy(getenv func(string) string, caBundlePath string) (*PagePoli
 			p.roots = x509.NewCertPool()
 		}
 		if !p.roots.AppendCertsFromPEM(pemBytes) {
-			return nil, fmt.Errorf("JANUS_WEB_TLS_TRUST=%s: JANUS_CA_BUNDLE holds no PEM certificates", p.TLSTrust)
+			return nil, fmt.Errorf("%s=%s: JANUS_CA_BUNDLE holds no PEM certificates", label, p.TLSTrust)
 		}
 	default:
-		return nil, fmt.Errorf("JANUS_WEB_TLS_TRUST must be system, custom or custom-only (got %q)", p.TLSTrust)
+		return nil, fmt.Errorf("%s must be system, custom or custom-only (got %q)", label, p.TLSTrust)
 	}
 	return p, nil
 }
@@ -391,40 +403,43 @@ func splitList(s string) []string {
 	return strings.FieldsFunc(s, func(r rune) bool { return r == ',' || r == ' ' || r == '\n' || r == '\t' })
 }
 
-func parseBool(getenv func(string) string, key string) (bool, error) {
-	v := strings.TrimSpace(getenv(key))
+func parseBool(get func(string) (string, string), key string) (bool, error) {
+	raw, label := get(key)
+	v := strings.TrimSpace(raw)
 	if v == "" {
 		return false, nil
 	}
 	b, err := strconv.ParseBool(v)
 	if err != nil {
-		return false, fmt.Errorf("%s must be true or false (got %q)", key, v)
+		return false, fmt.Errorf("%s must be true or false (got %q)", label, v)
 	}
 	return b, nil
 }
 
-func parseNets(getenv func(string) string, key string) ([]netip.Prefix, error) {
+func parseNets(get func(string) (string, string), key string) ([]netip.Prefix, error) {
 	var out []netip.Prefix
-	for _, s := range splitList(getenv(key)) {
+	raw, label := get(key)
+	for _, s := range splitList(raw) {
 		if a, err := netip.ParseAddr(s); err == nil {
 			out = append(out, netip.PrefixFrom(a.Unmap(), a.Unmap().BitLen()))
 			continue
 		}
 		pfx, err := netip.ParsePrefix(s)
 		if err != nil {
-			return nil, fmt.Errorf("%s contains %q, which is not an IP address or CIDR block", key, s)
+			return nil, fmt.Errorf("%s contains %q, which is not an IP address or CIDR block (for example 10.20.0.0/16)", label, s)
 		}
 		out = append(out, pfx.Masked())
 	}
 	return out, nil
 }
 
-func parseDomains(getenv func(string) string, key string) ([]string, error) {
+func parseDomains(get func(string) (string, string), key string) ([]string, error) {
 	var out []string
-	for _, s := range splitList(getenv(key)) {
+	raw, label := get(key)
+	for _, s := range splitList(raw) {
 		d := strings.ToLower(strings.TrimSuffix(strings.TrimPrefix(strings.TrimPrefix(s, "*."), "."), "."))
 		if d == "" || strings.ContainsAny(d, "/:@*") {
-			return nil, fmt.Errorf("%s contains %q, which is not a domain name (use example.mil to match it and its subdomains)", key, s)
+			return nil, fmt.Errorf("%s contains %q, which is not a domain name (use example.mil to match it and its subdomains)", label, s)
 		}
 		out = append(out, d)
 	}
@@ -433,8 +448,9 @@ func parseDomains(getenv func(string) string, key string) ([]string, error) {
 
 var currentPolicy atomic.Pointer[PagePolicy]
 
-// SetPagePolicy installs the policy (startup) and rebuilds the page
-// client.
+// SetPagePolicy installs the policy and rebuilds the page client
+// (ApplyPageSettings calls it when the effective policy changes; tests
+// install one directly).
 func SetPagePolicy(p *PagePolicy) {
 	if p == nil {
 		p = &PagePolicy{}

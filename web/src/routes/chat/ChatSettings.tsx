@@ -1,7 +1,7 @@
 /**
- * Janus Chat settings: the per-conversation panel (instructions, thinking
- * effort) with the user's own instructions for every chat, and the row
- * menu in the history list (rename, pin, delete).
+ * Janus Chat settings: the panel with this chat's instructions and the
+ * person's own settings for every chat (thinking effort, instructions,
+ * memory), and the row menu in the history list (rename, pin, delete).
  */
 import type { CapabilityResolved } from '../../lib/capabilities';
 import { useEffect, useRef, useState, type ReactNode } from 'react';
@@ -10,6 +10,9 @@ import { api, ApiError } from '../../lib/api';
 import { Drawer } from '../../components/ui';
 import { MemorySettings } from './ChatExtras';
 
+/** Why a switch is off and cannot be turned on. */
+export const ADMIN_OFF = 'Turned off by your administrator';
+
 export interface ChatUserSettings {
   instructions: string;
   default_model: string;
@@ -17,6 +20,10 @@ export interface ChatUserSettings {
   image_model?: string;
   video_model?: string;
   music_model?: string;
+  /** Tools turned off for every chat (the tray's switches; memory too). */
+  tools_off?: string[];
+  /** Thinking effort for every chat ('' = the model's default). */
+  reasoning_effort?: string;
 }
 
 export const CHAT_SETTINGS_KEY = ['chat', 'settings'] as const;
@@ -111,6 +118,8 @@ export function ChatSettingsDrawer({
   effort,
   capabilities,
   thinkingOff,
+  instructionsOff = false,
+  effortOff = false,
   onSave,
 }: {
   open: boolean;
@@ -121,6 +130,10 @@ export function ChatSettingsDrawer({
   capabilities?: Record<string, CapabilityResolved> | null;
   /** How Janus turns the chosen model's thinking off (the model's `thinking_off`). */
   thinkingOff?: string | null;
+  /** The administrator turned people's own instructions off. */
+  instructionsOff?: boolean;
+  /** The administrator turned the thinking choice off. */
+  effortOff?: boolean;
   onSave: (v: { instructions: string; effort: string }) => Promise<void>;
 }): ReactNode {
   const qc = useQueryClient();
@@ -145,11 +158,11 @@ export function ChatSettingsDrawer({
     setSaving(true);
     setError(null);
     try {
-      if (settings.data && mine !== settings.data.instructions) {
+      if (settings.data && !instructionsOff && mine !== settings.data.instructions) {
         const next = await api.put<ChatUserSettings>('/api/v1/chat/settings', { instructions: mine });
         qc.setQueryData(CHAT_SETTINGS_KEY, next);
       }
-      await onSave({ instructions: here, effort: eff });
+      await onSave({ instructions: instructionsOff ? instructions : here, effort: effortOff ? effort : eff });
       onClose();
     } catch (err) {
       setError(err instanceof ApiError ? err.message : 'Could not save.');
@@ -185,12 +198,15 @@ export function ChatSettingsDrawer({
           <label className="chat-settings-label" htmlFor="chat-here">
             This chat
           </label>
-          <p className="chat-settings-hint">Only for this conversation, after your own instructions.</p>
+          <p className="chat-settings-hint">
+            {instructionsOff ? `${ADMIN_OFF}.` : 'Only for this conversation, after your own instructions.'}
+          </p>
           <textarea
             id="chat-here"
             className="textarea"
             aria-label="Instructions for this chat"
             rows={5}
+            disabled={instructionsOff}
             value={here}
             placeholder="e.g. You are a patient maths tutor. Explain step by step and check my working."
             onChange={(e) => setHere(e.target.value)}
@@ -203,10 +219,11 @@ export function ChatSettingsDrawer({
             Thinking
           </span>
           <p className="chat-settings-hint">
-            For models that can reason before answering. The settings shown are the ones this model takes; if you switch models,
-            Janus uses the nearest one the new model takes. {effortOptions(capabilities, eff, thinkingOff).note}
+            {effortOff
+              ? `${ADMIN_OFF}: every model thinks at its own default.`
+              : `For models that can reason before answering. Applies to all your chats. The settings shown are the ones this model takes; if you switch models, Janus uses the nearest one the new model takes. ${effortOptions(capabilities, eff, thinkingOff).note}`}
           </p>
-          <div className="chat-effort" role="radiogroup" aria-labelledby="chat-effort-label">
+          <div className="chat-effort" role="radiogroup" aria-labelledby="chat-effort-label" aria-disabled={effortOff || undefined}>
             {effortOptions(capabilities, eff, thinkingOff).options.map((e) => (
               <label key={e.value || 'default'} className={eff === e.value ? 'chat-effort-opt active' : 'chat-effort-opt'}>
                 <input
@@ -214,6 +231,7 @@ export function ChatSettingsDrawer({
                   name="chat-effort"
                   value={e.value}
                   checked={eff === e.value}
+                  disabled={effortOff}
                   onChange={() => setEff(e.value)}
                 />
                 <span className="chat-effort-name">{e.label}</span>
@@ -227,14 +245,16 @@ export function ChatSettingsDrawer({
           <label className="chat-settings-label" htmlFor="chat-mine">
             Your instructions for every chat
           </label>
-          <p className="chat-settings-hint">How you would like replies in general: your name, tone, language, format.</p>
+          <p className="chat-settings-hint">
+            {instructionsOff ? `${ADMIN_OFF}.` : 'How you would like replies in general: your name, tone, language, format.'}
+          </p>
           <textarea
             id="chat-mine"
             className="textarea"
             aria-label="Your instructions for every chat"
             rows={5}
             value={mine}
-            disabled={!settings.data}
+            disabled={!settings.data || instructionsOff}
             placeholder="e.g. Call me Sam. Keep answers short unless I ask for detail. Use metric units."
             onChange={(e) => setMine(e.target.value)}
           />

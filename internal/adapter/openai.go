@@ -484,26 +484,28 @@ func canonicalizeReasoning(msg map[string]json.RawMessage) bool {
 type openAIUsageEnvelope struct {
 	Type  string `json:"type"`
 	Usage struct {
-		PromptTokens        int64 `json:"prompt_tokens"`
-		CompletionTokens    int64 `json:"completion_tokens"`
-		TotalTokens         int64 `json:"total_tokens"`
-		InputTokens         int64 `json:"input_tokens"`
-		OutputTokens        int64 `json:"output_tokens"`
-		PromptTokensDetails struct {
-			CachedTokens int64 `json:"cached_tokens"`
-		} `json:"prompt_tokens_details"`
-		InputTokensDetails struct {
-			CachedTokens int64 `json:"cached_tokens"`
-		} `json:"input_tokens_details"`
-		// Reasoning tokens. OpenAI counts them inside completion/output
-		// tokens; X.ai counts them OUTSIDE (completion_tokens excludes them,
-		// total_tokens includes them) and bills them at the output rate.
-		CompletionTokensDetails struct {
-			ReasoningTokens int64 `json:"reasoning_tokens"`
-		} `json:"completion_tokens_details"`
-		OutputTokensDetails struct {
-			ReasoningTokens int64 `json:"reasoning_tokens"`
-		} `json:"output_tokens_details"`
+		PromptTokens     int64 `json:"prompt_tokens"`
+		CompletionTokens int64 `json:"completion_tokens"`
+		TotalTokens      int64 `json:"total_tokens"`
+		InputTokens      int64 `json:"input_tokens"`
+		OutputTokens     int64 `json:"output_tokens"`
+		// Cached, audio, image and video parts of the prompt
+		// (usage_details.go). Chat Completions spell it
+		// prompt_tokens_details, Responses and Images input_tokens_details,
+		// transcription and Realtime input_token_details.
+		PromptTokensDetails openAITokenDetails `json:"prompt_tokens_details"`
+		InputTokensDetails  openAITokenDetails `json:"input_tokens_details"`
+		InputTokenDetails   openAITokenDetails `json:"input_token_details"`
+		// Reasoning tokens, and the audio/image parts of the output.
+		// OpenAI counts reasoning inside completion/output tokens; X.ai
+		// counts it OUTSIDE (completion_tokens excludes it, total_tokens
+		// includes it) and bills it at the output rate.
+		CompletionTokensDetails openAITokenDetails `json:"completion_tokens_details"`
+		OutputTokensDetails     openAITokenDetails `json:"output_tokens_details"`
+		OutputTokenDetails      openAITokenDetails `json:"output_token_details"`
+		// Perplexity: searches the answer ran (its quoted cost includes
+		// their fee; the count is recorded).
+		NumSearchQueries int64 `json:"num_search_queries"`
 		// X.ai: request cost in USD ticks (see xaiTicksPerNanoUSD).
 		CostInUSDTicks *int64 `json:"cost_in_usd_ticks"`
 		// OpenRouter / Requesty usage.cost, Perplexity usage.cost.total_cost,
@@ -519,6 +521,11 @@ type openAIUsageEnvelope struct {
 	} `json:"usage"`
 	// X.ai occasionally reports the cost beside, not inside, usage.
 	CostInUSDTicks *int64 `json:"cost_in_usd_ticks"`
+	// ServiceTier is the tier the provider says it served the request on
+	// (OpenAI, Groq and others: default, flex, priority, scale, …).
+	ServiceTier looseString `json:"service_tier"`
+	// Output is a Responses API object's output items (hosted tool calls).
+	responsesOutput
 	// llama.cpp server timings.
 	Timings struct {
 		PromptN            int64   `json:"prompt_n"`
@@ -547,7 +554,9 @@ type openAIUsageEnvelope struct {
 	// Responses API streaming: the terminal response.completed event nests
 	// the whole response (and its usage) under "response".
 	Response *struct {
-		Usage json.RawMessage `json:"usage"`
+		Usage       json.RawMessage `json:"usage"`
+		ServiceTier looseString     `json:"service_tier"`
+		Output      json.RawMessage `json:"output"`
 	} `json:"response"`
 }
 
@@ -571,13 +580,22 @@ func parseOpenAIUsage(body []byte) (Usage, bool) {
 		// Lift a nested Responses-API usage block to the top level and
 		// parse it with the same rules; the outer document has no other
 		// billing signal.
-		nested := append(append([]byte(`{"usage":`), env.Response.Usage...), '}')
+		lifted := map[string]any{"usage": env.Response.Usage, "service_tier": env.Response.ServiceTier}
+		if len(env.Response.Output) > 0 {
+			lifted["output"] = env.Response.Output
+		}
+		nested, err := json.Marshal(lifted)
+		if err != nil {
+			return Usage{}, false
+		}
 		return parseOpenAIUsage(nested)
 	}
+	inDetails := env.Usage.PromptTokensDetails.merge(env.Usage.InputTokensDetails).merge(env.Usage.InputTokenDetails)
+	outDetails := env.Usage.CompletionTokensDetails.merge(env.Usage.OutputTokensDetails).merge(env.Usage.OutputTokenDetails)
 	u := Usage{
 		TokensIn:     max64(env.Usage.PromptTokens, env.Usage.InputTokens),
 		TokensOut:    max64(env.Usage.CompletionTokens, env.Usage.OutputTokens),
-		TokensCached: max64(env.Usage.PromptTokensDetails.CachedTokens, env.Usage.InputTokensDetails.CachedTokens),
+		TokensCached: inDetails.CachedTokens,
 	}
 	// Output tokens are recorded as billed. When the provider's own total
 	// shows reasoning tokens sitting outside the completion count
@@ -585,7 +603,7 @@ func parseOpenAIUsage(body []byte) (Usage, bool) {
 	// added to the output: X.ai bills them at the output rate. Decided from
 	// the reported arithmetic, never from the provider's name; OpenAI's
 	// total (= prompt + completion) leaves the count unchanged.
-	if reasoning := max64(env.Usage.CompletionTokensDetails.ReasoningTokens, env.Usage.OutputTokensDetails.ReasoningTokens); reasoning > 0 &&
+	if reasoning := outDetails.ReasoningTokens; reasoning > 0 &&
 		env.Usage.TotalTokens > 0 && env.Usage.TotalTokens == u.TokensIn+u.TokensOut+reasoning {
 		u.TokensOut += reasoning
 	}
@@ -601,6 +619,14 @@ func parseOpenAIUsage(body []byte) (Usage, bool) {
 		u.DurationBilled = true
 	}
 	u.Reported = u.TokensIn > 0 || u.TokensOut > 0
+	if u.Reported && !u.DurationBilled {
+		// The audio, image and video parts of the counts, billed at their
+		// own rates (usage_details.go).
+		u.applyOpenAIDetails(inDetails, outDetails)
+	}
+	u.setCondition(condTier, normalizeTier(string(env.ServiceTier)))
+	u.setSearches(env.webSearchCalls())
+	u.setSearches(env.Usage.NumSearchQueries)
 
 	ticks := env.Usage.CostInUSDTicks
 	if ticks == nil {

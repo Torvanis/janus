@@ -30,7 +30,7 @@ services:
     stop_grace_period: 60s
 
   janus:
-    image: ${JANUS_IMAGE:-ghcr.io/torvanis/janus:2026.12.1@sha256:272c504db951631aa6576194f241f3387b194baf6830c1a0dc86b26b7a0e28c5}
+    image: ${JANUS_IMAGE:-ghcr.io/torvanis/janus:2026.12.2@sha256:272c504db951631aa6576194f241f3387b194baf6830c1a0dc86b26b7a0e28c5}
     restart: unless-stopped
     depends_on:
       postgres:
@@ -54,7 +54,8 @@ services:
       # the client address Caddy forwards and nobody else's.
       JANUS_TRUSTED_PROXIES: ${JANUS_TRUSTED_PROXIES:-}
       JANUS_TROUBLESHOOT_DIR: /data/captures
-      # Optional license key file, e.g. /certs/janus.license (see README.md).
+      # License key file, e.g. /certs/janus.license (optional; install the key in the UI otherwise).
+      # A license key is required: see README.md.
       JANUS_LICENSE_FILE: ${JANUS_LICENSE_FILE:-}
     ports:
       # Loopback until the first administrator exists; setup.py then sets

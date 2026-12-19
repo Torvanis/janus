@@ -43,6 +43,23 @@ function doc(overrides: Partial<LicenseDocument> = {}, license: Partial<LicenseD
   };
 }
 
+describe('no license key', () => {
+  it('is the red state with its own headline and the no-key reason', () => {
+    const v = licenseVerdict(doc({}, { installed: false, status: 'unlicensed', edition: 'community', claims: undefined }), NOW);
+    expect(v.level).toBe('unlicensed');
+    expect(v.headline).toBe('No license installed');
+    expect(v.reasons[0]).toMatch(/Janus needs a license key/);
+  });
+  it('names a replica refusing traffic over the node limit', () => {
+    const v = licenseVerdict(
+      doc({ node: { limit: 1, live: 2, rank: 2, licensed: false, refusing: true, message: 'scale down' } }),
+      NOW,
+    );
+    expect(v.level).toBe('attention');
+    expect(v.reasons).toContain('This replica is not serving traffic: scale down');
+  });
+});
+
 const freshRenewal = {
   renewal_notice: { suppress_expiring: true, reason: 'auto_renew', fresh_until: '2026-09-27T00:00:00Z' },
   license_sync: {

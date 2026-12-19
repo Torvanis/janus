@@ -1212,6 +1212,23 @@ type anthropicUsageBlock struct {
 	// API versions send only this; it maps to the 5-minute bucket, the TTL
 	// that legacy cache writes always had.
 	CacheCreationInputTokens int64 `json:"cache_creation_input_tokens"`
+	// ServiceTier is the tier Anthropic served the request on: "standard",
+	// "priority" or "batch". Speed is "fast" when fast mode ran it, and
+	// InferenceGeo where it ran ("us"; "global" for anywhere). They pick
+	// tier=… and geo=… price lines (usage_details.go).
+	ServiceTier  looseString `json:"service_tier"`
+	Speed        looseString `json:"speed"`
+	InferenceGeo looseString `json:"inference_geo"`
+}
+
+// applyConditions records the tier and location the block reports. Fast
+// mode is its own price (tier=fast) whatever the service tier says.
+func (b anthropicUsageBlock) applyConditions(u *Usage) {
+	u.setCondition(condTier, normalizeTier(string(b.ServiceTier)))
+	if strings.EqualFold(strings.TrimSpace(string(b.Speed)), "fast") {
+		u.setCondition(condTier, "fast")
+	}
+	u.setCondition(condGeo, normalizeGeo(string(b.InferenceGeo)))
 }
 
 // cacheWrites resolves the two cache-write buckets from one usage block,
@@ -1311,6 +1328,10 @@ func (a *Anthropic) ExtractUsage(body []byte) (Usage, bool) {
 	// cache parts were folded into TokensIn.
 	u.Reported = u.TokensIn > 0 || u.TokensOut > 0
 	env.Usage.ServerToolUse.apply(&u)
+	if env.Message != nil {
+		env.Message.Usage.applyConditions(&u)
+	}
+	env.Usage.applyConditions(&u)
 	// Anthropic counts cache reads and writes beside input_tokens; the
 	// whole prompt is all of them (see Usage).
 	return u.withCacheInPrompt(), u.Reported
@@ -1364,6 +1385,10 @@ func (c *anthropicStreamCollector) Feed(line []byte) {
 		frame.FinishReason = env.Delta.StopReason
 	}
 	env.Usage.ServerToolUse.apply(&frame)
+	if env.Message != nil {
+		env.Message.Usage.applyConditions(&frame)
+	}
+	env.Usage.applyConditions(&frame)
 	// Shared merge: every dimension takes the largest observed value (the
 	// final frame is authoritative), flags are sticky — the same rule the
 	// OpenAI, Bedrock and Vertex collectors apply, so no adapter can drift in

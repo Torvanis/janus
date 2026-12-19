@@ -33,8 +33,10 @@ export function licenseVerdict(doc: LicenseDocument, now = Date.now()): LicenseV
     if (reason && !reasons.includes(reason)) reasons.push(reason);
   };
 
-  const unlicensed = lic.status === 'expired' || lic.status === 'invalid';
-  if (unlicensed) add(t('adminSystem.license.restrictedNotice'));
+  const noKey = lic.status === 'unlicensed';
+  const unlicensed = noKey || lic.status === 'expired' || lic.status === 'invalid';
+  if (noKey) add(t('adminSystem.license.noKeyNotice'));
+  else if (unlicensed) add(t('adminSystem.license.restrictedNotice'));
   if (lic.error) add(lic.error);
   if (lic.status === 'grace' && lic.expires_at) {
     add(t('adminSystem.license.graceNotice', { time: formatDateTime(lic.expires_at) }));
@@ -47,11 +49,17 @@ export function licenseVerdict(doc: LicenseDocument, now = Date.now()): LicenseV
   const renewal = renewalAttention(doc.renewal_notice, now);
   const syncTrouble = sync?.enabled && (sync.health === 'error' || sync.health === 'stale');
   if (renewal || syncTrouble || sync?.subscription?.cancel_at_period_end) add(t('adminSystem.license.heroSyncIssue'));
+  if (doc.node?.refusing && doc.node.message) add(t('adminSystem.license.nodeRefusing', { error: doc.node.message }));
+  else if (doc.node && !doc.node.licensed && doc.node.message)
+    add(t('adminSystem.license.nodeSurge', { error: doc.node.message }));
   if (lic.nodes > 0 && doc.nodes_live > lic.nodes) {
-    add(t('adminSystem.license.nodesOver', { count: formatNumber(doc.nodes_live), limit: formatNumber(lic.nodes) }));
+    // With no key there is no key to cover anything: the limit is Community's.
+    const key = noKey ? 'adminSystem.license.nodesOverNoKey' : 'adminSystem.license.nodesOver';
+    add(t(key, { count: formatNumber(doc.nodes_live), limit: formatNumber(lic.nodes) }));
   }
   if (lic.seats > 0 && doc.seats_used > lic.seats) {
-    add(t('adminSystem.license.heroSeatsOver', { count: formatNumber(doc.seats_used), limit: formatNumber(lic.seats) }));
+    const key = noKey ? 'adminSystem.license.heroSeatsOverNoKey' : 'adminSystem.license.heroSeatsOver';
+    add(t(key, { count: formatNumber(doc.seats_used), limit: formatNumber(lic.seats) }));
   }
   if (lic.clock_skew) add(t('adminSystem.license.clockSkew'));
   if (doc.update?.unsupported && doc.update.min_supported) {
@@ -59,7 +67,8 @@ export function licenseVerdict(doc: LicenseDocument, now = Date.now()): LicenseV
   }
 
   if (unlicensed) {
-    return { level: 'unlicensed', headline: t('adminSystem.license.heroUnlicensed'), summary: '', reasons, autoRenewing };
+    const headline = noKey ? t('adminSystem.license.heroNoKey') : t('adminSystem.license.heroUnlicensed');
+    return { level: 'unlicensed', headline, summary: '', reasons, autoRenewing };
   }
   if (reasons.length > 0) {
     return { level: 'attention', headline: t('adminSystem.license.heroAttention'), summary: '', reasons, autoRenewing };

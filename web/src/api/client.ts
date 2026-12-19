@@ -37,6 +37,8 @@ export interface ModelRatePatch {
    * aligned; false stops following the catalog (no price changes).
    */
   catalog_aligned?: boolean;
+  /** Replaces the model's own billing conditions; {} clears them. */
+  billing_conditions?: Record<string, string>;
   status?: 'enabled' | 'disabled' | 'pending_approval';
   /** RFC 3339; defaults to "now" server-side when omitted. */
   effective_from?: string;

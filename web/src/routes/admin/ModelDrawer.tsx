@@ -16,6 +16,14 @@ import { t } from '../../lib/i18n';
 import { ModelCapabilities } from './ModelCapabilities';
 import { PriceBuilder, draftChangeCount, draftErrors, draftPatch, emptyDraft, type PriceDraft } from './PriceBuilder';
 import { CatalogAlignment } from './CatalogAlignment';
+import {
+  BillingConditionsFields,
+  conditionDraft,
+  conditionErrors,
+  conditionsPatch,
+  sameConditions,
+  type ConditionDraft,
+} from './BillingConditionsFields';
 
 // Older servers lack provenance for the context window. Preserve a saved
 // value conservatively; never silently promote an absent value on save.
@@ -59,10 +67,15 @@ export function ModelDrawer({
   // Absent = untouched, null = reset, string = explicitly entered override.
   const [context, setContext] = useState<string | null | undefined>(undefined);
   const [prices, setPrices] = useState<PriceDraft>(emptyDraft);
+  const [conditions, setConditions] = useState<ConditionDraft>(conditionDraft(model.billing_conditions));
   const [showErrors, setShowErrors] = useState(false);
   const [error, setError] = useState<string | null>(null);
+  const conditionsChanged = !localOnly && !sameConditions(conditions, model.billing_conditions);
   const changes =
-    (alias.trim() !== model.display_name ? 1 : 0) + (context !== undefined ? 1 : 0) + (localOnly ? 0 : draftChangeCount(prices));
+    (alias.trim() !== model.display_name ? 1 : 0) +
+    (context !== undefined ? 1 : 0) +
+    (localOnly ? 0 : draftChangeCount(prices)) +
+    (conditionsChanged ? 1 : 0);
   const dirty = changes > 0;
   useUnsavedGuard(dirty);
   const save = useMutation({
@@ -77,6 +90,7 @@ export function ModelDrawer({
     setAlias(model.display_name);
     setContext(undefined);
     setPrices(emptyDraft);
+    setConditions(conditionDraft(model.billing_conditions));
     setShowErrors(false);
     setError(null);
   };
@@ -102,6 +116,14 @@ export function ModelDrawer({
         return;
       }
       Object.assign(body, draftPatch(prices));
+      if (conditionsChanged) {
+        if (Object.keys(conditionErrors(conditions)).length > 0) {
+          setShowErrors(true);
+          setError(t('billingConditions.invalid'));
+          return;
+        }
+        body.billing_conditions = conditionsPatch(conditions);
+      }
     }
     setError(null);
     // Editing a price stops following the Janus price catalog: ask first.
@@ -245,6 +267,18 @@ export function ModelDrawer({
             }}
             showErrors={showErrors}
             disabled={save.isPending}
+          />
+        ) : null}
+        {!localOnly ? (
+          <BillingConditionsFields
+            value={conditions}
+            onChange={(next) => {
+              setConditions(next);
+              setError(null);
+            }}
+            hint={t('billingConditions.modelHint')}
+            disabled={save.isPending}
+            showErrors={showErrors}
           />
         ) : null}
         {!localOnly && model.metadata_warnings?.length ? (

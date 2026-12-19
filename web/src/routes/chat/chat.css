@@ -3013,3 +3013,15 @@ button.chat-mode-chip {
   align-items: center;
   gap: 10px;
 }
+
+/* A switch the administrator turned off for everyone: shown, off, with the reason. */
+.chat-tools-row-off {
+  cursor: not-allowed;
+}
+.chat-tools-row-off .chat-tools-name {
+  color: var(--janus-color-text-secondary);
+}
+.chat-tools-desc.chat-tools-admin-off {
+  color: var(--janus-color-warning-fg);
+  font-weight: 600;
+}

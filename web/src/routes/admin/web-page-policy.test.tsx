@@ -40,7 +40,9 @@ describe('WebPagePolicyCard', () => {
       />,
     );
     expect(screen.getByText('Custom')).toBeTruthy();
-    expect(screen.getByText('Allowed (JANUS_WEB_ALLOW_PRIVATE)')).toBeTruthy();
+    // The rule may now come from Administration → Chat → Web pages as well as
+    // JANUS_WEB_ALLOW_PRIVATE, so the card no longer names the variable.
+    expect(screen.getByText('Allowed')).toBeTruthy();
     expect(screen.getByText('corp.example')).toBeTruthy();
     expect(screen.getByText('http://proxy.corp:3128')).toBeTruthy();
     expect(screen.getByText(/Only Settings → Certificates/)).toBeTruthy();

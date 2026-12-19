@@ -42,17 +42,34 @@ func newMgr(t *testing.T, raw string, pubs map[string]ed25519.PublicKey, now tim
 	return m
 }
 
-func TestNoKeyIsCommunity(t *testing.T) {
+// Owner ruling 2026-12-18: no key at all is unlicensed — restricted like an
+// expired key, at Community limits — never a working Community edition.
+func TestNoKeyIsUnlicensed(t *testing.T) {
 	_, pubs := testKeys(t)
 	st := newMgr(t, "", pubs, time.Now()).State()
-	if st.Installed || st.Edition != EditionCommunity || st.Status != StatusValid || st.Seats != CommunitySeats || st.Nodes != CommunityNodes {
+	if st.Installed || st.Edition != EditionCommunity || st.Status != StatusUnlicensed || st.Seats != CommunitySeats || st.Nodes != CommunityNodes {
 		t.Fatalf("unexpected: %+v", st)
 	}
-	if st.Restricted() {
-		t.Fatal("community must never be restricted")
+	if !st.Restricted() {
+		t.Fatal("no key must be restricted")
 	}
 	if st.Has("scim") {
-		t.Fatal("community has no business features")
+		t.Fatal("no key has no business features")
+	}
+}
+
+// A Community key is a valid, unrestricted Community edition.
+func TestCommunityKeyIsNotRestricted(t *testing.T) {
+	priv, pubs := testKeys(t)
+	exp := time.Now().Add(365 * 24 * time.Hour)
+	raw, err := Sign(priv, Claims{KeyID: "test", LicenseID: "JNS-COM-TEST-0001", Org: "Acme", IssuedTo: "a@b", Edition: EditionCommunity,
+		Seats: 1000, Nodes: 9, Features: BusinessFeatures, Issued: time.Now().Add(-time.Hour), Exp: &exp, GraceDays: 30, Term: TermSubscription})
+	if err != nil {
+		t.Fatal(err)
+	}
+	st := newMgr(t, raw, pubs, time.Now()).State()
+	if !st.Installed || st.Status != StatusValid || st.Restricted() || st.Seats != CommunitySeats || st.Nodes != CommunityNodes || len(st.Features) != 0 {
+		t.Fatalf("community key: %+v", st)
 	}
 }
 

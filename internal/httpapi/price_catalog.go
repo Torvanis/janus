@@ -94,12 +94,19 @@ func (s *Server) handlePriceCatalogStatus(w http.ResponseWriter, r *http.Request
 		"saved":       saved,
 		"status":      status,
 		"default_url": pricecatalog.DefaultURL,
+		// With the default URL, the format 2 catalog is fetched first.
+		"default_v2_url": pricecatalog.DefaultV2URL,
 	}
 	if cur := m.Current(); cur != nil {
 		n, d := cur.Counts()
 		out["catalog"] = map[string]any{
 			"version": cur.Version, "label": cur.Label(), "publisher": cur.Publisher, "generated_at": cur.GeneratedAt,
 			"origin": cur.Origin, "url": cur.URL, "key_id": cur.KeyID, "entries": n, "defaults": d,
+			"format": cur.Format,
+			// Prices the catalog holds that this Janus version does not
+			// understand (a catalog published for a newer Janus): skipped,
+			// never an error. The admin card asks to update Janus.
+			"not_understood": cur.NotUnderstood,
 		}
 	}
 	if b, err := pricecatalog.Bundled(); err == nil {

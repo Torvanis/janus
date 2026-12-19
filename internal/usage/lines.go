@@ -16,12 +16,14 @@ import (
 //	<base>                      price_video_second_nanousd
 //	<base>@<cond>=<v>,<cond>=<v> price_image_nanousd@quality=high,size=1024x1024
 //	                            rate_in_nanousd@prompt_over=272000
+//	                            rate_in_audio_nanousd@tier=priority
 //
-// A base is either one of the five token rates (a conditional token rate,
-// still per million tokens) or a unit price (per image, per second of
-// video, …). Conditions say when the line applies. The five unconditional
-// token rates are not lines: they stay where they always were, and
-// ComputeCostAll prices them as it always did.
+// A base is either a token rate (per million tokens: one of the five, or
+// one of them for a single modality, rate_<dir>_<modality>_nanousd) or a
+// unit price (per image, per second of video, …). Conditions say when the
+// line applies. The five unconditional token rates are not lines: they
+// stay where they always were, and ComputeCostAll prices them as it always
+// did. A token rate for one modality is a line even without a condition.
 
 // Unit price bases, and what one unit is.
 const (
@@ -31,6 +33,10 @@ const (
 	LineCharacters  = "price_mchar_nanousd"        // per million characters
 	LinePages       = "price_kpage_nanousd"        // per thousand pages
 	LineRequest     = "price_request_nanousd"      // per request
+	LineItem        = "price_item_nanousd"         // per generated item (a song, …; condition kind)
+	LineAudioSecond = "price_audio_second_nanousd" // per second of audio
+	LineSearches    = "price_ksearch_nanousd"      // per thousand searches or grounding calls
+	LineHour        = "price_hour_nanousd"         // per hour (sessions)
 )
 
 // Conditions a line may carry.
@@ -40,16 +46,36 @@ const (
 	CondSize       = "size"
 	CondResolution = "resolution"
 	CondAudio      = "audio" // "yes" or "no": video with or without sound
-	CondTier       = "tier"  // the service tier the provider says it used
+	CondTier       = "tier"  // the service tier the provider used (priority, flex, private, …)
+	CondGeo        = "geo"   // where the provider ran the request (data residency: us, eu, …)
+	CondMode       = "mode"  // realtime, batch or standard (unit lines)
+	CondKind       = "kind"  // what kind of item was generated (song, …; price_item_nanousd)
+)
+
+// Token directions and modalities of a token rate base
+// rate_<dir>[_<modality>]_nanousd.
+var (
+	tokenDirs       = []string{"in", "out", "cached", "cache_write_5m", "cache_write_1h"}
+	tokenModalities = []string{"text", "audio", "image", "video"}
 )
 
 var tokenRateBases = []string{"rate_in_nanousd", "rate_out_nanousd", "rate_cached_nanousd", "rate_cache_write_5m_nanousd", "rate_cache_write_1h_nanousd"}
 
-var unitBases = []string{LineImage, LineVideoSecond, LineAudioMinute, LineCharacters, LinePages, LineRequest}
+var unitBases = []string{LineImage, LineVideoSecond, LineAudioMinute, LineCharacters, LinePages, LineRequest,
+	LineItem, LineAudioSecond, LineSearches, LineHour}
 
-var unitConditions = map[string]bool{CondQuality: true, CondSize: true, CondResolution: true, CondAudio: true, CondTier: true}
+var unitConditions = map[string]bool{CondQuality: true, CondSize: true, CondResolution: true, CondAudio: true, CondTier: true,
+	CondGeo: true, CondMode: true, CondKind: true}
+
+var tokenConditions = map[string]bool{CondPromptOver: true, CondTier: true, CondGeo: true}
+
+// ModifierConditions are the conditions a modifier may name (Modifier.When).
+var ModifierConditions = map[string]bool{CondTier: true, CondGeo: true}
 
 var conditionValue = regexp.MustCompile(`^[a-z0-9][a-z0-9._-]{0,31}$`)
+
+// ValidConditionValue reports whether v may be a condition's value.
+func ValidConditionValue(v string) bool { return conditionValue.MatchString(v) }
 
 // Line is a parsed line key.
 type Line struct {
@@ -67,21 +93,74 @@ func IsTokenRate(base string) bool {
 	return false
 }
 
-// ParseLine reads and validates a line key. A bare token rate is not a
-// line (it is one of the five rates) and is refused here.
+// TokenRateParts splits a token rate base into its direction (in, out,
+// cached, cache_write_5m, cache_write_1h) and modality ("" for the five
+// bare rates; text, audio, image or video). ok is false when base is not a
+// token rate.
+func TokenRateParts(base string) (dir, modality string, ok bool) {
+	rest, found := strings.CutPrefix(base, "rate_")
+	if !found {
+		return "", "", false
+	}
+	rest, found = strings.CutSuffix(rest, "_nanousd")
+	if !found {
+		return "", "", false
+	}
+	for _, d := range tokenDirs {
+		if rest == d {
+			return d, "", true
+		}
+		if m, ok := strings.CutPrefix(rest, d+"_"); ok {
+			for _, known := range tokenModalities {
+				if m == known {
+					return d, m, true
+				}
+			}
+		}
+	}
+	return "", "", false
+}
+
+// TokenRateBase is the base of a token rate for a direction and modality
+// ("" modality: one of the five bare rates).
+func TokenRateBase(dir, modality string) string {
+	if modality == "" {
+		return "rate_" + dir + "_nanousd"
+	}
+	return "rate_" + dir + "_" + modality + "_nanousd"
+}
+
+// IsUnitBase reports whether base is a unit price base.
+func IsUnitBase(base string) bool {
+	for _, b := range unitBases {
+		if b == base {
+			return true
+		}
+	}
+	return false
+}
+
+// ParseLine reads and validates a line key. A bare token rate (one of the
+// five, no condition) is not a line and is refused here.
 func ParseLine(key string) (Line, error) {
+	l, err := parseKey(key)
+	if err != nil {
+		return l, err
+	}
+	if IsTokenRate(l.Base) && len(l.Conditions) == 0 {
+		return l, fmt.Errorf("%q is a token rate, not a price line", l.Base)
+	}
+	return l, nil
+}
+
+// parseKey reads any price key, the five bare token rates included.
+func parseKey(key string) (Line, error) {
 	base, rest, conditional := strings.Cut(key, "@")
 	l := Line{Base: base, Conditions: map[string]string{}}
-	token := IsTokenRate(base)
-	unit := false
-	for _, b := range unitBases {
-		unit = unit || b == base
-	}
+	_, _, token := TokenRateParts(base)
+	unit := IsUnitBase(base)
 	if !token && !unit {
 		return l, fmt.Errorf("unknown price unit %q", base)
-	}
-	if token && !conditional {
-		return l, fmt.Errorf("%q is a token rate, not a price line", base)
 	}
 	if !conditional {
 		return l, nil
@@ -99,14 +178,12 @@ func ParseLine(key string) (Line, error) {
 			if n, err := strconv.ParseInt(v, 10, 64); err != nil || n <= 0 {
 				return l, fmt.Errorf("prompt_over must be a positive number of tokens")
 			}
+		case token && tokenConditions[k]:
 		case !token && unitConditions[k]:
 		default:
 			return l, fmt.Errorf("condition %q does not apply to %s", k, base)
 		}
 		l.Conditions[k] = v
-	}
-	if token && len(l.Conditions) != 1 {
-		return l, fmt.Errorf("a conditional token rate takes exactly one condition, prompt_over")
 	}
 	if l.Key() != key {
 		return l, fmt.Errorf("conditions must be in alphabetical order: %s", l.Key())
@@ -140,12 +217,14 @@ func (l Line) Key() string {
 // Providers that charge more for long prompts charge the whole request at
 // the higher rates once the prompt passes the threshold; a rate the
 // threshold does not name keeps its ordinary price. With several
-// thresholds the highest one passed applies.
+// thresholds the highest one passed applies. It reads only lines whose
+// sole condition is prompt_over; TokenPrice also weighs service tier,
+// location and modality.
 func (r Rates) ForPrompt(promptTokens int64) Rates {
 	best := int64(0)
 	for key := range r.Lines {
 		l, err := ParseLine(key)
-		if err != nil || !IsTokenRate(l.Base) {
+		if err != nil || !IsTokenRate(l.Base) || len(l.Conditions) != 1 {
 			continue
 		}
 		if n, _ := strconv.ParseInt(l.Conditions[CondPromptOver], 10, 64); promptTokens > n && n > best {

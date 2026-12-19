@@ -31,6 +31,20 @@ func TestAdjustRefusedParam(t *testing.T) {
 	if got := upstreamErrorText([]byte(`{"error":{"message":"bad\n  thing"}}`)); got != "bad thing" {
 		t.Fatalf("error text %q", got)
 	}
+	// Google's shapes (numeric code beside the message, the compatible
+	// endpoint's array, a bare message) and the common string forms.
+	for raw, want := range map[string]string{
+		"{\n \"error\": {\n  \"code\": 400,\n  \"message\": \"Request contains an invalid argument.\",\n  \"status\": \"INVALID_ARGUMENT\"\n }\n}": "Request contains an invalid argument.",
+		`[{"error":{"code":400,"message":"Unhandled generated data mime type: audio/mpeg","status":"INVALID_ARGUMENT"}}]`:                          "Unhandled generated data mime type: audio/mpeg",
+		`{"message":"Unhandled generated data mime type: audio/mpeg","status":"INVALID_ARGUMENT"}`:                                                 "Unhandled generated data mime type: audio/mpeg",
+		`{"error":"model not loaded"}`: "model not loaded",
+		`{"detail":"Not Found"}`:       "Not Found",
+		`not json`:                     "",
+	} {
+		if got := upstreamErrorText([]byte(raw)); got != want {
+			t.Errorf("upstreamErrorText(%.40s) = %q, want %q", raw, got, want)
+		}
+	}
 }
 
 func TestNameAnswers(t *testing.T) {

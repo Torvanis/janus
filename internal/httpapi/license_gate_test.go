@@ -43,6 +43,27 @@ func withBusinessLicense(t *testing.T, h *harness) {
 		Seats: 0, Nodes: 0, Features: license.BusinessFeatures, Exp: &exp, GraceDays: 30, Term: license.TermSubscription})
 }
 
+// withCommunityLicense installs a valid test-signed Community key: the
+// harness default, so tests that are not about licensing see a licensed
+// Community gateway (25 seats, one node, no Business features).
+func withCommunityLicense(t *testing.T, h *harness) {
+	t.Helper()
+	exp := time.Now().Add(365 * 24 * time.Hour)
+	installLicense(t, h, license.Claims{LicenseID: "JNS-COM-TEST", Org: "Test", IssuedTo: "t@t", Edition: license.EditionCommunity,
+		Seats: license.CommunitySeats, Nodes: license.CommunityNodes, Exp: &exp, GraceDays: 30, Term: license.TermSubscription})
+}
+
+// withNoLicense removes every key so the gateway is unlicensed.
+func withNoLicense(t *testing.T, h *harness) {
+	t.Helper()
+	if h.server.License == nil {
+		return
+	}
+	if _, err := h.server.License.Remove(context.Background()); err != nil {
+		t.Fatalf("remove license: %v", err)
+	}
+}
+
 func promote(t *testing.T, h *harness) {
 	t.Helper()
 	if err := h.store.UpdateUser(context.Background(), h.user.ID, store.RoleAdmin, true); err != nil {
@@ -95,7 +116,7 @@ func TestLicenseGateBlocksCreateOnlyWhenExpired(t *testing.T) {
 func TestCommunityCannotEnableBusinessFeature(t *testing.T) {
 	h := newHarness(t)
 	promote(t, h)
-	// No key at all = Community.
+	// The harness runs on a Community key.
 	rec := h.do(http.MethodPost, "/api/v1/admin/scim/tokens", map[string]any{"label": "x"})
 	if rec.Code != http.StatusPaymentRequired {
 		t.Fatalf("scim on community returned %d, want 402: %s", rec.Code, rec.Body.String())
@@ -140,10 +161,13 @@ func TestLicenseAdminEndpoints(t *testing.T) {
 	if lic["edition"] != "business" || lic["status"] != "valid" {
 		t.Fatalf("me.license: %v", lic)
 	}
-	// Remove returns to community.
+	// Remove leaves the gateway unlicensed at Community limits.
 	rec = h.do(http.MethodDelete, "/api/v1/admin/system/license", nil)
-	if rec.Code != http.StatusOK || decodeBody(t, rec)["license"].(map[string]any)["edition"] != "community" {
+	if rec.Code != http.StatusOK {
 		t.Fatalf("delete: %d %s", rec.Code, rec.Body.String())
+	}
+	if lic := decodeBody(t, rec)["license"].(map[string]any); lic["edition"] != "community" || lic["status"] != "unlicensed" || lic["seats"] != float64(license.CommunitySeats) {
+		t.Fatalf("delete: %v", lic)
 	}
 }
 

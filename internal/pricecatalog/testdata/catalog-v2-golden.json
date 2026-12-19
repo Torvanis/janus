@@ -1,0 +1,180 @@
+{
+ "format": "janus-price-catalog/2",
+ "version": "2026.12.18.1",
+ "generated_at": "2026-12-18T00:00:00Z",
+ "publisher": "Janus",
+ "x_future_header": {"comment": "unknown top-level field: ignored"},
+ "entries": [
+  {
+   "provider": "google",
+   "model": "lyria-4",
+   "type": "music",
+   "lines": {"price_item_nanousd@kind=song": 100000000},
+   "source": {"url": "https://ai.google.dev/gemini-api/docs/pricing", "read_at": "2026-12-17"},
+   "note": "per generated song"
+  },
+  {
+   "provider": "google",
+   "model": "lyria-3-pro",
+   "aliases": ["lyria-3.5"],
+   "type": "music",
+   "lines": {"price_item_nanousd@kind=song": 80000000, "price_item_nanousd@kind=clip": 40000000},
+   "source": {"url": "https://ai.google.dev/gemini-api/docs/pricing", "read_at": "2026-12-17"}
+  },
+  {
+   "provider": "google",
+   "model": "gemini-live-x",
+   "type": "realtime",
+   "context_window": 128000,
+   "lines": {
+    "rate_in_nanousd": 500000000,
+    "rate_out_nanousd": 2000000000,
+    "rate_in_audio_nanousd": 3000000000,
+    "rate_in_image_nanousd": 1000000000,
+    "rate_out_audio_nanousd": 12000000000
+   },
+   "source": {"url": "https://ai.google.dev/gemini-api/docs/pricing", "read_at": "2026-12-17"}
+  },
+  {
+   "provider": "openai",
+   "model": "gpt-realtime-x",
+   "type": "realtime",
+   "lines": {
+    "rate_in_nanousd": 4000000000,
+    "rate_out_nanousd": 16000000000,
+    "rate_cached_nanousd": 400000000,
+    "rate_in_audio_nanousd": 32000000000,
+    "rate_out_audio_nanousd": 64000000000,
+    "rate_cached_audio_nanousd": 400000000,
+    "rate_in_text_nanousd": 4000000000
+   },
+   "source": {"url": "https://developers.openai.com/api/docs/pricing", "read_at": "2026-12-17"}
+  },
+  {
+   "provider": "openai",
+   "model": "gpt-tiered",
+   "type": "chat",
+   "lines": {
+    "rate_in_nanousd": 2000000000,
+    "rate_out_nanousd": 8000000000,
+    "rate_cached_nanousd": 500000000,
+    "rate_in_nanousd@tier=priority": 3500000000,
+    "rate_out_nanousd@tier=priority": 14000000000,
+    "rate_in_nanousd@prompt_over=272000": 4000000000,
+    "rate_out_nanousd@prompt_over=272000": 12000000000,
+    "rate_in_nanousd@prompt_over=272000,tier=priority": 7000000000
+   },
+   "modifiers": [
+    {"when": {"tier": "priority"}, "multiply": 2},
+    {"when": {"tier": "private"}, "multiply": 1.4}
+   ],
+   "source": {"url": "https://developers.openai.com/api/docs/pricing", "read_at": "2026-12-17"}
+  },
+  {
+   "provider": "together",
+   "model": "whisper-x",
+   "type": "stt",
+   "lines": {"price_audio_minute_nanousd": 1500000, "price_audio_minute_nanousd@mode=realtime": 3500000},
+   "source": {"url": "https://www.together.ai/pricing", "read_at": "2026-12-17"}
+  },
+  {
+   "provider": "together",
+   "model": "llama-geo",
+   "type": "chat",
+   "lines": {"rate_in_nanousd": 880000000, "rate_out_nanousd": 880000000},
+   "modifiers": [{"when": {"geo": "us"}, "multiply": 1.1}],
+   "source": {"url": "https://www.together.ai/pricing", "read_at": "2026-12-17"}
+  },
+  {
+   "provider": "fireworks",
+   "model": "model-spot",
+   "type": "chat",
+   "lines": {"rate_in_nanousd": 900000000, "rate_out_nanousd": 900000000, "rate_in_nanousd@tier=spot": 450000000, "rate_out_nanousd@tier=spot": 450000000},
+   "source": {"url": "https://fireworks.ai/pricing", "read_at": "2026-12-17"}
+  },
+  {
+   "provider": "perplexity",
+   "model": "sonar-x",
+   "type": "search",
+   "lines": {"rate_in_nanousd": 1000000000, "rate_out_nanousd": 1000000000, "price_ksearch_nanousd": 5000000000},
+   "source": {"url": "https://docs.perplexity.ai/guides/pricing", "read_at": "2026-12-17"}
+  },
+  {
+   "provider": "mistral",
+   "model": "ocr-x",
+   "type": "ocr",
+   "lines": {"price_kpage_nanousd": 1000000000, "price_kpage_nanousd@mode=batch": 500000000},
+   "source": {"url": "https://mistral.ai/pricing", "read_at": "2026-12-17"}
+  },
+  {
+   "provider": "xai",
+   "model": "voice-x",
+   "type": "realtime",
+   "lines": {"price_hour_nanousd": 3000000000, "price_audio_second_nanousd": 50000, "price_audio_second_nanousd@geo=eu": 60000},
+   "source": {"url": "https://docs.x.ai/developers/pricing", "read_at": "2026-12-17"}
+  },
+  {
+   "provider": "newvendor",
+   "model": "hologram-1",
+   "type": "hologram",
+   "lines": {"rate_in_nanousd": 1000000000, "price_hologram_frame_nanousd": 7},
+   "source": {"url": "https://newvendor.example/pricing", "read_at": "2026-12-17", "x_license": "unknown field: ignored"},
+   "x_future_entry_field": true
+  },
+  {
+   "provider": "newvendor",
+   "model": "all-unknown",
+   "type": "chat",
+   "lines": {
+    "price_thought_nanousd": 5,
+    "rate_in_smell_nanousd": 10,
+    "rate_in_nanousd@mood=happy": 3,
+    "price_request_nanousd": 1.5,
+    "price_image_nanousd@size=1024x1024,quality=high": 9
+   },
+   "source": {"url": "https://newvendor.example/pricing", "read_at": "2026-12-17"},
+   "note": "every price is newer than this Janus: the model is unpriced, never free"
+  },
+  {
+   "provider": "newvendor",
+   "model": "modifier-zoo",
+   "type": "chat",
+   "lines": {"rate_in_nanousd": 1000000000, "rate_out_nanousd": 2000000000},
+   "modifiers": [
+    {"kind": "add_nanousd", "when": {"tier": "flex"}, "amount": 5},
+    {"when": {"moon": "full"}, "multiply": 2},
+    {"when": {"tier": "flex"}, "add": 1},
+    {"when": {"geo": "eu", "tier": "private"}, "multiply": 1.5, "x_note": "unknown field: ignored"},
+    {"kind": "multiply", "when": {"geo": "eu"}, "multiply": 1.2}
+   ],
+   "source": {"url": "https://newvendor.example/pricing", "read_at": "2026-12-17"}
+  }
+ ],
+ "defaults": [
+  {
+   "provider": "together",
+   "type": "chat",
+   "lines": {"rate_in_nanousd": 1000000000, "rate_out_nanousd": 1000000000},
+   "modifiers": [{"when": {"tier": "flex"}, "multiply": 0.5}, {"when": {"geo": "us"}, "multiply": 1.25}],
+   "source": {"url": "https://www.together.ai/pricing", "read_at": "2026-12-17"}
+  },
+  {
+   "provider": "google",
+   "type": "music",
+   "lines": {"price_item_nanousd@kind=song": 80000000},
+   "source": {"url": "https://ai.google.dev/gemini-api/docs/pricing", "read_at": "2026-12-17"}
+  },
+  {
+   "provider": "newvendor",
+   "type": "teleport",
+   "lines": {"price_teleport_nanousd": 1},
+   "source": {"url": "https://newvendor.example/pricing", "read_at": "2026-12-17"}
+  },
+  {
+   "provider": "openai",
+   "type": "chat",
+   "lines": {"rate_in_nanousd": 1000000000, "rate_out_nanousd": 4000000000, "rate_in_nanousd@tier=priority,zone=a": 2},
+   "source": {"url": "https://developers.openai.com/api/docs/pricing", "read_at": "2026-12-17"}
+  }
+ ]
+}

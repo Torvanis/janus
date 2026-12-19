@@ -98,6 +98,30 @@ type ChatAdminSettings struct {
 	ExportEnabled     bool `json:"export_enabled"`
 	// PersonalPlans lets people chat with their own connected vendor plans.
 	PersonalPlans bool `json:"personal_plans"`
+	// Features a person can use or set in Chat that an administrator can
+	// turn off for everyone (all on by default). Off wins over the
+	// person's own setting: the server refuses or ignores it and the chat
+	// shows the switch turned off "by your administrator".
+	//
+	// TemporaryEnabled: temporary chats (never listed, deleted when idle).
+	TemporaryEnabled bool `json:"temporary_enabled"`
+	// AttachmentsEnabled: attaching files, pictures, sound and video.
+	AttachmentsEnabled bool `json:"attachments_enabled"`
+	// ResearchEnabled: deep research (many searches, a cited report).
+	ResearchEnabled bool `json:"research_enabled"`
+	// CompareEnabled: one message answered by two or three models.
+	CompareEnabled bool `json:"compare_enabled"`
+	// InstructionsEnabled: a person's own instructions (for every chat
+	// and for one chat). Off: they are not sent and cannot be changed;
+	// the organization's instructions still apply.
+	InstructionsEnabled bool `json:"instructions_enabled"`
+	// EffortEnabled: choosing a thinking effort. Off: every model thinks
+	// at its own default.
+	EffortEnabled bool `json:"effort_enabled"`
+	// WebPages is which web pages chat models may make Janus read
+	// (read_page, deep research). A JANUS_WEB_* variable set when Janus
+	// started wins over the matching field.
+	WebPages ChatWebPages `json:"web_pages"`
 	// OrgInstructions lead every chat's system message (before the user's).
 	OrgInstructions string   `json:"org_instructions"`
 	StarterPrompts  []string `json:"starter_prompts"`
@@ -134,15 +158,22 @@ type ChatAdminSettings struct {
 // exactly the behavior Chat had before administration existed.
 func DefaultChatAdminSettings() ChatAdminSettings {
 	return ChatAdminSettings{
-		Enabled:           true,
-		Access:            ChatAccess{Mode: ChatAccessEveryone, Groups: []string{}, Teams: []string{}, Users: []string{}},
-		TemporaryTTLHours: int(ChatTemporaryTTL / time.Hour),
-		SharesEnabled:     true,
-		ExportEnabled:     true,
-		PersonalPlans:     true,
-		StarterPrompts:    []string{},
-		ToolsOff:          []string{},
-		Models:            map[string]ChatModelSetting{},
+		Enabled:             true,
+		Access:              ChatAccess{Mode: ChatAccessEveryone, Groups: []string{}, Teams: []string{}, Users: []string{}},
+		TemporaryTTLHours:   int(ChatTemporaryTTL / time.Hour),
+		SharesEnabled:       true,
+		ExportEnabled:       true,
+		PersonalPlans:       true,
+		TemporaryEnabled:    true,
+		AttachmentsEnabled:  true,
+		ResearchEnabled:     true,
+		CompareEnabled:      true,
+		InstructionsEnabled: true,
+		EffortEnabled:       true,
+		WebPages:            ChatWebPages{}.normalized(),
+		StarterPrompts:      []string{},
+		ToolsOff:            []string{},
+		Models:              map[string]ChatModelSetting{},
 	}
 }
 
@@ -156,6 +187,7 @@ func (c *ChatAdminSettings) Validate() error {
 		return &ValidationError{Field: "access.mode", Message: "access must be everyone or restricted"}
 	}
 	c.ToolsOff = CleanChatTools(c.ToolsOff)
+	c.WebPages = c.WebPages.normalized()
 	c.ImageModel = strings.TrimSpace(c.ImageModel)
 	c.VideoModel = strings.TrimSpace(c.VideoModel)
 	c.MusicModel = strings.TrimSpace(c.MusicModel)
@@ -282,6 +314,7 @@ func (s *Store) ChatAdminSettings(ctx context.Context) (ChatAdminSettings, error
 			*list = []string{}
 		}
 	}
+	out.WebPages = out.WebPages.normalized()
 	out.UpdatedAt = updated
 	return out, nil
 }
@@ -386,4 +419,39 @@ func (s *Store) ChatLabelsFor(ctx context.Context, subject GrantSubject) (map[st
 		}
 	}
 	return out, nil
+}
+
+// ChatWebPages is the administrator's web page policy for Chat (Admin →
+// Chat → Web pages): the same rules as the JANUS_WEB_* variables, as
+// text. The zero value is the default: the public internet only, on
+// ports 80, 443, 8080 and 8443. Entries are checked by the web reader
+// (websearch.ValidatePageSettings) before they are saved; this only
+// tidies them.
+type ChatWebPages struct {
+	AllowPrivate  bool     `json:"allow_private"`
+	AllowNetworks []string `json:"allow_networks"`
+	DenyNetworks  []string `json:"deny_networks"`
+	AllowDomains  []string `json:"allow_domains"`
+	DenyDomains   []string `json:"deny_domains"`
+	// Ports replaces 80, 443, 8080 and 8443 when set.
+	Ports     []string `json:"ports"`
+	HTTPSOnly bool     `json:"https_only"`
+	// TLSTrust: "" or system, custom, custom-only.
+	TLSTrust string `json:"tls_trust"`
+	// ProxyEnc is the web proxy URL (it may hold a password), as a Cipher
+	// envelope; never sent to the console.
+	ProxyEnc string `json:"proxy_enc,omitempty"`
+}
+
+func (w ChatWebPages) normalized() ChatWebPages {
+	w.AllowNetworks = cleanIDs(w.AllowNetworks)
+	w.DenyNetworks = cleanIDs(w.DenyNetworks)
+	w.AllowDomains = cleanIDs(w.AllowDomains)
+	w.DenyDomains = cleanIDs(w.DenyDomains)
+	w.Ports = cleanIDs(w.Ports)
+	w.TLSTrust = strings.ToLower(strings.TrimSpace(w.TLSTrust))
+	if w.TLSTrust == "system" {
+		w.TLSTrust = ""
+	}
+	return w
 }

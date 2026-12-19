@@ -25,8 +25,9 @@ func lastUpstreamJSON(t *testing.T, h *harness) map[string]any {
 
 // TestChatInstructionsAndEffort: the user's own instructions and the
 // conversation's instructions go first as one system message, the chosen
-// thinking effort goes out as reasoning_effort, and instructions are stored
-// encrypted.
+// thinking effort (the person's setting for every chat; an older client
+// still sends it with the conversation) goes out as reasoning_effort, and
+// instructions are stored encrypted.
 func TestChatInstructionsAndEffort(t *testing.T) {
 	h, sess := chatHarness(t)
 	if rec := h.doAsSession(sess, http.MethodPut, "/api/v1/chat/settings", map[string]any{"instructions": "Answer in British English.", "default_model": "test-model"}); rec.Code != http.StatusOK {
@@ -46,13 +47,15 @@ func TestChatInstructionsAndEffort(t *testing.T) {
 		t.Fatalf("create: %d %s", rec.Code, rec.Body.String())
 	}
 	var conv struct {
-		ID              string `json:"id"`
-		Instructions    string `json:"instructions"`
-		ReasoningEffort string `json:"reasoning_effort"`
+		ID           string `json:"id"`
+		Instructions string `json:"instructions"`
 	}
 	decodeInto(t, rec, &conv)
-	if conv.Instructions != "You are a patient maths tutor." || conv.ReasoningEffort != "high" {
+	if conv.Instructions != "You are a patient maths tutor." {
 		t.Fatalf("created = %+v", conv)
+	}
+	if rec := h.doAsSession(sess, http.MethodGet, "/api/v1/chat/settings", nil); !strings.Contains(rec.Body.String(), `"reasoning_effort":"high"`) {
+		t.Fatalf("effort is the person's setting: %s", rec.Body.String())
 	}
 	sent := chatSend(t, h, sess, conv.ID, map[string]any{"content": "What is 7 x 8?"})
 	chatEvents(t, h, sess, sent["run_id"].(string), "")

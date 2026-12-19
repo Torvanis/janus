@@ -40,10 +40,11 @@ type UnitUse struct {
 	// Base is the price line base that prices it (LineImage, …).
 	Base string
 	// Quantity is in the unit's natural measure: images, seconds,
-	// minutes, characters, pages, requests.
+	// minutes, characters, pages, requests, items, searches, hours.
 	Quantity float64
 	// Attrs are the request's attributes a line's conditions match
-	// (quality, size, resolution, audio).
+	// (quality, size, resolution, audio, mode, kind; tier and geo from
+	// WithConditions).
 	Attrs map[string]string
 	// Source is MeasureResponse, MeasureRequest or MeasureDefault.
 	Source string
@@ -61,6 +62,10 @@ var unitMeasure = map[string]struct {
 	LineCharacters:  {"character", 1_000_000},
 	LinePages:       {"page", 1_000},
 	LineRequest:     {"request", 1},
+	LineItem:        {"item", 1},
+	LineAudioSecond: {"audio_second", 1},
+	LineSearches:    {"search", 1_000},
+	LineHour:        {"hour", 1},
 }
 
 // Unit is the natural measure Quantity counts ("image", "character", …),
@@ -79,4 +84,22 @@ func (r Rates) PriceUnit(u UnitUse) (nano int64, key string, ok bool) {
 		return 0, "", false
 	}
 	return int64(math.Round(u.Quantity * float64(price) / m.per)), key, true
+}
+
+// WithConditions returns u with the request's billing conditions (tier,
+// geo: TokenCounts.Conditions) added to its attributes; an attribute the
+// measurement already set is kept.
+func (u UnitUse) WithConditions(conds map[string]string) UnitUse {
+	if len(conds) == 0 {
+		return u
+	}
+	attrs := make(map[string]string, len(u.Attrs)+len(conds))
+	for k, v := range conds {
+		attrs[k] = v
+	}
+	for k, v := range u.Attrs {
+		attrs[k] = v
+	}
+	u.Attrs = attrs
+	return u
 }

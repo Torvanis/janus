@@ -3,7 +3,7 @@ import { cleanup, render, screen, waitFor, within } from '@testing-library/react
 import userEvent from '@testing-library/user-event';
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
 import { api } from '../../lib/api';
-import { PriceCatalogCard, type PriceCatalogStatus } from './PriceCatalogCard';
+import { newerJanusText, PriceCatalogCard, type PriceCatalogStatus } from './PriceCatalogCard';
 
 vi.mock('../../lib/api', async (original) => ({
   ...(await original<typeof import('../../lib/api')>()),
@@ -126,4 +126,35 @@ it('explains offline mode', async () => {
   renderCard();
   expect(await screen.findByText(/Offline mode \(JANUS_OFFLINE\) keeps the refresh off/)).toBeTruthy();
   expect((screen.getByLabelText('Refresh the price catalog daily') as HTMLInputElement).disabled).toBe(true);
+});
+
+it('says when the catalog holds prices that need a newer Janus, without calling it an error', async () => {
+  const base = status();
+  vi.mocked(api.get).mockResolvedValue({
+    ...base,
+    catalog: base.catalog && {
+      ...base.catalog,
+      format: 'janus-price-catalog/2',
+      origin: 'downloaded',
+      url: 'https://janusedge.com/pricing/catalog-v2.json',
+      not_understood: { count: 3, samples: ['newvendor/x: price_warp_nanousd'] },
+    },
+  });
+  renderCard();
+  const note = await screen.findByTestId('price-catalog-not-understood');
+  expect(note.textContent).toBe('3 prices in this catalog need a newer Janus. Update Janus to use them.');
+  expect(note.className).toContain('banner-info');
+  expect(screen.queryByRole('alert')).toBeNull();
+});
+
+it('shows nothing about newer prices when the catalog has none (or the server is older)', async () => {
+  vi.mocked(api.get).mockResolvedValue(status());
+  renderCard();
+  await screen.findByTestId('price-catalog-in-use');
+  expect(screen.queryByTestId('price-catalog-not-understood')).toBeNull();
+});
+
+it('words the count in plain English', () => {
+  expect(newerJanusText(1)).toBe('1 price in this catalog needs a newer Janus. Update Janus to use it.');
+  expect(newerJanusText(1200)).toBe('1,200 prices in this catalog need a newer Janus. Update Janus to use them.');
 });

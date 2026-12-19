@@ -429,8 +429,8 @@ func TestAudioSeconds(t *testing.T) {
 		t.Errorf("text = %v", s)
 	}
 	b64 := `{"choices":[{"message":{"audio":{"data":"` + base64Std(wavOf(3)) + `","format":"wav"}}}]}`
-	if s := replySoundSeconds("/v1/chat/completions", []byte(b64)); s != 3 {
-		t.Errorf("music reply = %v", s)
+	if s, n := replySound("/v1/chat/completions", []byte(b64)); s != 3 || n != 1 {
+		t.Errorf("music reply = %v s, %d tracks", s, n)
 	}
 }
 

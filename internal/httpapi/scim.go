@@ -543,7 +543,7 @@ func (s *Server) scimResources(w http.ResponseWriter, r *http.Request, kind, id 
 }
 
 // scimReactivationSeatCheck refuses to turn a disabled account active when no
-// licensed seat is free. Admins and bootstrap admins are exempt, as at sign-in.
+// licensed seat is free. Only the bootstrap admin is exempt, as at sign-in.
 func (s *Server) scimReactivationSeatCheck(ctx context.Context, id string, body map[string]any) error {
 	active := true
 	for key, value := range body {
@@ -557,7 +557,7 @@ func (s *Server) scimReactivationSeatCheck(ctx context.Context, id string, body 
 		return nil
 	}
 	user, err := s.Store.UserByID(ctx, id)
-	if err != nil || user.IsActive || user.IsAdmin() || s.isBootstrapAdmin(user.Email) {
+	if err != nil || user.IsActive || s.isBootstrapAdmin(user.Email) {
 		return nil
 	}
 	return s.checkSeatAvailableFor(ctx, user.ID)

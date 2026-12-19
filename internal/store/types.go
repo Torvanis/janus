@@ -165,6 +165,11 @@ type Upstream struct {
 	// AllowUntrustedTLS skips TLS certificate verification for this
 	// upstream's host. Refused by the FIPS edition and the STIG profile.
 	AllowUntrustedTLS bool `json:"allow_untrusted_tls"`
+	// BillingConditions are how this account is billed when the
+	// provider's responses cannot say so (tier=spot, tier=private,
+	// geo=us): price lines and catalog modifiers naming them apply to its
+	// requests. A tier or location a response reports wins.
+	BillingConditions map[string]string `json:"billing_conditions,omitempty"`
 
 	encryptedKey string
 }
@@ -233,6 +238,9 @@ type Model struct {
 	// Janus price catalog (prices the provider publishes through its API
 	// still apply over it). Editing a price turns it off.
 	CatalogAligned bool `json:"catalog_aligned"`
+	// BillingConditions are this model's own billing conditions
+	// (tier=private, geo=us), overriding its upstream's per condition.
+	BillingConditions map[string]string `json:"billing_conditions,omitempty"`
 
 	RateEffectiveFrom time.Time `json:"rate_effective_from"`
 	DiscoveredAt      time.Time `json:"discovered_at"`
@@ -860,12 +868,31 @@ type UsageEvent struct {
 	QuotaHoldRef    string  `json:"-"`
 	MediaJobStarted bool    `json:"-"`
 	SoundSeconds    float64 `json:"-"`
+	// MusicReply marks a buffered reply from a music model (Lyria) whose
+	// tracks Janus counted: MusicTracks of them, 0 when the provider
+	// blocked the prompt. Neither is stored.
+	MusicReply  bool `json:"-"`
+	MusicTracks int  `json:"-"`
 	// Measured is the measurement the proxy took, priced by applyUsage;
 	// StatusCheck marks a request that only asked how a provider job is
 	// going. Neither is stored.
 	Measured       *usage.UnitUse `json:"-"`
 	StatusCheck    bool           `json:"-"`
 	BilledOnResult bool           `json:"-"`
+	// BillingConditions are the request's billing conditions (tier, geo)
+	// that price lines and catalog modifiers match: set before applyUsage
+	// from what Janus knows about the upstream and model, then joined by
+	// what the response says (adapter.Usage.BillingConditions, which wins).
+	// Not stored.
+	BillingConditions map[string]string `json:"-"`
+	// BillingConditionSources says where each of BillingConditions came
+	// from before the response was read (ConditionFromUpstream,
+	// ConditionFromModel). Not stored.
+	BillingConditionSources map[string]string `json:"-"`
+	// BillingDetail is what was billed beyond plain text tokens (modality
+	// slices, conditions, searches); nil when nothing more. Stored as JSON
+	// in billing_detail.
+	BillingDetail *BillingDetail `json:"billing_detail,omitempty"`
 	// CostNano is the request's cost in nano-USD, computed once at recording
 	// time. In local-only mode (JANUS_LOCAL_ONLY) cost tracking is off and
 	// new events record 0 here; the column and any historical values are kept

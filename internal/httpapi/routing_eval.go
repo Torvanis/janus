@@ -710,19 +710,38 @@ func adjustRefusedParam(body, refusal []byte) ([]byte, bool) {
 }
 
 // upstreamErrorText is a short, single-line form of an upstream error body
-// for evaluation results (never the request or answers).
+// for evaluation results and Chat's tool activity (never the request or
+// answers). It reads {"error":{"message":…}} (Google sends its numeric code
+// beside it, and its OpenAI-compatible endpoint wraps the body in an
+// array), a bare {"message":…}, {"error":"…"} and {"detail":"…"}.
 func upstreamErrorText(raw []byte) string {
+	raw = bytes.TrimSpace(raw)
+	if bytes.HasPrefix(raw, []byte("[")) {
+		var list []json.RawMessage
+		if json.Unmarshal(raw, &list) == nil && len(list) > 0 {
+			raw = list[0]
+		}
+	}
 	var e struct {
-		Error struct {
-			Message string `json:"message"`
-		} `json:"error"`
-		Message string `json:"message"`
+		Error   json.RawMessage `json:"error"`
+		Message string          `json:"message"`
+		Detail  json.RawMessage `json:"detail"`
 	}
 	msg := ""
 	if json.Unmarshal(raw, &e) == nil {
-		msg = e.Error.Message
-		if msg == "" {
+		var inner struct {
+			Message string `json:"message"`
+		}
+		var text string
+		switch {
+		case json.Unmarshal(e.Error, &inner) == nil && inner.Message != "":
+			msg = inner.Message
+		case json.Unmarshal(e.Error, &text) == nil && text != "":
+			msg = text
+		case e.Message != "":
 			msg = e.Message
+		case json.Unmarshal(e.Detail, &text) == nil:
+			msg = text
 		}
 	}
 	return truncate(strings.Join(strings.Fields(msg), " "), 200)

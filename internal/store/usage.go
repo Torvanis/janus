@@ -20,7 +20,7 @@ const usageColumns = `id, created_at, user_id, service_token_id, token_id, team_
 	secgw_action, secgw_violations, subscription_id, reasoning_adjustment, pool_reason, pool_attempts,
 	classifier_ms, classifier_calls, classification, managed_model_id, route_reason, served_managed_model_id,
 	chat_message_id, chat_subcall, billed_unit, billed_quantity, billed_line, estimated_cost_nanousd,
-	media_kind, media_count, media_seconds`
+	media_kind, media_count, media_seconds, billing_detail`
 
 // InsertUsageEvent appends a metering record with the team context admitted
 // for the request (empty = Personal). The current roster is never consulted,
@@ -71,7 +71,7 @@ func usageArgsRaw(e *UsageEvent) []any {
 		e.SecgwAction, e.SecgwViolations, e.SubscriptionID, e.ReasoningAdjustment, e.PoolReason, e.PoolAttempts,
 		e.ClassifierMs, e.ClassifierCalls, e.Classification, e.ManagedModelID, e.RouteReason, e.ServedManagedModelID,
 		e.ChatMessageID, boolInt(e.ChatSubcall), e.BilledUnit, e.BilledQuantity, e.BilledLine, nullableInt64(e.EstimatedCostNano),
-		e.MediaKind, e.MediaCount, e.MediaSeconds}
+		e.MediaKind, e.MediaCount, e.MediaSeconds, billingDetailText(e.BillingDetail)}
 }
 
 // nullableInt64 stores a nil pointer as SQL NULL.
@@ -188,6 +188,7 @@ func scanUsage(scan func(...any) error) (*UsageEvent, error) {
 	var created string
 	var streaming, violated, subcall int
 	var estimate sql.NullInt64
+	var billingDetail string
 	if err := scan(&e.ID, &created, &e.UserID, &e.ServiceTokenID, &e.TokenID, &e.TeamIDs, &e.UpstreamID, &e.ModelID, &e.ModelName,
 		&e.RequestedModelName, &e.EndpointPath, &e.HTTPMethod, &e.Modality, &streaming, &e.RequestBytes, &e.ResponseBytes,
 		&e.AttachmentCount, &e.TokensIn, &e.TokensOut, &e.TokensCached, &e.TokensCacheWrite5m, &e.TokensCacheWrite1h,
@@ -198,9 +199,10 @@ func scanUsage(scan func(...any) error) (*UsageEvent, error) {
 		&e.SecgwAction, &e.SecgwViolations, &e.SubscriptionID, &e.ReasoningAdjustment, &e.PoolReason, &e.PoolAttempts,
 		&e.ClassifierMs, &e.ClassifierCalls, &e.Classification, &e.ManagedModelID, &e.RouteReason, &e.ServedManagedModelID,
 		&e.ChatMessageID, &subcall, &e.BilledUnit, &e.BilledQuantity, &e.BilledLine, &estimate,
-		&e.MediaKind, &e.MediaCount, &e.MediaSeconds); err != nil {
+		&e.MediaKind, &e.MediaCount, &e.MediaSeconds, &billingDetail); err != nil {
 		return nil, err
 	}
+	e.BillingDetail = readBillingDetail(billingDetail)
 	if estimate.Valid {
 		e.EstimatedCostNano = &estimate.Int64
 	}

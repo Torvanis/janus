@@ -81,6 +81,9 @@ type metadataState struct {
 	// from before the setting existed); DecideCatalogAlignment settles it
 	// without changing a price.
 	CatalogAligned *bool `json:"catalog_aligned,omitempty"`
+	// BillingConditions override the upstream's billing conditions for
+	// this model, per condition (Model.BillingConditions).
+	BillingConditions map[string]string `json:"billing_conditions,omitempty"`
 }
 
 // metadataDay is how source dates are written: a UTC calendar day.
@@ -154,6 +157,7 @@ func isFixedMetadataField(key string) bool {
 
 func (m *Model) resolveMetadata() {
 	m.CatalogAligned = m.metadataState.CatalogAligned != nil && *m.metadataState.CatalogAligned
+	m.BillingConditions = m.metadataState.BillingConditions
 	m.Metadata = map[string]MetadataField{}
 	m.MetadataWarnings = append([]string{}, m.metadataState.Warnings...)
 	for _, key := range m.metadataKeys() {
@@ -208,6 +212,10 @@ type ModelPatch struct {
 	// switch. Turning it on is ResetModelPricesToCatalog; a patch that
 	// sets a price turns it off by itself.
 	CatalogAligned *bool
+	// BillingConditions, when not nil, replaces the model's own billing
+	// conditions (validated with usage.CleanBillingConditions; an empty
+	// map clears them, so the upstream's apply).
+	BillingConditions *map[string]string
 }
 
 func (s *Store) PatchModel(ctx context.Context, id string, patch ModelPatch) error {
@@ -301,6 +309,13 @@ func (s *Store) updateModelMetadata(ctx context.Context, id string, patch ModelP
 			if v && m.metadataState.hasAdminPrices() {
 				return &ValidationError{Field: "catalog_aligned", Message: "A model with prices set by an administrator follows the Janus price catalog only after a reset to it"}
 			}
+		}
+		if patch.BillingConditions != nil {
+			clean, err := usage.CleanBillingConditions(*patch.BillingConditions)
+			if err != nil {
+				return &ValidationError{Field: "billing_conditions", Message: err.Error()}
+			}
+			m.metadataState.BillingConditions = clean
 		}
 		if automatic != nil {
 			automatic(&m.metadataState)

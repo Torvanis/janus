@@ -1,5 +1,41 @@
 # Changelog
 
+## [2026.12.2] — 2026-12-19
+
+### Added
+
+- **Price catalog format 2.** Janus reads `https://janusedge.com/pricing/catalog-v2.json` first (and `catalog.json` only while format 2 is not published) and can price audio, image and video tokens at their own rates, service tiers and locations, music per song, per-second audio, searches, hours and percentage surcharges (for example Private Inference at ×1.4). The catalog is read forward-compatibly: prices this Janus cannot read are skipped and counted, never an error, and the Price catalog card says how many need a newer Janus. A model whose every price is unreadable stays unpriced rather than billed at $0. A format 2 file that fails its signature is an error, never a reason to fall back; a catalog URL you set is fetched exactly as given.
+- **Audio, image and video tokens, service tiers and searches are measured.** Janus reads the per-modality token details providers report (OpenAI-shaped APIs including Responses, image and transcription usage; Gemini and Vertex native) and the service tier or location a response states (OpenAI `service_tier`, Anthropic service tier, fast mode and `inference_geo`, Bedrock `serviceTier`), and bills each part at its own rate, falling back to the plain rate when a model has none. Hosted web searches the response counts are billed at the model's `price_ksearch_nanousd` line, else the provider's built-in fee, else recorded as not priced. A request with no such parts or conditions bills exactly as before.
+- **Billing conditions on upstreams and models.** Administration → Gateway → Upstreams → Edit and Models → Edit have a Billing conditions block (Service tier, Region) for an account billed differently that its responses cannot say (Spot, Private Inference, a US-only region). The model's setting wins over the upstream's, and what the response says wins over both. Invalid values are refused before anything is saved; changes are audited.
+- **The request log shows what a request was billed as.** A request's details list each priced part with its tokens, rate and price line (Billed as), the billing conditions in force and where each came from, and searches with their cost.
+- **Janus Chat settings are per person, and administrators can turn every one off.** The tool switches (Read web pages and every other tool) and the thinking level are now your own settings for all your chats, new and existing (temporary chats too), instead of one chat at a time. Administration → Chat → General → What people can use turns off, for everyone, attaching files, deep research, Compare, temporary chats, people's own instructions and the thinking choice, as well as any tool; Chat shows such a switch as "Turned off by your administrator" and Janus refuses it. A person's saved choice comes back when the administrator turns it on again.
+- **Web page rules are edited in the console and apply live.** Administration → Chat → Web pages sets the rules for Chat's web page reader (private networks, allowed and blocked networks and sites, ports, HTTPS only, trusted certificates, proxy) without a restart; every replica applies a change within seconds. A `JANUS_WEB_*` variable set at startup still wins and shows its field locked. Loopback, link-local and cloud metadata addresses can never be opened, whatever is allowed. The proxy password is stored encrypted and never shown.
+
+### Changed
+
+- **A license key is now required.** With no key installed Janus is unlicensed: everything configured keeps running (proxying, sign-in, guardrails, quotas, reports), but creating new items (tokens, models, upstreams, quotas, rules, teams, schedules and the rest) answers 402 `license.required`, and every page shows a banner that cannot be dismissed until a key is installed. The Community key is free at https://janusedge.com/download#community-key. Installing a key and first-run setup are never blocked, and `/readyz` and `/healthz` are unaffected.
+- **Administrators use license seats.** Members of an administrator group and administrator accounts created in advance need a free seat at their first sign-in (and when turned back on) like everyone else. Only the bootstrap administrator (`JANUS_BOOTSTRAP_ADMIN_EMAILS`, or the administrator created by first-run setup) can always sign in, so someone can always fix the license.
+- **The node limit is enforced.** The earliest-started replicas, up to the key's node count (Community: one), are licensed. A replica outside that set keeps serving for 15 minutes, so rolling updates are unaffected, and then stops: `/readyz` answers 503 with `reason: license_node_limit`, the API and proxy answer 503 `license.node_limit`, and the log has one warning. `/healthz`, sign-in and the License & updates page keep answering on it. When a licensed replica stops, the next one takes its slot.
+- **Helm chart: one replica by default, HA within the key's node count.** The chart keeps `replicaCount: 1`, what the Community key covers, with a PodDisruptionBudget of `maxUnavailable: 1` when it runs more than one replica. High availability (2 or more replicas) is an explicit setting for Business keys, within the key's node count. The chart README and values now say that a license key is required.
+- **Music is metered per song.** Each Google Lyria track is one item of kind song with its real length, billed by the model's `price_item_nanousd@kind=song` line or, without one, recorded as measured with no price set (listed on the System page). A prompt the provider refused counts no track and is not billable. Previously each track was recorded at $0 and a refused prompt counted as a 30-second track.
+- **Upgrading from 2026.12.1 runs migrations 0107 and 0108** (`0107_billing_conditions`: a `billing_conditions` column on upstreams and `billing_detail` on usage events; `0108_chat_user_prefs`: tool switches and thinking level on each person's chat settings). No environment variables were added, renamed or removed. **Read before upgrading:**
+  - **An install without a license key becomes locked for new items** until a key is installed (the Community key is free at https://janusedge.com/download#community-key). Nothing configured stops working.
+  - **Administrators now use seats.** If administrators were what kept you under the seat count, a new administrator's first sign-in can now be refused; only the bootstrap administrator is exempt.
+  - **The node limit is enforced.** A Community or keyless install running 2 or more replicas keeps one replica serving after 15 minutes: scale to one, or install a key with more nodes.
+  - **Helm: the chart default is one replica.** Business HA installs set `replicaCount: 2` or more explicitly, within the key's node count; a Community install keeps `replicaCount: 1`.
+  - Chat: each person's tool switches and thinking level start from the defaults (everything on); switches, thinking levels and image-model choices made on single chats before the upgrade are not carried over (the old values stay in the database, unread).
+
+### Fixed
+
+- Janus Chat said "the music model sent no track" when Google's content filter refused a music prompt (usually one that names a real artist or song). The Create music step now says the filter blocked it and how to reword it, and the model is told the same so it can retry. A Gemini reply the filter blocked ends with `finish_reason: content_filter` and Google's reason in `message.refusal`, buffered and streamed. Provider errors in Chat's activity are shown in words instead of raw JSON (`{`).
+- Janus Chat music on Lyria failed with 503 `upstream.unavailable` after 30 seconds: Lyria sends nothing until the whole track is made, and the call had the text first-byte limit. Music model calls now wait like other media, still bounded by the total upstream timeout.
+- The request log said "1 tokens" for a one-token part under Billed as; it now says "1 token".
+- With no license key installed, the License card's over-the-limit warnings said "this key covers 1"; they now name the Community limits ("Community allows 1 node", "Community allows 25 seats").
+
+### Security
+
+- **Vite 6.4.6** (GHSA-p4f5-76q4-ffq7, critical, in the Vite development server). Build tool only: the gateway image never runs it.
+
 ## [2026.12.1] — 2026-12-15
 
 ### Added

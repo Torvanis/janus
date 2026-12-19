@@ -335,14 +335,14 @@ func run() error {
 	// Chat's web-page reads: the JANUS_WEB_* policy. custom and custom-only
 	// trust read the shared trust store above (so DoD roots, mounted and
 	// uploaded certificates apply), and every handshake runs the
-	// revocation check.
-	webPolicy, err := websearch.ParsePagePolicy(os.Getenv, cfg.CABundlePath)
-	if err != nil {
+	// revocation check. Administrators edit the same rules under
+	// Administration → Chat → Web pages (applied live); a variable set
+	// here wins over its field there.
+	if err := websearch.ConfigurePageEnv(os.Getenv, cfg.CABundlePath); err != nil {
 		return err
 	}
-	websearch.SetPagePolicy(webPolicy)
-	if s := webPolicy.Summary(); s["default"] != true {
-		logger.Info("chat web page policy", "policy", s)
+	if s := websearch.CurrentPagePolicy().Summary(); s["default"] != true {
+		logger.Info("chat web page policy (JANUS_WEB_*)", "policy", s, "locked_fields", websearch.PageLocks())
 	}
 	if cfg.DatabaseURLDefaulted {
 		// JANUS_DATABASE_URL was unset, so the gateway is about to run on the
@@ -580,6 +580,7 @@ func run() error {
 		Alerts:       alerts,
 		Discovery:    discoverySvc,
 		License:      licenseMgr,
+		Nodes:        license.NewNodeGate(logger),
 		LicenseSync:  licenseSync,
 		Updates:      updater,
 		PriceCatalog: priceCatalog,
@@ -642,7 +643,7 @@ func run() error {
 	jobs.StartQuotaCheckpoint(ctx, &wg, quotaEngine, cfg.QuotaCheckpointEvery, logger)
 	jobs.StartTroubleshootRetention(ctx, &wg, server.Troubleshoot, jobs.TroubleshootRetentionInterval, logger)
 	jobs.StartSecgwRetention(ctx, &wg, db, jobs.SecgwRetentionInterval, logger)
-	jobs.StartInstanceHeartbeat(ctx, &wg, db, server.RateLimits, jobs.NewInstanceID(), logger, jobs.WithLicensedNodes(func() int { return licenseMgr.State().Nodes }))
+	jobs.StartInstanceHeartbeat(ctx, &wg, db, server.RateLimits, jobs.NewInstanceID(), logger, jobs.WithLicensedNodes(func() int { return licenseMgr.State().Nodes }), jobs.WithNodeGate(server.Nodes))
 	server.StartSubscriptionChecks(ctx, &wg)
 	// The worker hands a running report back to the queue on shutdown, so
 	// another replica starts it at once.

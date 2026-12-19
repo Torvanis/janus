@@ -7,17 +7,20 @@ import (
 	"fmt"
 	"strings"
 	"time"
+
+	"github.com/torvanis/janus/internal/usage"
 )
 
-const upstreamColumns = `id, name, adapter_type, base_url, api_key_encrypted, api_key_mask, enabled, last_check_at, last_error, last_latency_ms, created_at, allow_untrusted_tls`
+const upstreamColumns = `id, name, adapter_type, base_url, api_key_encrypted, api_key_mask, enabled, last_check_at, last_error, last_latency_ms, created_at, allow_untrusted_tls, billing_conditions`
 
 func scanUpstream(scan func(...any) error) (*Upstream, error) {
 	var u Upstream
 	var enabled, untrusted int
-	var lastCheck, created string
-	if err := scan(&u.ID, &u.Name, &u.AdapterType, &u.BaseURL, &u.encryptedKey, &u.APIKeyMask, &enabled, &lastCheck, &u.LastError, &u.LastLatencyMs, &created, &untrusted); err != nil {
+	var lastCheck, created, conditions string
+	if err := scan(&u.ID, &u.Name, &u.AdapterType, &u.BaseURL, &u.encryptedKey, &u.APIKeyMask, &enabled, &lastCheck, &u.LastError, &u.LastLatencyMs, &created, &untrusted, &conditions); err != nil {
 		return nil, err
 	}
+	u.BillingConditions = usage.ParseConditions(conditions)
 	u.Enabled = enabled == 1
 	u.AllowUntrustedTLS = untrusted == 1
 	u.HasAPIKey = u.encryptedKey != ""

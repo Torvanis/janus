@@ -1,9 +1,9 @@
 # Janus Edge Helm chart
 
-Chart **2026.12.1**, application **2026.12.1**. From 2026.11.2 the chart is
+Chart **2026.12.2**, application **2026.12.2**. From 2026.11.2 the chart is
 versioned with Janus (`YEAR.MONTH.RELEASE_NUMBER`; earlier charts were
 `0.1.x`/`0.2.x`). The default public gateway
-image is pinned to the multiarchitecture digest of `ghcr.io/torvanis/janus:2026.12.1`.
+image is pinned to the multiarchitecture digest of `ghcr.io/torvanis/janus:2026.12.2`.
 A nonempty `image.digest` takes precedence over `image.tag`; clear the digest
 explicitly when selecting a different tag.
 
@@ -13,11 +13,28 @@ chart's name: rendered resource names and labels are still `janus`, so
 `helm upgrade` of a release installed from the old chart keeps working when you
 point it at the new file.
 
+## License key (required)
+
+Janus needs a license key. The Community key is free at
+<https://janusedge.com/download#community-key>; install it after the first
+sign-in under Administration → Settings → License & updates, or supply it with
+`license.existingSecret`. Without a key the gateway is unlicensed: everything
+configured keeps running, but creating new items is paused (402
+`license.required`) and every page shows a banner.
+
+Run no more replicas than the key's node count. **Community covers one node,
+which is the chart default (`replicaCount: 1`).** For Business HA set
+`replicaCount: 2` or more, within the key's node count. The licensed pods are
+the ones that started first; any other pod keeps serving for 15 minutes and
+then turns unready (`/readyz` 503, `"reason": "license_node_limit"`) and
+answers 503 `license.node_limit` until a slot frees up or a key with more nodes
+is installed. `nodes: 0` keys are unlimited.
+
 ## FIPS edition
 
 The Janus FIPS edition image is `ghcr.io/torvanis/janus:<version>-fips`
 (Business; PostgreSQL only). Select it with
-`--set image.tag=2026.12.1-fips --set image.digest=`, or set `image.digest` to
+`--set image.tag=2026.12.2-fips --set image.digest=`, or set `image.digest` to
 that image's digest. Its offline archives are
 `janus-fips-container-image-<version>-linux-<arch>.tar`.
 
@@ -30,11 +47,11 @@ can reach your private registry, push it there, and set `image.repository`
 (and clear `image.digest`, or set it to the digest your registry reports):
 
 ```bash
-podman load -i janus-container-image-2026.12.1-linux-amd64.tar   # or: docker load -i …
-podman tag ghcr.io/torvanis/janus:2026.12.1 registry.example.internal/janus:2026.12.1
-podman push registry.example.internal/janus:2026.12.1
-helm upgrade --install janus ./janus-helm-chart-2026.12.1.tgz --namespace janus \
-  --set image.repository=registry.example.internal/janus --set image.tag=2026.12.1 \
+podman load -i janus-container-image-2026.12.2-linux-amd64.tar   # or: docker load -i …
+podman tag ghcr.io/torvanis/janus:2026.12.2 registry.example.internal/janus:2026.12.2
+podman push registry.example.internal/janus:2026.12.2
+helm upgrade --install janus ./janus-helm-chart-2026.12.2.tgz --namespace janus \
+  --set image.repository=registry.example.internal/janus --set image.tag=2026.12.2 \
   --set image.digest= …
 ```
 
@@ -54,23 +71,23 @@ inside kind), pods stay in `ImagePullBackOff`.
 Preload the image and select it by tag instead:
 
 ```bash
-podman pull ghcr.io/torvanis/janus:2026.12.1       # or: docker pull …
-kind load docker-image ghcr.io/torvanis/janus:2026.12.1 --name <cluster>
-# podman: podman save ghcr.io/torvanis/janus:2026.12.1 -o janus.tar && kind load image-archive janus.tar --name <cluster>
-# or use the release's janus-container-image-2026.12.1-linux-<arch>.tar: kind load image-archive <file> --name <cluster>
+podman pull ghcr.io/torvanis/janus:2026.12.2       # or: docker pull …
+kind load docker-image ghcr.io/torvanis/janus:2026.12.2 --name <cluster>
+# podman: podman save ghcr.io/torvanis/janus:2026.12.2 -o janus.tar && kind load image-archive janus.tar --name <cluster>
+# or use the release's janus-container-image-2026.12.2-linux-<arch>.tar: kind load image-archive <file> --name <cluster>
 ```
 
 ```yaml
 # values-kind.yaml (evaluation only)
 image:
   repository: ghcr.io/torvanis/janus
-  tag: "2026.12.1"
+  tag: "2026.12.2"
   digest: ""              # select by tag: no registry lookup needed
   pullPolicy: Never       # or IfNotPresent: use the preloaded image, never pull
 ```
 
 ```bash
-helm upgrade --install janus ./janus-helm-chart-2026.12.1.tgz --namespace janus --create-namespace \
+helm upgrade --install janus ./janus-helm-chart-2026.12.2.tgz --namespace janus --create-namespace \
   -f values-kind.yaml …   # plus the Secrets from "First installation" below
 ```
 
@@ -323,7 +340,9 @@ Be honest about the remaining single points of failure:
 - A primary failover takes a few seconds; requests that write to the database in
   that window can fail and should be retried by the client.
 - Each gateway replica counts as a licensed node: Community covers one node,
-  Business up to three nodes per instance (see COMMERCIAL-TERMS.md).
+  Business up to three nodes per instance (see COMMERCIAL-TERMS.md). Set
+  `replicaCount` within the key's node count: a pod outside it turns unready
+  15 minutes after it starts (`/readyz` reason `license_node_limit`).
 - With `replicaCount > 1` and bundled PostgreSQL, the chart renders but NOTES
   warns that the gateway is redundant and the database is not.
 
@@ -390,8 +409,8 @@ See `values.yaml` and `values.schema.json` for the complete interface.
 |---|---|
 | `fullnameOverride`, `nameOverride` | Stable resource naming; set before first install |
 | `imagePullSecrets` | Existing registry credential Secret references |
-| `replicaCount` | Gateway replicas; default 1; check license entitlement before scaling |
-| `license.existingSecret`, `license.key` | Optional license file mounted read-only; no key supplied by chart |
+| `replicaCount` | Gateway replicas; default 1 (Community covers one node); Business HA: 2 or more, within the key's node count |
+| `license.existingSecret`, `license.key` | License file mounted read-only (optional: the key can be installed in the UI). A key is required; the chart supplies none |
 | `resources`, `postgresql.resources` | Separate gateway/database sizing |
 | `nodeSelector`, `tolerations`, `affinity` | Gateway scheduling; these do not configure PostgreSQL scheduling |
 | `podDisruptionBudget`, `topologySpread`, `topologySpreadConstraints`, `lifecycle.preStopSleepSeconds`, `shutdown.delaySeconds`, `shutdown.graceSeconds`, `terminationGracePeriodSeconds` | Gateway HA settings; see [High availability with CloudNativePG](#high-availability-with-cloudnativepg) |

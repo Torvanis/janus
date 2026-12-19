@@ -111,6 +111,18 @@ type TokenCounts struct {
 	Cached       int64
 	CacheWrite5m int64
 	CacheWrite1h int64
+
+	// Modalities are the parts of the counts above that were audio, image
+	// or video (keys SliceAudio, SliceImage, SliceVideo); the rest is text.
+	// TokenPrice bills each slice at that modality's rates
+	// (rate_in_audio_nanousd, …), falling back to the bare rates. Nil when
+	// the provider did not break its usage down: every token is text.
+	Modalities map[string]TokenSlice
+	// Conditions are the request's billing conditions that token rates and
+	// unit lines may name: CondTier (the service tier the provider used or
+	// the upstream is set to) and CondGeo (where it ran). Nil when none is
+	// known: only lines without those conditions apply.
+	Conditions map[string]string
 }
 
 // ComputeCostAll prices one request in nano-USD across all five billing
@@ -135,24 +147,19 @@ type TokenCounts struct {
 // integer and truncating, which biases cost very slightly downward — never
 // upward — so the gateway can never over-report spend.
 func ComputeCostAll(t TokenCounts, r Rates) int64 {
+	return costNumerator(TokenSlice{In: t.In, Out: t.Out, Cached: t.Cached, CacheWrite5m: t.CacheWrite5m, CacheWrite1h: t.CacheWrite1h}, r) / TokensPerRateUnit
+}
+
+// costNumerator is ComputeCostAll before its division: the sum of each
+// part's tokens times its per-million rate.
+func costNumerator(t TokenSlice, r Rates) int64 {
 	in := max(0, t.In)
 	w5m := min(max(0, t.CacheWrite5m), in)
 	w1h := min(max(0, t.CacheWrite1h), in-w5m)
 	cached := min(max(0, t.Cached), in-w5m-w1h)
 	fresh := in - w5m - w1h - cached
-	total := fresh*r.InNano + cached*r.CachedNano + t.Out*r.OutNano +
+	return fresh*r.InNano + cached*r.CachedNano + t.Out*r.OutNano +
 		w5m*r.CacheWrite5mNano + w1h*r.CacheWrite1hNano
-	return total / TokensPerRateUnit
-}
-
-// TokenPrice is what Janus charges for a request's tokens at these rates:
-// ComputeCostAll at the rates for the prompt's size (a provider that charges
-// more for long prompts charges the whole request at the higher rates once
-// the whole prompt passes the threshold). The proxy bills with it, and it
-// prices Janus's own estimate of a call whose cost the provider quoted, so
-// the two can never be computed differently.
-func TokenPrice(t TokenCounts, r Rates) int64 {
-	return ComputeCostAll(t, r.ForPrompt(t.In))
 }
 
 // ComputeCost is the pre-cache-write, three-dimension form of ComputeCostAll.

@@ -44,7 +44,7 @@ const geminiSearchFeeNano = 14_000_000
 // geminiNativeRequest reports a chat completion that must use the native
 // API (it asks for a built-in tool).
 func geminiNativeRequest(req *Request) bool {
-	if isChatCompletions(req) && geminiMusicModel(req.Model) {
+	if isChatCompletions(req) && MusicModel(req.Model) {
 		// Lyria answers with audio, which Google's OpenAI-compatible
 		// endpoint cannot return (400 "Unhandled generated data mime type:
 		// audio/mpeg"); the native API returns it as inlineData.
@@ -68,8 +68,12 @@ func geminiNativeRequest(req *Request) bool {
 }
 
 // geminiNativeURL is base's host + /v1beta/models/<model>:<method>.
-// geminiMusicModel reports Google's Lyria music models (not the realtime one).
-func geminiMusicModel(model string) bool {
+// MusicModel reports Google's Lyria music models (not the realtime one).
+// It is the one rule for "this model makes songs": the Gemini adapter
+// routes them to the native API, Chat offers them to create_music, media
+// quotas and Family controls count them as music, and the proxy gives
+// their calls the media first-byte wait (a track is silent until done).
+func MusicModel(model string) bool {
 	n := strings.ToLower(model)
 	if i := strings.LastIndex(n, "/"); i >= 0 {
 		n = n[i+1:]
@@ -434,10 +438,44 @@ type geminiNativeResponse struct {
 		ThoughtsTokenCount      int64 `json:"thoughtsTokenCount"`
 		CachedContentTokenCount int64 `json:"cachedContentTokenCount"`
 		ToolUsePromptTokenCount int64 `json:"toolUsePromptTokenCount"`
+		// The audio, image and video parts of the counts above.
+		geminiModalityDetails
 	} `json:"usageMetadata"`
+	// PromptFeedback says why Google refused the prompt outright (no
+	// candidates at all): blockReason PROHIBITED_CONTENT, SAFETY, …
+	PromptFeedback *struct {
+		BlockReason        string `json:"blockReason"`
+		BlockReasonMessage string `json:"blockReasonMessage"`
+	} `json:"promptFeedback"`
 	ModelVersion string          `json:"modelVersion"`
 	ResponseID   string          `json:"responseId"`
 	Error        json.RawMessage `json:"error"`
+}
+
+// geminiFilterReasons are the finish and block reasons that mean Google's
+// content filter stopped the request.
+var geminiFilterReasons = map[string]bool{
+	"SAFETY": true, "RECITATION": true, "BLOCKLIST": true, "PROHIBITED_CONTENT": true, "SPII": true,
+	"IMAGE_SAFETY": true, "IMAGE_PROHIBITED_CONTENT": true, "IMAGE_RECITATION": true,
+}
+
+// geminiRefusal is the plain sentence a caller (and Janus Chat) shows when
+// Google's filter blocked a prompt or stopped a reply: OpenAI's
+// message.refusal. Empty when nothing was blocked.
+func geminiRefusal(r *geminiNativeResponse) string {
+	if f := r.PromptFeedback; f != nil && f.BlockReason != "" && len(r.Candidates) == 0 {
+		s := "Google's content filter blocked this prompt (" + f.BlockReason + ")"
+		if m := strings.TrimSpace(f.BlockReasonMessage); m != "" {
+			s += ": " + strings.TrimSuffix(m, ".")
+		}
+		return s
+	}
+	for _, c := range r.Candidates {
+		if geminiFilterReasons[c.FinishReason] {
+			return "Google's content filter stopped the reply (" + c.FinishReason + ")"
+		}
+	}
+	return ""
 }
 
 type geminiGrounding struct {
@@ -457,7 +495,8 @@ func geminiFinish(r string) string {
 		return ""
 	case "MAX_TOKENS":
 		return "length"
-	case "SAFETY", "RECITATION", "BLOCKLIST", "PROHIBITED_CONTENT", "SPII":
+	}
+	if geminiFilterReasons[r] {
 		return "content_filter"
 	}
 	return "stop"
@@ -539,6 +578,12 @@ func geminiNativeDeltas(r *geminiNativeResponse, toolIndex *int) (deltas []map[s
 			finish = f
 		}
 	}
+	if refusal := geminiRefusal(r); refusal != "" {
+		// Blocked by Google's filter: say so in OpenAI's refusal field
+		// rather than ending with an empty, unexplained reply.
+		deltas = append(deltas, map[string]any{"refusal": refusal})
+		finish = "content_filter"
+	}
 	return deltas, finish
 }
 
@@ -566,6 +611,9 @@ func geminiNativeUsage(r *geminiNativeResponse) (Usage, bool) {
 	if m.ThoughtsTokenCount > 0 {
 		u.HiddenReasoning = true
 	}
+	if u.Reported {
+		m.geminiModalityDetails.apply(&u)
+	}
 	var queries int64
 	for _, c := range r.Candidates {
 		if c.GroundingMetadata != nil {
@@ -579,8 +627,11 @@ func geminiNativeUsage(r *geminiNativeResponse) (Usage, bool) {
 			u.FinishReason = c.FinishReason
 		}
 	}
+	if f := r.PromptFeedback; f != nil && f.BlockReason != "" && len(r.Candidates) == 0 {
+		u.FinishReason = f.BlockReason
+	}
 	if queries > 0 {
-		u.ToolCalls = map[string]int64{"web_search": queries}
+		u.ToolCalls = map[string]int64{ToolWebSearch: queries}
 		u.ToolFeeNano = queries * geminiSearchFeeNano
 	}
 	return u, u.Reported
@@ -596,11 +647,14 @@ func geminiNativeCompletion(body []byte, model string) ([]byte, error) {
 	idx := 0
 	deltas, finish := geminiNativeDeltas(&r, &idx)
 	msg := map[string]any{"role": "assistant"}
-	var text, reasoning strings.Builder
+	var text, reasoning, refusal strings.Builder
 	var calls, anns, acts []any
 	for _, d := range deltas {
 		if v, ok := d["content"].(string); ok {
 			text.WriteString(v)
+		}
+		if v, ok := d["refusal"].(string); ok {
+			refusal.WriteString(v)
 		}
 		if v, ok := d["reasoning_content"].(string); ok {
 			reasoning.WriteString(v)
@@ -623,6 +677,9 @@ func geminiNativeCompletion(body []byte, model string) ([]byte, error) {
 		}
 	}
 	msg["content"] = text.String()
+	if refusal.Len() > 0 {
+		msg["refusal"] = refusal.String()
+	}
 	if reasoning.Len() > 0 {
 		msg["reasoning_content"] = reasoning.String()
 	}
@@ -785,7 +842,7 @@ func (c *geminiNativeCollector) Feed(line []byte) {
 		}
 	}
 	if n := int64(len(c.queries)); n > 0 {
-		c.usage.ToolCalls = map[string]int64{"web_search": n}
+		c.usage.ToolCalls = map[string]int64{ToolWebSearch: n}
 		c.usage.ToolFeeNano = n * geminiSearchFeeNano
 	}
 }

@@ -96,7 +96,11 @@ dump and restore, never just an image change.
 
 ## License key file
 
-Licenses can be installed in the web UI. To provide one as a file instead,
+Janus needs a license key; the Community key is free at
+<https://janusedge.com/download#community-key>. Until one is installed the
+gateway is unlicensed: what is configured keeps running, but creating new
+tokens, models, quotas, rules and teams is paused. Install the key in the web
+UI (Administration → Settings → License & updates). To provide it as a file instead,
 copy it to `certs/janus.license`, make it readable by the container user
 (`sudo chown 65532 certs/janus.license`), add
 `JANUS_LICENSE_FILE=/certs/janus.license` to `.env` and run

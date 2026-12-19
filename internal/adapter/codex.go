@@ -473,6 +473,10 @@ type codexEvent struct {
 			Reason string `json:"reason"`
 		} `json:"incomplete_details"`
 		Usage *codexUsage `json:"usage"`
+		// ServiceTier and the output items say how the call was billed
+		// (usage_details.go).
+		ServiceTier looseString `json:"service_tier"`
+		responsesOutput
 		Error *struct {
 			Code    string `json:"code"`
 			Message string `json:"message"`
@@ -514,18 +518,17 @@ type codexUsage struct {
 	CostInUSDTicks *int64 `json:"cost_in_usd_ticks"`
 	// OpenRouter / Perplexity Responses API quotes (quoted_cost.go).
 	quotedCostFields
-	InputTokensDetails struct {
-		CachedTokens int64 `json:"cached_tokens"`
-	} `json:"input_tokens_details"`
-	OutputTokensDetails struct {
-		ReasoningTokens int64 `json:"reasoning_tokens"`
-	} `json:"output_tokens_details"`
+	// Cached, audio and image parts of the input and output, and the
+	// reasoning part of the output (usage_details.go).
+	InputTokensDetails  openAITokenDetails `json:"input_tokens_details"`
+	OutputTokensDetails openAITokenDetails `json:"output_tokens_details"`
 }
 
 func (u *codexUsage) usage() Usage {
 	// Responses reports cached input as a part of input_tokens, the
 	// convention every Usage carries.
 	out := Usage{TokensIn: u.InputTokens, TokensOut: u.OutputTokens, TokensCached: u.InputTokensDetails.CachedTokens, Reported: true}
+	out.applyOpenAIDetails(u.InputTokensDetails, u.OutputTokensDetails)
 	if u.CostInUSDTicks != nil {
 		// The exact cost, including xAI's per-search fees the token rate
 		// card cannot express. A quoted 0 is a price, not a missing one.
@@ -826,10 +829,15 @@ func forEachSSEData(body []byte, fn func([]byte)) {
 func (c *Codex) ExtractUsage(body []byte) (Usage, bool) {
 	if !looksLikeEventStream(body) {
 		var r struct {
-			Usage *codexUsage `json:"usage"`
+			Usage       *codexUsage `json:"usage"`
+			ServiceTier looseString `json:"service_tier"`
+			responsesOutput
 		}
 		if json.Unmarshal(body, &r) == nil && r.Usage != nil {
-			return r.Usage.usage(), true
+			u := r.Usage.usage()
+			u.setCondition(condTier, normalizeTier(string(r.ServiceTier)))
+			u.setSearches(r.webSearchCalls())
+			return u, true
 		}
 		return Usage{}, false
 	}
@@ -855,7 +863,10 @@ func (c *codexCollector) feedPayload(payload []byte) {
 		return
 	}
 	if (ev.Type == "response.completed" || ev.Type == "response.incomplete") && ev.Response.Usage != nil {
-		c.usage.MergeStream(ev.Response.Usage.usage())
+		u := ev.Response.Usage.usage()
+		u.setCondition(condTier, normalizeTier(string(ev.Response.ServiceTier)))
+		u.setSearches(ev.Response.webSearchCalls())
+		c.usage.MergeStream(u)
 	}
 }
 

@@ -132,6 +132,11 @@ type Server struct {
 	Performance PerformanceMode
 	batcher     *usageBatcher
 
+	// Nodes enforces the license node limit on this replica (nil: never
+	// refuses). The instance heartbeat feeds it; /readyz and nodeLimitGuard
+	// read it.
+	Nodes *license.NodeGate
+
 	// draining is set once on SIGTERM (BeginDrain): /readyz answers 503 so
 	// the replica leaves the load balancer while it keeps serving, and
 	// responses ask clients to close their keep-alive connections.
@@ -262,6 +267,7 @@ func (s *Server) buildRouter() http.Handler {
 	}
 	r.Use(SecurityHeaders(s.Config != nil && s.Config.CookieSecure, cspMode, s.WebAssets))
 	r.Use(AccessLog(s.Logger))
+	r.Use(s.nodeLimitGuard)
 	r.Use(s.resolvePrincipal)
 
 	// Operational endpoints, deliberately unauthenticated for probes. Metrics
@@ -973,11 +979,30 @@ func (s *Server) handleReadyz(w http.ResponseWriter, r *http.Request) {
 		s.noteIdPReadiness(r.Context(), true)
 	}
 
+	// License node limit: a replica outside the licensed node count is
+	// ready during the surge allowance (a rolling update) and unready once
+	// it refuses traffic, so the Service stops sending it requests.
+	out := map[string]any{}
+	if ns := s.Nodes.Status(); s.Nodes != nil && ns.Limit > 0 {
+		switch {
+		case ns.Refusing:
+			checks["license_nodes"] = map[string]any{"ok": false, "detail": ns.Message}
+			ready = false
+			out["reason"] = "license_node_limit"
+			out["message"] = ns.Message
+		case !ns.Licensed:
+			checks["license_nodes"] = map[string]any{"ok": true, "detail": ns.Message, "surge": true}
+		default:
+			checks["license_nodes"] = map[string]any{"ok": true}
+		}
+	}
+
 	status := http.StatusOK
 	if !ready {
 		status = http.StatusServiceUnavailable
 	}
-	WriteJSON(w, status, map[string]any{"ready": ready, "degraded": degraded, "checks": checks})
+	out["ready"], out["degraded"], out["checks"] = ready, degraded, checks
+	WriteJSON(w, status, out)
 }
 
 // noteIdPReadiness logs the identity-provider verdict /readyz acts on, once

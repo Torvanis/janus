@@ -37,8 +37,9 @@ func TrustedKeys() map[string]ed25519.PublicKey {
 	return out
 }
 
-// Community limits applied when no key is installed. They match a Community
-// key exactly so "no key" and "community key" are one code path.
+// Community limits. They apply to a Community key, to an invalid key and to a
+// gateway with no key at all (unlicensed), so a missing or forged key can never
+// lift them.
 const (
 	CommunitySeats = 25
 	CommunityNodes = 1
@@ -58,8 +59,9 @@ type State struct {
 	Source string `json:"source,omitempty"`
 	// Edition is community/business/enterprise; community when no key.
 	Edition string `json:"edition"`
-	// Status is valid/expiring/grace/expired/invalid. A missing key reports
-	// "valid" with edition community — Community is a real edition, not an error.
+	// Status is valid/expiring/grace/expired/invalid/unlicensed. A missing
+	// key is "unlicensed" (owner ruling 2026-12-18): Janus needs a key, and
+	// the Community key is free. Limits stay at Community numbers.
 	Status Status `json:"status"`
 	// Error explains an invalid key (bad signature, unknown key_id, tampered).
 	Error string `json:"error,omitempty"`
@@ -80,10 +82,11 @@ type State struct {
 	GraceUntil *time.Time `json:"grace_until,omitempty"`
 }
 
-// Restricted reports whether CREATE operations are blocked. Everything already
-// configured keeps working regardless (RULING: never disrupt work).
+// Restricted reports whether CREATE operations are blocked: an expired or
+// invalid key, or no key at all. Everything already configured keeps working
+// regardless (RULING: never disrupt work).
 func (s State) Restricted() bool {
-	return s.Status == StatusExpired || s.Status == StatusInvalid
+	return s.Status == StatusExpired || s.Status == StatusInvalid || s.Status == StatusUnlicensed
 }
 
 // Has reports whether a gated feature is licensed.
@@ -98,6 +101,10 @@ func (s State) Has(feature string) bool {
 
 // TrialURL is where an operator starts a free trial or buys a key.
 const TrialURL = "https://janusedge.com/pricing"
+
+// CommunityKeyURL is the janusedge.com form that issues a free Community key
+// by email. Every "no license key installed" message links here.
+const CommunityKeyURL = "https://janusedge.com/download#community-key"
 
 // RequireBusinessEdition reports whether st is a signature-verified key of
 // the business or enterprise edition: what the Janus FIPS edition and the
@@ -127,6 +134,12 @@ func RequireBusinessEdition(st State) error {
 // StatusInvalid is a gateway-side status for keys that fail verification.
 // The shared contract only derives valid/expiring/grace/expired from claims.
 const StatusInvalid Status = "invalid"
+
+// StatusUnlicensed is the gateway-side status when no key is installed at
+// all. It is restricted exactly like an expired key: everything configured
+// keeps running, nothing new can be created until a key (the free Community
+// key is enough) is installed.
+const StatusUnlicensed Status = "unlicensed"
 
 // Store is the persistence the manager needs. The gateway's store satisfies it
 // with two system_setting keys; tests use an in-memory map.
@@ -274,7 +287,7 @@ func (m *Manager) load(ctx context.Context) (raw, source string, err error) {
 
 func (m *Manager) evaluate(raw, source string) State {
 	now := m.now()
-	st := State{CheckedAt: now, Edition: EditionCommunity, Status: StatusValid, Seats: CommunitySeats, Nodes: CommunityNodes, Features: []string{}}
+	st := State{CheckedAt: now, Edition: EditionCommunity, Status: StatusUnlicensed, Seats: CommunitySeats, Nodes: CommunityNodes, Features: []string{}}
 	if raw == "" {
 		return st
 	}

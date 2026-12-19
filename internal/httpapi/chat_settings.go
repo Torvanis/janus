@@ -4,16 +4,18 @@ import (
 	"context"
 	"net/http"
 	"slices"
+	"strconv"
 	"strings"
 	"time"
 
 	"github.com/torvanis/janus/internal/store"
 )
 
-// Janus Chat settings: per-conversation (pin, instructions, thinking
-// effort, temporary) and the user's own preferences (instructions for
-// every chat, default model). Instructions become the leading system
-// message of every request; trimming never drops them.
+// Janus Chat settings: per-conversation (pin, instructions, temporary)
+// and the user's own preferences for every chat (instructions, default
+// and media models, tool switches, thinking effort, memory). Instructions
+// become the leading system message of every request; trimming never
+// drops them.
 
 // chatMaxInstructionChars bounds both instruction fields.
 const chatMaxInstructionChars = 8000
@@ -40,6 +42,11 @@ func (s *Server) chatSystemPrompt(r *http.Request, c *store.ChatConversation) st
 	if v := s.chatOrgInstructions(r.Context()); v != "" {
 		parts = append(parts, v)
 	}
+	// An administrator who turned personal instructions off: only the
+	// organization's are sent (the stored ones are kept, unused).
+	if !s.chatAdmin(r.Context()).InstructionsEnabled {
+		return strings.Join(parts, "\n\n")
+	}
 	if st, err := s.Store.ChatUserSettings(r.Context(), c.UserID); err == nil {
 		if v := strings.TrimSpace(s.chatDecrypt(st.InstructionsEnc)); v != "" {
 			parts = append(parts, v)
@@ -57,22 +64,116 @@ type chatSettingsBody struct {
 	ImageModel   *string `json:"image_model"`
 	VideoModel   *string `json:"video_model"`
 	MusicModel   *string `json:"music_model"`
+	// ToolsOff: the tools turned off for every chat (memory included:
+	// it is the same switch as PUT /chat/memory).
+	ToolsOff *[]string `json:"tools_off"`
+	// ReasoningEffort: thinking effort for every chat ("" = default).
+	ReasoningEffort *string `json:"reasoning_effort"`
 }
 
-// chatSettingsView: the person's chat preferences. image/video/music_model
-// are their own models for those functions ("" = automatic), used in every
-// chat when they are still available to them.
+// chatSettingsView: the person's chat preferences, used in every chat
+// (new and existing, temporary ones too). image/video/music_model are
+// their own models for those functions ("" = automatic) when still
+// available to them; tools_off and reasoning_effort are the chat tray's
+// tool switches and the thinking setting.
 type chatSettingsView struct {
-	Instructions string `json:"instructions"`
-	DefaultModel string `json:"default_model"`
-	ImageModel   string `json:"image_model"`
-	VideoModel   string `json:"video_model"`
-	MusicModel   string `json:"music_model"`
+	Instructions    string   `json:"instructions"`
+	DefaultModel    string   `json:"default_model"`
+	ImageModel      string   `json:"image_model"`
+	VideoModel      string   `json:"video_model"`
+	MusicModel      string   `json:"music_model"`
+	ToolsOff        []string `json:"tools_off"`
+	ReasoningEffort string   `json:"reasoning_effort"`
 }
 
 func (s *Server) chatSettingsView(st *store.ChatUserSetting) chatSettingsView {
 	return chatSettingsView{Instructions: s.chatDecrypt(st.InstructionsEnc), DefaultModel: st.DefaultModel,
-		ImageModel: st.ImageModel, VideoModel: st.VideoModel, MusicModel: st.MusicModel}
+		ImageModel: st.ImageModel, VideoModel: st.VideoModel, MusicModel: st.MusicModel,
+		ToolsOff: chatUserToolsOff(st), ReasoningEffort: st.ReasoningEffort}
+}
+
+// chatUserToolsOff is every tool the person turned off, memory included.
+func chatUserToolsOff(st *store.ChatUserSetting) []string {
+	off := slices.Clone(st.ToolsOff)
+	if off == nil {
+		off = []string{}
+	}
+	if st.MemoryOff && !slices.Contains(off, store.ChatToolMemory) {
+		off = append(off, store.ChatToolMemory)
+	}
+	return store.CleanChatTools(off)
+}
+
+// chatPrefs is the person's lasting chat settings as a run applies them
+// (the administrator's switches already applied to Effort).
+type chatPrefs struct {
+	ToolsOff []string
+	Effort   string
+}
+
+func (s *Server) chatPrefsFor(ctx context.Context, userID string) chatPrefs {
+	st, err := s.Store.ChatUserSettings(ctx, userID)
+	if err != nil {
+		s.Logger.WarnContext(ctx, "read chat settings for a reply", "error", err.Error())
+		return chatPrefs{}
+	}
+	p := chatPrefs{ToolsOff: chatUserToolsOff(st), Effort: st.ReasoningEffort}
+	if !s.chatAdmin(ctx).EffortEnabled {
+		p.Effort = ""
+	}
+	return p
+}
+
+// chatTurnedOff is the answer to a request for something the
+// administrator turned off for everyone.
+func chatTurnedOff(what string) *APIError {
+	return ErrForbidden(what + " is turned off by your administrator.")
+}
+
+// applyChatPrefs copies the lasting settings in a request (tools_off,
+// reasoning_effort, image_model) onto st, refusing what the administrator
+// turned off. changed reports whether anything was given.
+func (s *Server) applyChatPrefs(ctx context.Context, st *store.ChatUserSetting, toolsOff *[]string, effort, imageModel *string) (bool, *APIError) {
+	changed := false
+	if effort != nil {
+		v := strings.ToLower(strings.TrimSpace(*effort))
+		if !validChatEffort(v) {
+			return false, ErrInvalidRequest("Thinking effort must be none, minimal, low, medium, high, xhigh, max, or empty for the model's default").WithParam("reasoning_effort")
+		}
+		if v != st.ReasoningEffort && v != "" && !s.chatAdmin(ctx).EffortEnabled {
+			return false, chatTurnedOff("Choosing the thinking effort").WithParam("reasoning_effort")
+		}
+		st.ReasoningEffort, changed = v, true
+	}
+	if toolsOff != nil {
+		for _, id := range *toolsOff {
+			if !store.ValidChatTool(id) {
+				return false, ErrInvalidRequest("Unknown tool " + strconv.Quote(id) + ".").WithParam("tools_off")
+			}
+		}
+		off := store.CleanChatTools(*toolsOff)
+		st.MemoryOff = slices.Contains(off, store.ChatToolMemory)
+		st.ToolsOff, changed = off, true
+	}
+	if imageModel != nil {
+		v := strings.TrimSpace(*imageModel)
+		if len(v) > 200 {
+			return false, ErrInvalidRequest("That model name is too long.").WithParam("image_model")
+		}
+		st.ImageModel, changed = v, true
+	}
+	return changed, nil
+}
+
+// saveChatPrefs stores the settings, memory switch included.
+func (s *Server) saveChatPrefs(ctx context.Context, st *store.ChatUserSetting, memoryChanged bool) error {
+	if err := s.Store.SaveChatUserSettings(ctx, st); err != nil {
+		return err
+	}
+	if memoryChanged {
+		return s.Store.SetChatMemoryOff(ctx, st.UserID, st.MemoryOff)
+	}
+	return nil
 }
 
 // chatUserModel is the person's own model for a function (store.ChatTool*:
@@ -121,6 +222,10 @@ func (s *Server) handleChatSettingsPut(w http.ResponseWriter, r *http.Request) {
 			WriteError(w, r, ErrInvalidRequest("Instructions can be at most 8,000 characters").WithParam("instructions"))
 			return
 		}
+		if v != "" && v != strings.TrimSpace(s.chatDecrypt(st.InstructionsEnc)) && !s.chatAdmin(r.Context()).InstructionsEnabled {
+			WriteError(w, r, chatTurnedOff("Your own instructions").WithParam("instructions"))
+			return
+		}
 		if st.InstructionsEnc, err = s.chatEncrypt(v); err != nil {
 			WriteError(w, r, err)
 			return
@@ -133,7 +238,7 @@ func (s *Server) handleChatSettingsPut(w http.ResponseWriter, r *http.Request) {
 		in    *string
 		out   *string
 		param string
-	}{{body.ImageModel, &st.ImageModel, "image_model"}, {body.VideoModel, &st.VideoModel, "video_model"}, {body.MusicModel, &st.MusicModel, "music_model"}} {
+	}{{body.VideoModel, &st.VideoModel, "video_model"}, {body.MusicModel, &st.MusicModel, "music_model"}} {
 		if f.in == nil {
 			continue
 		}
@@ -144,7 +249,12 @@ func (s *Server) handleChatSettingsPut(w http.ResponseWriter, r *http.Request) {
 		}
 		*f.out = v
 	}
-	if err := s.Store.SaveChatUserSettings(r.Context(), st); err != nil {
+	memBefore := st.MemoryOff
+	if _, apiErr := s.applyChatPrefs(r.Context(), st, body.ToolsOff, body.ReasoningEffort, body.ImageModel); apiErr != nil {
+		WriteError(w, r, apiErr)
+		return
+	}
+	if err := s.saveChatPrefs(r.Context(), st, st.MemoryOff != memBefore); err != nil {
 		WriteError(w, r, err)
 		return
 	}

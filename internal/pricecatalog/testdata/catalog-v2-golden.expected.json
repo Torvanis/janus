@@ -1,0 +1,360 @@
+{
+ "format": "janus-price-catalog/2",
+ "version": "2026.12.18.1",
+ "not_understood": {
+  "count": 11,
+  "samples": [
+   "newvendor/hologram-1: price_hologram_frame_nanousd",
+   "newvendor/all-unknown: price_image_nanousd@size=1024x1024,quality=high",
+   "newvendor/all-unknown: price_request_nanousd",
+   "newvendor/all-unknown: price_thought_nanousd",
+   "newvendor/all-unknown: rate_in_nanousd@mood=happy",
+   "newvendor/all-unknown: rate_in_smell_nanousd",
+   "newvendor/modifier-zoo: modifiers[0]",
+   "newvendor/modifier-zoo: modifiers[1]",
+   "newvendor/modifier-zoo: modifiers[2]",
+   "newvendor default teleport: type",
+   "openai default chat: rate_in_nanousd@tier=priority,zone=a"
+  ]
+ },
+ "entries": [
+  {
+   "provider": "google",
+   "model": "lyria-4",
+   "type": "music",
+   "lines": {
+    "price_item_nanousd@kind=song": 100000000
+   },
+   "not_understood": 0
+  },
+  {
+   "provider": "google",
+   "model": "lyria-3-pro",
+   "type": "music",
+   "lines": {
+    "price_item_nanousd@kind=clip": 40000000,
+    "price_item_nanousd@kind=song": 80000000
+   },
+   "not_understood": 0
+  },
+  {
+   "provider": "google",
+   "model": "gemini-live-x",
+   "type": "realtime",
+   "lines": {
+    "rate_in_audio_nanousd": 3000000000,
+    "rate_in_image_nanousd": 1000000000,
+    "rate_in_nanousd": 500000000,
+    "rate_out_audio_nanousd": 12000000000,
+    "rate_out_nanousd": 2000000000
+   },
+   "not_understood": 0
+  },
+  {
+   "provider": "openai",
+   "model": "gpt-realtime-x",
+   "type": "realtime",
+   "lines": {
+    "rate_cached_audio_nanousd": 400000000,
+    "rate_cached_nanousd": 400000000,
+    "rate_in_audio_nanousd": 32000000000,
+    "rate_in_nanousd": 4000000000,
+    "rate_in_text_nanousd": 4000000000,
+    "rate_out_audio_nanousd": 64000000000,
+    "rate_out_nanousd": 16000000000
+   },
+   "not_understood": 0
+  },
+  {
+   "provider": "openai",
+   "model": "gpt-tiered",
+   "type": "chat",
+   "lines": {
+    "rate_cached_nanousd": 500000000,
+    "rate_in_nanousd": 2000000000,
+    "rate_in_nanousd@prompt_over=272000": 4000000000,
+    "rate_in_nanousd@prompt_over=272000,tier=priority": 7000000000,
+    "rate_in_nanousd@tier=priority": 3500000000,
+    "rate_out_nanousd": 8000000000,
+    "rate_out_nanousd@prompt_over=272000": 12000000000,
+    "rate_out_nanousd@tier=priority": 14000000000
+   },
+   "modifiers": [
+    {
+     "when": {
+      "tier": "priority"
+     },
+     "multiply": 2
+    },
+    {
+     "when": {
+      "tier": "private"
+     },
+     "multiply": 1.4
+    }
+   ],
+   "not_understood": 0
+  },
+  {
+   "provider": "together",
+   "model": "whisper-x",
+   "type": "stt",
+   "lines": {
+    "price_audio_minute_nanousd": 1500000,
+    "price_audio_minute_nanousd@mode=realtime": 3500000
+   },
+   "not_understood": 0
+  },
+  {
+   "provider": "together",
+   "model": "llama-geo",
+   "type": "chat",
+   "lines": {
+    "rate_in_nanousd": 880000000,
+    "rate_out_nanousd": 880000000
+   },
+   "modifiers": [
+    {
+     "when": {
+      "geo": "us"
+     },
+     "multiply": 1.1
+    }
+   ],
+   "not_understood": 0
+  },
+  {
+   "provider": "fireworks",
+   "model": "model-spot",
+   "type": "chat",
+   "lines": {
+    "rate_in_nanousd": 900000000,
+    "rate_in_nanousd@tier=spot": 450000000,
+    "rate_out_nanousd": 900000000,
+    "rate_out_nanousd@tier=spot": 450000000
+   },
+   "not_understood": 0
+  },
+  {
+   "provider": "perplexity",
+   "model": "sonar-x",
+   "type": "search",
+   "lines": {
+    "price_ksearch_nanousd": 5000000000,
+    "rate_in_nanousd": 1000000000,
+    "rate_out_nanousd": 1000000000
+   },
+   "not_understood": 0
+  },
+  {
+   "provider": "mistral",
+   "model": "ocr-x",
+   "type": "ocr",
+   "lines": {
+    "price_kpage_nanousd": 1000000000,
+    "price_kpage_nanousd@mode=batch": 500000000
+   },
+   "not_understood": 0
+  },
+  {
+   "provider": "xai",
+   "model": "voice-x",
+   "type": "realtime",
+   "lines": {
+    "price_audio_second_nanousd": 50000,
+    "price_audio_second_nanousd@geo=eu": 60000,
+    "price_hour_nanousd": 3000000000
+   },
+   "not_understood": 0
+  },
+  {
+   "provider": "newvendor",
+   "model": "hologram-1",
+   "type": "hologram",
+   "lines": {
+    "rate_in_nanousd": 1000000000
+   },
+   "not_understood": 1
+  },
+  {
+   "provider": "newvendor",
+   "model": "all-unknown",
+   "type": "chat",
+   "lines": {},
+   "not_understood": 5
+  },
+  {
+   "provider": "newvendor",
+   "model": "modifier-zoo",
+   "type": "chat",
+   "lines": {
+    "rate_in_nanousd": 1000000000,
+    "rate_out_nanousd": 2000000000
+   },
+   "modifiers": [
+    {
+     "when": {
+      "geo": "eu",
+      "tier": "private"
+     },
+     "multiply": 1.5
+    },
+    {
+     "when": {
+      "geo": "eu"
+     },
+     "multiply": 1.2
+    }
+   ],
+   "not_understood": 3
+  }
+ ],
+ "defaults": [
+  {
+   "provider": "together",
+   "type": "chat",
+   "lines": {
+    "rate_in_nanousd": 1000000000,
+    "rate_out_nanousd": 1000000000
+   },
+   "modifiers": [
+    {
+     "when": {
+      "tier": "flex"
+     },
+     "multiply": 0.5
+    },
+    {
+     "when": {
+      "geo": "us"
+     },
+     "multiply": 1.25
+    }
+   ],
+   "not_understood": 0
+  },
+  {
+   "provider": "google",
+   "type": "music",
+   "lines": {
+    "price_item_nanousd@kind=song": 80000000
+   },
+   "not_understood": 0
+  },
+  {
+   "provider": "openai",
+   "type": "chat",
+   "lines": {
+    "rate_in_nanousd": 1000000000,
+    "rate_out_nanousd": 4000000000
+   },
+   "not_understood": 1
+  }
+ ],
+ "resolved": {
+  "fireworks/model-spot": {
+   "rate_in_nanousd": 900000000,
+   "rate_in_nanousd@tier=spot": 450000000,
+   "rate_out_nanousd": 900000000,
+   "rate_out_nanousd@tier=spot": 450000000
+  },
+  "google default music": {
+   "price_item_nanousd@kind=song": 80000000
+  },
+  "google/gemini-live-x": {
+   "context_window": 128000,
+   "rate_in_audio_nanousd": 3000000000,
+   "rate_in_image_nanousd": 1000000000,
+   "rate_in_nanousd": 500000000,
+   "rate_out_audio_nanousd": 12000000000,
+   "rate_out_nanousd": 2000000000
+  },
+  "google/lyria-3-pro": {
+   "price_item_nanousd@kind=clip": 40000000,
+   "price_item_nanousd@kind=song": 80000000
+  },
+  "google/lyria-4": {
+   "price_item_nanousd@kind=song": 100000000
+  },
+  "mistral/ocr-x": {
+   "price_kpage_nanousd": 1000000000,
+   "price_kpage_nanousd@mode=batch": 500000000
+  },
+  "newvendor/all-unknown": {},
+  "newvendor/hologram-1": {
+   "rate_in_nanousd": 1000000000
+  },
+  "newvendor/modifier-zoo": {
+   "rate_in_nanousd": 1000000000,
+   "rate_in_nanousd@geo=eu": 1200000000,
+   "rate_in_nanousd@geo=eu,tier=private": 1800000000,
+   "rate_out_nanousd": 2000000000,
+   "rate_out_nanousd@geo=eu": 2400000000,
+   "rate_out_nanousd@geo=eu,tier=private": 3600000000
+  },
+  "openai default chat": {
+   "rate_in_nanousd": 1000000000,
+   "rate_out_nanousd": 4000000000
+  },
+  "openai/gpt-realtime-x": {
+   "rate_cached_audio_nanousd": 400000000,
+   "rate_cached_nanousd": 400000000,
+   "rate_in_audio_nanousd": 32000000000,
+   "rate_in_nanousd": 4000000000,
+   "rate_in_text_nanousd": 4000000000,
+   "rate_out_audio_nanousd": 64000000000,
+   "rate_out_nanousd": 16000000000
+  },
+  "openai/gpt-tiered": {
+   "rate_cached_nanousd": 500000000,
+   "rate_cached_nanousd@tier=priority": 1000000000,
+   "rate_cached_nanousd@tier=private": 700000000,
+   "rate_in_nanousd": 2000000000,
+   "rate_in_nanousd@prompt_over=272000": 4000000000,
+   "rate_in_nanousd@prompt_over=272000,tier=priority": 7000000000,
+   "rate_in_nanousd@prompt_over=272000,tier=private": 5600000000,
+   "rate_in_nanousd@tier=priority": 3500000000,
+   "rate_in_nanousd@tier=private": 2800000000,
+   "rate_out_nanousd": 8000000000,
+   "rate_out_nanousd@prompt_over=272000": 12000000000,
+   "rate_out_nanousd@prompt_over=272000,tier=priority": 24000000000,
+   "rate_out_nanousd@prompt_over=272000,tier=private": 16800000000,
+   "rate_out_nanousd@tier=priority": 14000000000,
+   "rate_out_nanousd@tier=private": 11200000000
+  },
+  "perplexity/sonar-x": {
+   "price_ksearch_nanousd": 5000000000,
+   "rate_in_nanousd": 1000000000,
+   "rate_out_nanousd": 1000000000
+  },
+  "together default chat": {
+   "rate_in_nanousd": 1000000000,
+   "rate_in_nanousd@geo=us": 1250000000,
+   "rate_in_nanousd@geo=us,tier=flex": 625000000,
+   "rate_in_nanousd@tier=flex": 500000000,
+   "rate_out_nanousd": 1000000000,
+   "rate_out_nanousd@geo=us": 1250000000,
+   "rate_out_nanousd@geo=us,tier=flex": 625000000,
+   "rate_out_nanousd@tier=flex": 500000000
+  },
+  "together/llama-geo": {
+   "rate_in_nanousd": 880000000,
+   "rate_in_nanousd@geo=us": 968000000,
+   "rate_in_nanousd@geo=us,tier=flex": 484000000,
+   "rate_in_nanousd@tier=flex": 440000000,
+   "rate_out_nanousd": 880000000,
+   "rate_out_nanousd@geo=us": 968000000,
+   "rate_out_nanousd@geo=us,tier=flex": 484000000,
+   "rate_out_nanousd@tier=flex": 440000000
+  },
+  "together/whisper-x": {
+   "price_audio_minute_nanousd": 1500000,
+   "price_audio_minute_nanousd@mode=realtime": 3500000
+  },
+  "xai/voice-x": {
+   "price_audio_second_nanousd": 50000,
+   "price_audio_second_nanousd@geo=eu": 60000,
+   "price_hour_nanousd": 3000000000
+  }
+ }
+}
