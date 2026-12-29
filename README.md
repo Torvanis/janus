@@ -48,17 +48,17 @@ to every client.
 
 Product information and licensing: [janusedge.com](https://janusedge.com).
 
-## Release 2026.12.2
+## Release 2026.12.3
 
-Versions use **YEAR.MONTH.RELEASE_NUMBER**. The release tag is `v2026.12.2`.
+Versions use **YEAR.MONTH.RELEASE_NUMBER**. The release tag is `v2026.12.3`.
 
 - [Releases and downloads](https://github.com/torvanis/janus/releases)
-- Container: `ghcr.io/torvanis/janus:2026.12.2` (public, Linux amd64/arm64); alternatively build locally using the Dockerfile below.
-- [Linux server installer and architecture archives](https://github.com/Torvanis/janus/releases/tag/v2026.12.2): see [Install on a Linux server](#install-on-a-linux-server)
+- Container: `ghcr.io/torvanis/janus:2026.12.3` (public, Linux amd64/arm64); alternatively build locally using the Dockerfile below.
+- [Linux server installer and architecture archives](https://github.com/Torvanis/janus/releases/tag/v2026.12.3): see [Install on a Linux server](#install-on-a-linux-server)
 - [Helm chart installation guide](charts/janus-helm-chart/README.md): bundled single-instance PostgreSQL by default, existing PostgreSQL, or SQLite **for evaluation only**.
-- [Download Helm chart 2026.12.2](https://github.com/Torvanis/janus/releases/download/v2026.12.2/janus-helm-chart-2026.12.2.tgz)
-- Offline container images for air-gapped installs: `janus-container-image-2026.12.2-linux-amd64.tar` and `janus-container-image-2026.12.2-linux-arm64.tar` on the [release page](https://github.com/Torvanis/janus/releases/tag/v2026.12.2) (`docker load -i` or `podman load -i`).
-- **Janus FIPS edition** (Business): `ghcr.io/torvanis/janus:2026.12.2-fips`, plus `janus-fips_2026.12.2_linux_<arch>.tar.gz` and `janus-fips-container-image-2026.12.2-linux-<arch>.tar` on the release page. See [FIPS edition and STIG profile](#fips-edition-and-stig-profile).
+- [Download Helm chart 2026.12.3](https://github.com/Torvanis/janus/releases/download/v2026.12.3/janus-helm-chart-2026.12.3.tgz)
+- Offline container images for air-gapped installs: `janus-container-image-2026.12.3-linux-amd64.tar` and `janus-container-image-2026.12.3-linux-arm64.tar` on the [release page](https://github.com/Torvanis/janus/releases/tag/v2026.12.3) (`docker load -i` or `podman load -i`).
+- **Janus FIPS edition** (Business): `ghcr.io/torvanis/janus:2026.12.3-fips`, plus `janus-fips_2026.12.3_linux_<arch>.tar.gz` and `janus-fips-container-image-2026.12.3-linux-<arch>.tar` on the release page. See [FIPS edition and STIG profile](#fips-edition-and-stig-profile).
 - [Release notes](CHANGELOG.md)
 
 Use a versioned image or an immutable digest rather than an unpinned tag.
@@ -69,7 +69,7 @@ On any systemd distribution (tested on Ubuntu 24.04 and Rocky Linux 9) with
 Python 3.9+ and openssl:
 
 ```sh
-curl -fLO https://github.com/Torvanis/janus/releases/download/v2026.12.2/install.py
+curl -fLO https://github.com/Torvanis/janus/releases/download/v2026.12.3/install.py
 sudo python3 install.py --admin-email you@example.com --hostname ai.example.com
 ```
 
@@ -87,11 +87,11 @@ PostgreSQL and offline installation: [deploy/README.md](deploy/README.md#linux-s
 
 ## Quick start with a container
 
-Requires Docker and OpenSSL. Pull `ghcr.io/torvanis/janus:2026.12.2` or build
+Requires Docker and OpenSSL. Pull `ghcr.io/torvanis/janus:2026.12.3` or build
 the image from a checkout of this release (see Build from source):
 
 ```sh
-docker build -t janus:2026.12.2 .
+docker build -t janus:2026.12.3 .
 ```
 
 This starts a **local evaluation** instance;
@@ -110,7 +110,7 @@ docker run -d --name janus \
   --env-file janus.env \
   -e JANUS_PUBLIC_URL=http://localhost:8080 \
   -v janus-data:/data \
-  janus:2026.12.2
+  janus:2026.12.3
 ```
 
 Open **http://localhost:8080** and create the first administrator. There is no
@@ -225,11 +225,11 @@ prints the edition, the module and the features it restricts. It needs a
 Business, Enterprise or trial license and PostgreSQL (it refuses SQLite).
 
 ```bash
-docker run --rm ghcr.io/torvanis/janus:2026.12.2-fips --fips-status
+docker run --rm ghcr.io/torvanis/janus:2026.12.3-fips --fips-status
 make build-fips            # from source: GOFIPS140=v1.0.0, -tags fips
 ```
 
-With Helm: `--set image.tag=2026.12.2-fips --set image.digest=` (or that
+With Helm: `--set image.tag=2026.12.3-fips --set image.digest=` (or that
 image's digest).
 
 `JANUS_STIG_PROFILE=true` (either edition, Business) applies the documented
@@ -286,7 +286,7 @@ recorded in the Go module files and `web/package-lock.json`.
 ```sh
 git clone https://github.com/torvanis/janus.git
 cd janus
-git checkout v2026.12.2
+git checkout v2026.12.3
 make web-deps
 make verify
 make build

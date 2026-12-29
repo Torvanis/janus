@@ -1886,8 +1886,11 @@ export interface AdminSubscriptionProvider {
 export interface AdminSubscriptions {
   offline: boolean;
   enabled: boolean;
+  /** More than one person may connect the same vendor account. */
+  sharing: boolean;
   providers: AdminSubscriptionProvider[];
-  connections: SubscriptionConnection[];
+  /** shared_account: someone else has the same vendor account connected. */
+  connections: (SubscriptionConnection & { shared_account: boolean })[];
 }
 
 export interface SubscriptionDeviceStart {

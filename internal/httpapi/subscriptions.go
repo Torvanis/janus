@@ -342,7 +342,10 @@ func (s *Server) mountSubscriptionRoutes(r chi.Router) {
 
 func (s *Server) mountSubscriptionAdminRoutes(r chi.Router) {
 	r.Get("/admin/subscriptions", s.handleAdminListSubscriptions)
-	r.Put("/admin/subscriptions/feature", s.handleAdminSetSubscriptionFeature)
+	r.Put("/admin/subscriptions/feature", s.handleAdminSetSubscriptionSwitch(store.SettingPersonalSubscriptions, "personal_subscriptions_updated",
+		(*store.Store).PersonalSubscriptionsEnabled, (*store.Store).SetPersonalSubscriptionsEnabled))
+	r.Put("/admin/subscriptions/sharing", s.handleAdminSetSubscriptionSwitch(store.SettingSubscriptionSharing, "subscription_sharing_updated",
+		(*store.Store).SubscriptionSharingEnabled, (*store.Store).SetSubscriptionSharingEnabled))
 	r.Put("/admin/subscriptions/providers", s.handleAdminSetSubscriptionProviders)
 	r.Delete("/admin/subscriptions/{id}", s.handleAdminDisconnectSubscription)
 }
@@ -660,17 +663,26 @@ func (s *Server) completeSubscriptionConnect(w http.ResponseWriter, r *http.Requ
 	ctx := r.Context()
 	user := UserFrom(ctx)
 	client := s.ownPersonalClient(ctx, provider)
-	// One vendor account belongs to one Janus user. Connecting an account
-	// that someone else already connected would make it shared.
-	if existing, err := s.Store.SubscriptionByAccount(ctx, provider.ID(), account.Subject); err == nil && existing.UserID != user.ID {
-		_ = provider.Revoke(ctx, client, tokens.RefreshToken)
-		WriteJSON(w, http.StatusOK, map[string]any{"status": "failed", "message": "That " + provider.DisplayName() + " account is already connected to another Janus user. A subscription can only be connected by the person who owns it."})
+	// Unless an administrator allows sharing, one vendor account belongs to one
+	// Janus user. A refused sign-in is dropped, not revoked: the vendor may end
+	// every sign-in of the account, including the one already connected.
+	refuse := func() {
+		WriteJSON(w, http.StatusOK, map[string]any{"status": "failed", "message": "That " + provider.DisplayName() + " account is already connected to another Janus user. A subscription can only be connected by the person who owns it. A Janus administrator can allow sharing under Settings → General."})
+	}
+	switch err := s.Store.CheckSubscriptionAccount(ctx, provider.ID(), account.Subject, user.ID); {
+	case errors.Is(err, store.ErrSubscriptionAccountTaken):
+		refuse()
+		return
+	case err != nil:
+		WriteError(w, r, err)
 		return
 	}
 	models, catalog, reported, err := subscription.FetchModels(ctx, provider, client, tokens.AccessToken)
 	var reauth *subscription.ReauthError
 	if errors.As(err, &reauth) {
-		_ = provider.Revoke(ctx, client, tokens.RefreshToken)
+		if !s.subscriptionShared(ctx, provider.ID(), account.Subject, user.ID) {
+			_ = provider.Revoke(ctx, client, tokens.RefreshToken)
+		}
 		WriteJSON(w, http.StatusOK, map[string]any{"status": "failed", "message": reauth.Reason})
 		return
 	}
@@ -702,6 +714,10 @@ func (s *Server) completeSubscriptionConnect(w http.ResponseWriter, r *http.Requ
 		EncryptedAccess: encAccess, EncryptedRefresh: encRefresh, AccessExpiresAt: tokens.ExpiresAt,
 		Meta: account.Meta, Models: models, SelectedModels: selected, Reasoning: reasoningFacts,
 	})
+	if errors.Is(err, store.ErrSubscriptionAccountTaken) {
+		refuse() // somebody else connected it a moment ago
+		return
+	}
 	if err != nil {
 		WriteError(w, r, err)
 		return
@@ -858,8 +874,8 @@ func (s *Server) handleDisconnectMySubscription(w http.ResponseWriter, r *http.R
 func (s *Server) disconnectSubscription(w http.ResponseWriter, r *http.Request, conn *store.SubscriptionConnection, action string) {
 	ctx := r.Context()
 	// Revoke at the vendor first (best effort, bounded) so the credential
-	// stops working even if a copy survived somewhere; the local delete
-	// happens regardless.
+	// stops working even if a copy survived somewhere (skipped while someone
+	// else shares the account); the local delete happens regardless.
 	s.revokeSubscriptionAtVendor(ctx, conn)
 	if err := s.Store.DeleteSubscription(ctx, conn.ID); err != nil {
 		WriteError(w, r, err)
@@ -872,6 +888,13 @@ func (s *Server) disconnectSubscription(w http.ResponseWriter, r *http.Request, 
 }
 
 // --- admin API -----------------------------------------------------------------
+
+// adminSubscriptionView adds what only administrators may see: that more than
+// one person has connected this vendor account.
+type adminSubscriptionView struct {
+	*store.SubscriptionConnection
+	SharedAccount bool `json:"shared_account"`
+}
 
 func (s *Server) handleAdminListSubscriptions(w http.ResponseWriter, r *http.Request) {
 	if s.Config.Offline {
@@ -894,6 +917,19 @@ func (s *Server) handleAdminListSubscriptions(w http.ResponseWriter, r *http.Req
 		WriteError(w, r, err)
 		return
 	}
+	sharing, err := s.Store.SubscriptionSharingEnabled(r.Context())
+	if err != nil {
+		WriteError(w, r, err)
+		return
+	}
+	holders := map[[2]string]int{}
+	for _, c := range conns {
+		holders[[2]string{c.Provider, c.AccountSubject}]++
+	}
+	views := []adminSubscriptionView{}
+	for _, c := range conns {
+		views = append(views, adminSubscriptionView{c, holders[[2]string{c.Provider, c.AccountSubject}] > 1})
+	}
 	providers := []map[string]any{}
 	for _, p := range subscription.All() {
 		count := 0
@@ -907,40 +943,41 @@ func (s *Server) handleAdminListSubscriptions(w http.ResponseWriter, r *http.Req
 			"enabled": settings[p.ID()], "connections": count,
 		})
 	}
-	WriteJSON(w, http.StatusOK, map[string]any{"offline": false, "enabled": featureOn, "providers": providers, "connections": conns})
+	WriteJSON(w, http.StatusOK, map[string]any{"offline": false, "enabled": featureOn, "sharing": sharing, "providers": providers, "connections": views})
 }
 
-// handleAdminSetSubscriptionFeature flips the organization-wide switch.
-// Turning it off keeps every connection (and its selection) so turning it
-// back on restores exactly what users had.
-func (s *Server) handleAdminSetSubscriptionFeature(w http.ResponseWriter, r *http.Request) {
-	if s.Config.Offline {
-		WriteError(w, r, errSubscriptionsUnavailable(true))
-		return
+// handleAdminSetSubscriptionSwitch flips one organization-wide switch: the
+// feature itself, or sharing one vendor account. Turning either off keeps
+// every connection (and its selection).
+func (s *Server) handleAdminSetSubscriptionSwitch(key, action string, get func(*store.Store, context.Context) (bool, error), set func(*store.Store, context.Context, bool) error) http.HandlerFunc {
+	return func(w http.ResponseWriter, r *http.Request) {
+		if s.Config.Offline {
+			WriteError(w, r, errSubscriptionsUnavailable(true))
+			return
+		}
+		var body struct {
+			Enabled *bool `json:"enabled"`
+		}
+		if err := decodeJSON(r, &body); err != nil {
+			WriteError(w, r, err)
+			return
+		}
+		if body.Enabled == nil {
+			WriteError(w, r, ErrInvalidRequest("Provide enabled: true or false.").WithParam("enabled"))
+			return
+		}
+		old, err := get(s.Store, r.Context())
+		if err != nil {
+			WriteError(w, r, err)
+			return
+		}
+		if err := set(s.Store, r.Context(), *body.Enabled); err != nil {
+			WriteError(w, r, err)
+			return
+		}
+		s.audit(r, action, "system_setting", key, map[string]any{"enabled": old}, map[string]any{"enabled": *body.Enabled})
+		WriteJSON(w, http.StatusOK, map[string]any{"enabled": *body.Enabled})
 	}
-	var body struct {
-		Enabled *bool `json:"enabled"`
-	}
-	if err := decodeJSON(r, &body); err != nil {
-		WriteError(w, r, err)
-		return
-	}
-	if body.Enabled == nil {
-		WriteError(w, r, ErrInvalidRequest("Provide enabled: true or false.").WithParam("enabled"))
-		return
-	}
-	old, err := s.Store.PersonalSubscriptionsEnabled(r.Context())
-	if err != nil {
-		WriteError(w, r, err)
-		return
-	}
-	if err := s.Store.SetPersonalSubscriptionsEnabled(r.Context(), *body.Enabled); err != nil {
-		WriteError(w, r, err)
-		return
-	}
-	s.audit(r, "personal_subscriptions_updated", "system_setting", store.SettingPersonalSubscriptions,
-		map[string]any{"enabled": old}, map[string]any{"enabled": *body.Enabled})
-	WriteJSON(w, http.StatusOK, map[string]any{"enabled": *body.Enabled})
 }
 
 func (s *Server) handleAdminSetSubscriptionProviders(w http.ResponseWriter, r *http.Request) {

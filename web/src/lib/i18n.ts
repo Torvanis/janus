@@ -509,7 +509,7 @@ export const en = {
     connectedToast: '{provider} connected',
     disconnectTitle: 'Disconnect {provider}?',
     disconnectConsequence:
-      'Janus revokes its sign-in at the provider and deletes the stored credential. Tools calling {prefix}{provider}/… with your token will start failing. Past usage stays in your request history.',
+      'Janus deletes the stored sign-in, and ends it at the provider where it can. Tools calling {prefix}{provider}/… with your token will start failing. Past usage stays in your request history.',
     disconnectedToast: '{provider} disconnected',
     unavailableTitle: 'Personal subscriptions are off',
     unavailableBody: 'Your administrator has not turned on personal subscriptions for this organization.',
@@ -613,7 +613,7 @@ export const en = {
     noConnections: 'Nobody has connected a subscription yet.',
     disconnectTitle: 'Disconnect {user}’s {provider} subscription?',
     disconnectConsequence:
-      'The credential is revoked at the provider and deleted. {user} can connect again unless the provider is disabled.',
+      'The stored sign-in is deleted, and ended at the provider where possible. If someone else has the same account connected, theirs keeps working. {user} can connect again unless the provider is disabled or sharing the account is off.',
     disabledNote:
       'Disabling a provider stops all personal traffic to it immediately. Existing connections are kept so people can re-use them if you enable it again.',
     featureLabel: 'Personal subscriptions',
@@ -631,6 +631,10 @@ export const en = {
     connectionsSummary: '{count} people connected',
     viewConnections: 'Show connections',
     hideConnections: 'Hide connections',
+    sharingLabel: 'Let more than one person connect the same account',
+    sharingDescription:
+      'Everyone who connects it shares its limits, and the provider’s terms may not allow sharing between people.',
+    sharedAccount: 'Shared account',
   },
   notifications: {
     title: 'Notifications',

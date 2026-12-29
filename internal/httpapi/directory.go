@@ -1,7 +1,6 @@
 package httpapi
 
 import (
-	"encoding/json"
 	"errors"
 	"net/http"
 	"net/url"
@@ -231,8 +230,8 @@ func (s *Server) handleAdminGetDirectory(w http.ResponseWriter, r *http.Request)
 
 func (s *Server) handleAdminPutDirectory(w http.ResponseWriter, r *http.Request) {
 	var body directoryBody
-	if err := json.NewDecoder(r.Body).Decode(&body); err != nil {
-		WriteError(w, r, ErrInvalidRequest("invalid JSON body"))
+	if apiErr := decodeAuthJSON(w, r, &body); apiErr != nil {
+		WriteError(w, r, apiErr)
 		return
 	}
 	d, apiErr := body.validate()
@@ -282,8 +281,8 @@ func (s *Server) handleAdminTestDirectory(w http.ResponseWriter, r *http.Request
 		directoryBody
 		Login string `json:"login"`
 	}
-	if err := json.NewDecoder(r.Body).Decode(&body); err != nil {
-		WriteError(w, r, ErrInvalidRequest("invalid JSON body"))
+	if apiErr := decodeAuthJSON(w, r, &body); apiErr != nil {
+		WriteError(w, r, apiErr)
 		return
 	}
 	d, apiErr := body.directoryBody.validate()

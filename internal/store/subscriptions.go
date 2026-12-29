@@ -133,6 +133,15 @@ const SettingSubscriptionProviders = "subscription_providers"
 // connection, so turning it back on restores exactly what was there.
 const SettingPersonalSubscriptions = "personal_subscriptions"
 
+// SettingSubscriptionSharing is the organization-wide switch
+// ({"enabled": true}) that lets more than one person connect the same vendor
+// account, each with their own sign-in. Absent = off.
+const SettingSubscriptionSharing = "subscription_sharing"
+
+// ErrSubscriptionAccountTaken means another person already connected this
+// vendor account and SettingSubscriptionSharing is off.
+var ErrSubscriptionAccountTaken = errors.New("subscription account is connected to another user")
+
 // SubscriptionConnection is one user's connected vendor plan.
 type SubscriptionConnection struct {
 	ID             string `json:"id"`
@@ -300,14 +309,35 @@ func (s *Store) UserSubscription(ctx context.Context, userID, provider string) (
 	return c, err
 }
 
-// SubscriptionByAccount finds the connection (by any user) to a specific
-// vendor account. Used to keep one vendor account bound to one Janus user.
-func (s *Store) SubscriptionByAccount(ctx context.Context, provider, subject string) (*SubscriptionConnection, error) {
-	c, err := scanSubscription(s.queryRow(ctx, `SELECT `+subscriptionColumns+subscriptionFrom+`WHERE c.provider = ? AND c.account_subject = ?`, provider, subject).Scan)
-	if errors.Is(err, sql.ErrNoRows) {
-		return nil, ErrNotFound
+// SubscriptionHeldByOthers reports whether anyone but userID has this vendor
+// account connected. A deleted person whose content is still held counts:
+// restoring them brings their connection back.
+func (s *Store) SubscriptionHeldByOthers(ctx context.Context, provider, subject, userID string) (bool, error) {
+	var n int
+	err := s.queryRow(ctx, `SELECT COUNT(*) FROM subscription_connection WHERE provider = ? AND account_subject = ? AND user_id <> ?`,
+		provider, subject, userID).Scan(&n)
+	return n > 0, err
+}
+
+// CheckSubscriptionAccount returns ErrSubscriptionAccountTaken when userID may
+// not connect this vendor account: somebody else has it, sharing is off, and
+// userID is not reconnecting the account they already hold.
+func (s *Store) CheckSubscriptionAccount(ctx context.Context, provider, subject, userID string) error {
+	taken, err := s.SubscriptionHeldByOthers(ctx, provider, subject, userID)
+	if err != nil || !taken {
+		return err
 	}
-	return c, err
+	if shared, err := s.SubscriptionSharingEnabled(ctx); err != nil || shared {
+		return err
+	}
+	own, err := s.UserSubscription(ctx, userID, provider)
+	if err == nil && own.AccountSubject == subject {
+		return nil
+	}
+	if err != nil && !errors.Is(err, ErrNotFound) {
+		return err
+	}
+	return ErrSubscriptionAccountTaken
 }
 
 // SubscriptionUpsert is the full credential state written on connect.
@@ -327,7 +357,10 @@ type SubscriptionUpsert struct {
 
 // UpsertSubscription stores (or replaces) a user's connection to a provider.
 // Reconnecting the same provider replaces the old credentials in place, so a
-// user never holds two live connections to one vendor.
+// user never holds two live connections to one vendor. It returns
+// ErrSubscriptionAccountTaken when CheckSubscriptionAccount refuses; the check
+// and the write are one step, so of two people connecting the same account at
+// the same moment only one gets it while sharing is off.
 func (s *Store) UpsertSubscription(ctx context.Context, in SubscriptionUpsert) (*SubscriptionConnection, error) {
 	models, err := json.Marshal(nonNilStrings(in.Models))
 	if err != nil {
@@ -349,7 +382,17 @@ func (s *Store) UpsertSubscription(ctx context.Context, in SubscriptionUpsert) (
 		reasoning = "{}"
 	}
 	now := FormatTime(nowUTC())
-	if err := s.exec(ctx, `INSERT INTO subscription_connection
+	err = s.writeTx(ctx, func(s *Store) error {
+		// SQLite has one writer; on PostgreSQL replicas take turns per account.
+		if s.dialect == DialectPostgres {
+			if err := s.exec(ctx, `SELECT pg_advisory_xact_lock(hashtext(?))`, "janus.subscription|"+in.Provider+"|"+in.AccountSubject); err != nil {
+				return err
+			}
+		}
+		if err := s.CheckSubscriptionAccount(ctx, in.Provider, in.AccountSubject, in.UserID); err != nil {
+			return err
+		}
+		return s.exec(ctx, `INSERT INTO subscription_connection
 		(id, user_id, provider, account_subject, account_email, account_name, access_token_encrypted, refresh_token_encrypted,
 		 access_expires_at, models_json, selected_models_json, status, last_error, last_used_at, created_at, updated_at,
 		 meta_json, checked_at, check_error, usage_json, usage_at, reasoning_json)
@@ -363,8 +406,10 @@ func (s *Store) UpsertSubscription(ctx context.Context, in SubscriptionUpsert) (
 		 capabilities_json = CASE WHEN subscription_connection.account_subject = excluded.account_subject
 		   THEN subscription_connection.capabilities_json ELSE '{}' END,
 		 status = excluded.status, last_error = '', updated_at = excluded.updated_at`,
-		NewID(), in.UserID, in.Provider, in.AccountSubject, in.AccountEmail, in.Name, in.EncryptedAccess, in.EncryptedRefresh,
-		formatExpiry(in.AccessExpiresAt), string(models), string(selected), SubscriptionActive, now, now, string(meta), now, reasoning); err != nil {
+			NewID(), in.UserID, in.Provider, in.AccountSubject, in.AccountEmail, in.Name, in.EncryptedAccess, in.EncryptedRefresh,
+			formatExpiry(in.AccessExpiresAt), string(models), string(selected), SubscriptionActive, now, now, string(meta), now, reasoning)
+	})
+	if err != nil {
 		return nil, fmt.Errorf("store subscription: %w", err)
 	}
 	return s.UserSubscription(ctx, in.UserID, in.Provider)
@@ -666,7 +711,29 @@ func (s *Store) SubscriptionProviderSettings(ctx context.Context) (map[string]bo
 // PersonalSubscriptionsEnabled reads the organization-wide master switch.
 // Absent = off.
 func (s *Store) PersonalSubscriptionsEnabled(ctx context.Context) (bool, error) {
-	raw, _, err := s.systemSetting(ctx, SettingPersonalSubscriptions)
+	return s.enabledSetting(ctx, SettingPersonalSubscriptions)
+}
+
+// SetPersonalSubscriptionsEnabled stores the master switch.
+func (s *Store) SetPersonalSubscriptionsEnabled(ctx context.Context, enabled bool) error {
+	return s.setEnabledSetting(ctx, SettingPersonalSubscriptions, enabled)
+}
+
+// SubscriptionSharingEnabled reads whether more than one person may connect
+// the same vendor account. Absent = off.
+func (s *Store) SubscriptionSharingEnabled(ctx context.Context) (bool, error) {
+	return s.enabledSetting(ctx, SettingSubscriptionSharing)
+}
+
+// SetSubscriptionSharingEnabled stores the sharing switch. Connections that
+// already share an account are kept when it is turned off.
+func (s *Store) SetSubscriptionSharingEnabled(ctx context.Context, enabled bool) error {
+	return s.setEnabledSetting(ctx, SettingSubscriptionSharing, enabled)
+}
+
+// enabledSetting reads an {"enabled": bool} system setting. Absent = off.
+func (s *Store) enabledSetting(ctx context.Context, key string) (bool, error) {
+	raw, _, err := s.systemSetting(ctx, key)
 	if errors.Is(err, ErrNotFound) {
 		return false, nil
 	}
@@ -677,18 +744,17 @@ func (s *Store) PersonalSubscriptionsEnabled(ctx context.Context) (bool, error) 
 		Enabled bool `json:"enabled"`
 	}
 	if err := json.Unmarshal([]byte(raw), &doc); err != nil {
-		return false, fmt.Errorf("decode %s setting: %w", SettingPersonalSubscriptions, err)
+		return false, fmt.Errorf("decode %s setting: %w", key, err)
 	}
 	return doc.Enabled, nil
 }
 
-// SetPersonalSubscriptionsEnabled stores the master switch.
-func (s *Store) SetPersonalSubscriptionsEnabled(ctx context.Context, enabled bool) error {
+func (s *Store) setEnabledSetting(ctx context.Context, key string, enabled bool) error {
 	encoded, err := json.Marshal(map[string]bool{"enabled": enabled})
 	if err != nil {
 		return err
 	}
-	return s.putSystemSetting(ctx, SettingPersonalSubscriptions, string(encoded))
+	return s.putSystemSetting(ctx, key, string(encoded))
 }
 
 // SetSubscriptionProviderSettings stores the per-provider enablement.

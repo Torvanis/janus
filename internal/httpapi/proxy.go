@@ -1204,6 +1204,12 @@ func (s *Server) handleProxy(w http.ResponseWriter, r *http.Request) {
 		prepared, err = providerAdapter.Prepare(adapter.Upstream{
 			ID: upstream.ID, Name: upstream.Name, BaseURL: upstream.BaseURL, APIKey: apiKey, AdapterType: upstream.AdapterType,
 		}, adapterReq)
+		var badRequest *adapter.RequestError
+		if errors.As(err, &badRequest) {
+			// The caller asked for something this provider cannot do.
+			s.rejectProxyEvent(w, r, ErrInvalidRequest(badRequest.Message).WithParam(badRequest.Param), event, started)
+			return
+		}
 		if err != nil {
 			s.rejectProxyEvent(w, r, ErrUpstreamUnavailable(upstream.Name).WithReason(err.Error()), event, started)
 			return
@@ -2201,6 +2207,19 @@ func (s *Server) relayBuffered(w http.ResponseWriter, resp *http.Response, provi
 		if resp.StatusCode < 300 && s.refuseOversizedMedia(w, media, event) {
 			return adapter.Usage{}
 		}
+		if t, ok := providerAdapter.(adapter.ResponseTyper); ok && resp.StatusCode < 300 && t.ResponseContentType(adapterReq) != "" {
+			// The provider's own JSON is not the audio the caller asked
+			// for, and too much of it to translate.
+			apiErr := newError(http.StatusBadGateway, CodeResponseTooLarge, "server_error",
+				"The audio is larger than this gateway accepts in one response. Send shorter text.")
+			apiErr.RequestID = event.RequestID
+			event.ErrorCode, event.HTTPStatus = apiErr.Code, apiErr.Status()
+			event.ResponseBytes = int64(len(payload))
+			w.Header().Set("Content-Type", "application/json")
+			w.WriteHeader(apiErr.Status())
+			_ = json.NewEncoder(w).Encode(map[string]any{"error": apiErr})
+			return adapter.Usage{}
+		}
 		w.WriteHeader(resp.StatusCode)
 		total, err := io.Copy(w, io.MultiReader(bytes.NewReader(payload), resp.Body))
 		if err != nil {
@@ -2225,16 +2244,29 @@ func (s *Server) relayBuffered(w http.ResponseWriter, resp *http.Response, provi
 	translated, err := providerAdapter.TransformResponse(adapterReq, payload)
 	if err != nil {
 		s.Logger.Warn("translate proxied response", "error", err.Error(), "adapter", providerAdapter.Type(), "request_id", event.RequestID)
-		apiErr := newError(http.StatusBadGateway, CodeUpstreamDown, "server_error",
-			"The upstream response could not be translated to the OpenAI format: "+err.Error())
+		apiErr := replyError(err)
+		if apiErr != nil {
+			// The provider said yes and sent nothing: the log shows the
+			// failure the caller got, not the provider's 200.
+			event.HTTPStatus = apiErr.Status()
+		} else {
+			apiErr = newError(http.StatusBadGateway, CodeUpstreamDown, "server_error",
+				"The upstream response could not be translated to the OpenAI format: "+err.Error())
+		}
 		apiErr.RequestID = event.RequestID
-		event.ErrorCode = CodeUpstreamDown
+		event.ErrorCode = apiErr.Code
 		w.Header().Set("Content-Type", "application/json")
-		w.WriteHeader(http.StatusBadGateway)
+		w.WriteHeader(apiErr.Status())
 		_ = json.NewEncoder(w).Encode(map[string]any{"error": apiErr})
 		return extracted
 	}
 	payload = translated
+	translatedType := ""
+	if t, ok := providerAdapter.(adapter.ResponseTyper); ok && resp.StatusCode < 300 {
+		if translatedType = t.ResponseContentType(adapterReq); translatedType != "" {
+			w.Header().Set("Content-Type", translatedType)
+		}
+	}
 	if inline != nil && resp.StatusCode < 300 {
 		// Images linked on the upstream's own host are fetched and
 		// returned inline: the caller never gets an internal address.
@@ -2260,6 +2292,10 @@ func (s *Server) relayBuffered(w http.ResponseWriter, resp *http.Response, provi
 		// music the tracks the reply carries (metered per track).
 		var tracks int
 		event.SoundSeconds, tracks = replySound(event.EndpointPath, payload)
+		if translatedType == "audio/pcm" {
+			// No header to read, but the adapter's PCM is always the same.
+			event.SoundSeconds = float64(len(payload)) / adapter.SpeechPCMBytesPerSecond
+		}
 		if strings.HasSuffix(strings.TrimRight(event.EndpointPath, "/"), "/chat/completions") {
 			event.MusicReply, event.MusicTracks = true, tracks
 		}
@@ -2405,7 +2441,8 @@ const hardKillRecheckInterval = 250 * time.Millisecond
 //
 // A stream the UPSTREAM ends early is recorded as a failure: the read fails
 // (connection reset, truncated chunked body) or the body ends with no
-// terminal signal at all (no [DONE], no finish_reason, no usage). The client
+// terminal signal at all (no [DONE], no finish_reason, no usage), or the
+// transformer knows it was cut short (adapter.StreamOutcome). The client
 // already has a 200, so the event keeps that status but carries
 // upstream.stream_interrupted, and the client gets the same in-band error
 // frame as every other cut instead of a stream that just stops.
@@ -2546,6 +2583,9 @@ func (s *Server) relayStream(w http.ResponseWriter, r *http.Request, resp *http.
 				// hard-kill and cap paths, so the failure is attributable.
 				s.Logger.WarnContext(r.Context(), "translate proxied stream", "error", transformErr.Error(), "adapter", providerAdapter.Type(), "request_id", event.RequestID)
 				event.ErrorCode = CodeUpstreamDown
+				if apiErr := replyError(transformErr); apiErr != nil {
+					event.ErrorCode = apiErr.Code
+				}
 				s.writeStreamTranslateError(w, flusher, transformErr, event.RequestID)
 				stopped = true
 				break
@@ -2613,9 +2653,22 @@ func (s *Server) relayStream(w http.ResponseWriter, r *http.Request, resp *http.
 		}
 	}
 	got := collector.Usage()
+	outcome, _ := transformer.(adapter.StreamOutcome)
+	if outcome != nil {
+		event.SoundSeconds = outcome.SoundSeconds()
+	}
 	if !stopped && resp.StatusCode < 300 && r.Context().Err() == nil {
 		finished := sawDone || got.FinishReason != "" || got.Reported || got.CostReported
-		if readErr != nil || !finished {
+		if readErr == nil && outcome != nil && outcome.Interrupted() {
+			// The transformer has already told the client. A policy cut on
+			// that last frame keeps its own code.
+			s.Logger.WarnContext(r.Context(), "upstream stream interrupted",
+				"request_id", event.RequestID, "upstream_id", event.UpstreamID, "model", event.ModelName,
+				"relayed_bytes", total, "cause", "the upstream closed the stream before it finished")
+			if event.ErrorCode == "" {
+				event.ErrorCode = CodeUpstreamInterrupted
+			}
+		} else if readErr != nil || !finished {
 			cause := "the upstream closed the stream before it finished"
 			if readErr != nil {
 				cause = "the upstream connection failed mid-stream: " + readErr.Error()
@@ -2884,11 +2937,28 @@ func (s *Server) writeStreamShutdownError(w http.ResponseWriter, flusher http.Fl
 	}
 }
 
+// replyError is the refusal for a provider answer that holds nothing to
+// return (adapter.ReplyError), nil for any other error: 400 when the
+// provider's content filter stopped it, 502 when it produced nothing.
+func replyError(err error) *APIError {
+	var empty *adapter.ReplyError
+	if !errors.As(err, &empty) {
+		return nil
+	}
+	if empty.Refused {
+		return ErrInvalidRequest(empty.Message)
+	}
+	return newError(http.StatusBadGateway, CodeUpstreamDown, "server_error", empty.Message)
+}
+
 // writeStreamTranslateError tells the client, in-band, that the upstream
 // stream could not be rewritten into the OpenAI format and was cut.
 func (s *Server) writeStreamTranslateError(w http.ResponseWriter, flusher http.Flusher, cause error, requestID string) {
-	apiErr := newError(http.StatusBadGateway, CodeUpstreamDown, "server_error",
-		"This stream was stopped: the upstream response could not be translated to the OpenAI format: "+cause.Error())
+	apiErr := replyError(cause)
+	if apiErr == nil {
+		apiErr = newError(http.StatusBadGateway, CodeUpstreamDown, "server_error",
+			"This stream was stopped: the upstream response could not be translated to the OpenAI format: "+cause.Error())
+	}
 	apiErr.RequestID = requestID
 	payload, err := json.Marshal(map[string]any{"error": apiErr})
 	if err != nil {

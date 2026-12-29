@@ -1,5 +1,37 @@
 # Changelog
 
+## [2026.12.3] — 2026-12-29
+
+### Security
+
+- **High severity: a very large request to the password sign-in addresses could exhaust a gateway's memory.** These addresses answer before anyone has signed in, and Janus put no limit on how much they read. Someone without an account could make a gateway run out of memory and stop serving until it restarted. The problem gives nobody access and exposes no data. **All earlier versions are affected**, including gateways where everyone uses single sign-on. **Upgrade to 2026.12.3.** If you cannot upgrade right away, set a request size limit of 64 KB for addresses that start with `/auth/local/` in the proxy in front of Janus.
+- **Every request that needs no sign-in now has a size limit.** Sign-in, first-run setup and documentation feedback requests larger than 64 KB are refused with 413. The forms for your own password and two-factor code, password accounts, identity providers and the directory have the same limit.
+- **es-toolkit 1.54.0 and parse5 8.1.1** (GHSA-mc5p-3gj7-h877 and GHSA-wp8c-jm64-5g84), libraries the web console uses to show diagrams and formulas.
+
+### Added
+
+- **Text to speech on Google Gemini.** `/v1/audio/speech` now works with Gemini text-to-speech models on a Google Gemini upstream. OpenAI retires `tts-1`, `tts-1-hd` and `gpt-4o-mini-tts` on January 6, 2027. An OpenAI speech client can move to a Gemini 3.8 voice by changing only the model name, or without any change when it uses a managed model.
+  - **Models:** `gemini-3.8-flash-tts`, `gemini-3.8-flash-lite-tts`, `gemini-3.1-flash-tts-preview`, `gemini-2.5-flash-preview-tts` and `gemini-2.5-pro-preview-tts`.
+  - **Formats:** the 3.8 models return `mp3` (the default, as with OpenAI), `wav` and `pcm`. The 3.1 and 2.5 models return `wav` (the default) and `pcm`. A format the model cannot return, and a `speed` other than 1, get a 400 that says why.
+  - **Voices:** each OpenAI voice name always gives the same Gemini voice, and Gemini's own voice names work too. The voices are not copies of OpenAI's, so listen before you switch. `instructions` sets the speaking style on the 3.8 models.
+  - **Streaming:** `stream_format: sse` sends the audio as it is made, in every format the model returns. A stream that Google ends early is recorded as a failure (`upstream.stream_interrupted`) and the caller gets an error event.
+  - **Billing and quotas:** requests are billed from the text and audio tokens Google reports, and sound-minute quotas count the real length of the speech. When Google refuses a text or returns no audio, the caller gets an error with Google's reason.
+  - Documented under Pricing by modality → Voice.
+- **More than one person can connect the same subscription account, if an administrator allows it.** This is off by default. Turn it on under Administration → Settings → General → Personal subscriptions → Let more than one person connect the same account.
+  - Each person signs in to the provider themselves and has their own connection, model choices and history in Janus.
+  - **People who share an account also share its limits, and the provider's terms may not allow sharing between people.** Check the terms before you turn this on.
+  - The administrator's connection list marks these accounts as Shared account. The people using one are not told about each other.
+  - Turning the switch off keeps existing connections and blocks new ones.
+
+### Changed
+
+- **Upgrading from 2026.12.2 runs no migrations.** No environment variables were added, renamed or removed.
+- **Disconnecting a shared subscription account removes only that person's sign-in.** While someone else has the same account connected, disconnecting it or deleting a person removes the sign-in stored in Janus and does not cancel it at the provider. When the last person disconnects, Janus also cancels the sign-in at the provider, where the provider supports it (SuperGrok and X Premium+).
+
+### Fixed
+
+- **A refused SuperGrok sign-in could disconnect the person already using that account.** When someone tried to connect a SuperGrok or X Premium+ account that another Janus user had connected, Janus refused and also canceled the new sign-in at xAI. xAI does not say whether that ends the account's other sign-ins, so the first person's connection could stop working. Janus now only discards the refused sign-in.
+
 ## [2026.12.2] — 2026-12-19
 
 ### Added

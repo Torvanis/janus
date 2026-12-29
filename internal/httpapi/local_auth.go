@@ -110,8 +110,8 @@ func (s *Server) handleLocalSetup(w http.ResponseWriter, r *http.Request) {
 		Name     string `json:"name"`
 		Password string `json:"password"`
 	}
-	if err := json.NewDecoder(r.Body).Decode(&in); err != nil {
-		WriteError(w, r, ErrInvalidRequest("invalid JSON body"))
+	if apiErr := decodeAuthJSON(w, r, &in); apiErr != nil {
+		WriteError(w, r, apiErr)
 		return
 	}
 	u, err := s.Store.CreateLocalUser(r.Context(), in.Email, in.Name, in.Password, true)
@@ -150,8 +150,8 @@ func (s *Server) handleLocalLogin(w http.ResponseWriter, r *http.Request) {
 		Password   string `json:"password"`
 		RedirectTo string `json:"redirect_to"`
 	}
-	if err := json.NewDecoder(r.Body).Decode(&in); err != nil {
-		WriteError(w, r, ErrInvalidRequest("invalid JSON body"))
+	if apiErr := decodeAuthJSON(w, r, &in); apiErr != nil {
+		WriteError(w, r, apiErr)
 		return
 	}
 	r = withSignInMethod(r, "local")
@@ -211,8 +211,8 @@ func (s *Server) handleLocalTOTP(w http.ResponseWriter, r *http.Request) {
 		Code       string `json:"code"`
 		RedirectTo string `json:"redirect_to"`
 	}
-	if err := json.NewDecoder(r.Body).Decode(&in); err != nil {
-		WriteError(w, r, ErrInvalidRequest("invalid JSON body"))
+	if apiErr := decodeAuthJSON(w, r, &in); apiErr != nil {
+		WriteError(w, r, apiErr)
 		return
 	}
 	code := strings.ReplaceAll(strings.TrimSpace(in.Code), " ", "")
@@ -423,8 +423,8 @@ func (s *Server) handleMeSetPassword(w http.ResponseWriter, r *http.Request) {
 		Current string `json:"current_password"`
 		New     string `json:"new_password"`
 	}
-	if err := json.NewDecoder(r.Body).Decode(&in); err != nil {
-		WriteError(w, r, ErrInvalidRequest("invalid JSON body"))
+	if apiErr := decodeAuthJSON(w, r, &in); apiErr != nil {
+		WriteError(w, r, apiErr)
 		return
 	}
 	cred, err := s.Store.LocalCredential(r.Context(), u.ID)
@@ -505,8 +505,8 @@ func (s *Server) handleMeTOTPConfirm(w http.ResponseWriter, r *http.Request) {
 	var in struct {
 		Code string `json:"code"`
 	}
-	if err := json.NewDecoder(r.Body).Decode(&in); err != nil {
-		WriteError(w, r, ErrInvalidRequest("invalid JSON body"))
+	if apiErr := decodeAuthJSON(w, r, &in); apiErr != nil {
+		WriteError(w, r, apiErr)
 		return
 	}
 	secret, alg, err := s.Store.TOTPSecret(r.Context(), s.Cipher, u.ID)
@@ -536,8 +536,8 @@ func (s *Server) handleMeTOTPDisable(w http.ResponseWriter, r *http.Request) {
 	var in struct {
 		Password string `json:"password"`
 	}
-	if err := json.NewDecoder(r.Body).Decode(&in); err != nil {
-		WriteError(w, r, ErrInvalidRequest("invalid JSON body"))
+	if apiErr := decodeAuthJSON(w, r, &in); apiErr != nil {
+		WriteError(w, r, apiErr)
 		return
 	}
 	if _, _, err := s.Store.CheckPassword(r.Context(), u.Email, in.Password); err != nil && !errors.Is(err, store.ErrTOTPRequired) {
@@ -583,8 +583,8 @@ func (s *Server) handleAdminCreateLocalUser(w http.ResponseWriter, r *http.Reque
 		Password string `json:"password"`
 		Admin    bool   `json:"admin"`
 	}
-	if err := json.NewDecoder(r.Body).Decode(&in); err != nil {
-		WriteError(w, r, ErrInvalidRequest("invalid JSON body"))
+	if apiErr := decodeAuthJSON(w, r, &in); apiErr != nil {
+		WriteError(w, r, apiErr)
 		return
 	}
 	if err := s.checkSeatAvailable(r.Context()); err != nil {
@@ -607,8 +607,8 @@ func (s *Server) handleAdminResetPassword(w http.ResponseWriter, r *http.Request
 	var in struct {
 		Password string `json:"password"`
 	}
-	if err := json.NewDecoder(r.Body).Decode(&in); err != nil {
-		WriteError(w, r, ErrInvalidRequest("invalid JSON body"))
+	if apiErr := decodeAuthJSON(w, r, &in); apiErr != nil {
+		WriteError(w, r, apiErr)
 		return
 	}
 	if _, err := s.Store.UserByID(r.Context(), id); err != nil {

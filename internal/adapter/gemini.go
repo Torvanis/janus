@@ -30,6 +30,8 @@ const GeminiAPIBase = "https://generativelanguage.googleapis.com/v1beta/openai"
 //     OpenAI endpoint cannot call (Live/bidi-only models, the AQA endpoint).
 //   - completion_tokens leaves out thinking tokens while total_tokens includes
 //     them, and Google bills thinking as output, so output is total − prompt.
+//   - Speech (/v1/audio/speech) is not on that endpoint at all and goes to
+//     the native API, translated both ways (gemini_speech.go).
 //
 // Google Vertex AI (service-account keys, regional endpoints) is the separate
 // "vertex" adapter.
@@ -176,6 +178,10 @@ func (a *Gemini) Prepare(up Upstream, req *Request) (*Prepared, error) {
 		}
 		return &Prepared{URL: target, Header: geminiNativeHeaders(req.Header, up.APIKey), Body: req.Body}, nil
 	}
+	if isSpeech(req) {
+		// The compatible endpoint has no /audio/speech (gemini_speech.go).
+		return a.prepareSpeech(up, req)
+	}
 	if geminiNativeRequest(req) {
 		// Built-in tools exist only on the native API (gemini_native.go).
 		body, err := chatToGeminiNative(req.Body, req.Model)
@@ -240,6 +246,9 @@ func (a *Gemini) TransformResponse(req *Request, body []byte) ([]byte, error) {
 	if isGeminiNativeCall(req) {
 		return body, nil
 	}
+	if isSpeech(req) {
+		return geminiSpeechAudio(req, body)
+	}
 	if geminiNativeRequest(req) {
 		return geminiNativeCompletion(body, req.Model)
 	}
@@ -254,6 +263,9 @@ func (a *Gemini) TransformResponse(req *Request, body []byte) ([]byte, error) {
 func (a *Gemini) NewStreamTransformer(req *Request, h http.Header) StreamTransformer {
 	if isGeminiNativeCall(req) {
 		return PassthroughStream{}
+	}
+	if isSpeech(req) {
+		return newGeminiSpeechStream(req)
 	}
 	if geminiNativeRequest(req) {
 		return &geminiNativeStream{model: req.Model}

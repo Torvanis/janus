@@ -44,6 +44,11 @@ export function PersonalSubscriptionsCard(): ReactNode {
     onSuccess: invalidate,
     onError: (error: Error) => toast(error.message, 'danger'),
   });
+  const setSharing = useMutation({
+    mutationFn: (enabled: boolean) => api.put('/api/v1/admin/subscriptions/sharing', { enabled }),
+    onSuccess: invalidate,
+    onError: (error: Error) => toast(error.message, 'danger'),
+  });
   const disconnect = useMutation({
     mutationFn: (c: SubscriptionConnection) => api.del(`/api/v1/admin/subscriptions/${encodeURIComponent(c.id)}`),
     onSuccess: () => {
@@ -117,6 +122,26 @@ export function PersonalSubscriptionsCard(): ReactNode {
                 </div>
 
                 <div>
+                  <label className="row" style={{ gap: 'var(--janus-space-2)', cursor: 'pointer' }}>
+                    <input
+                      type="checkbox"
+                      checked={d.sharing}
+                      disabled={setSharing.isPending}
+                      onChange={() => setSharing.mutate(!d.sharing)}
+                      aria-describedby="subscription-sharing-note"
+                    />
+                    <strong>{t('adminSubscriptions.sharingLabel')}</strong>
+                  </label>
+                  <p
+                    id="subscription-sharing-note"
+                    className="small secondary"
+                    style={{ margin: 'var(--janus-space-1) 0 0 26px' }}
+                  >
+                    {t('adminSubscriptions.sharingDescription')}
+                  </p>
+                </div>
+
+                <div>
                   <button
                     type="button"
                     className="btn btn-ghost btn-sm"
@@ -149,7 +174,10 @@ export function PersonalSubscriptionsCard(): ReactNode {
                               <tr key={c.id}>
                                 <td>{c.user_email || c.user_id}</td>
                                 <td>{providerName(c.provider)}</td>
-                                <td className="secondary">{c.account_email || c.account_name}</td>
+                                <td className="secondary">
+                                  {c.account_email || c.account_name}{' '}
+                                  {c.shared_account ? <Badge tone="info">{t('adminSubscriptions.sharedAccount')}</Badge> : null}
+                                </td>
                                 <td>
                                   {c.status === 'active' ? (
                                     <Badge tone="success">{t('subscriptions.statusActive')}</Badge>

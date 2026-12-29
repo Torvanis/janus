@@ -1409,6 +1409,7 @@ func (s *Server) handleDocsFeedback(w http.ResponseWriter, r *http.Request) {
 		Helpful bool   `json:"helpful"`
 		Note    string `json:"note"`
 	}
+	r.Body = http.MaxBytesReader(w, r.Body, maxAuthBody) // anonymous, like the sign-in forms
 	if err := decodeJSON(r, &body); err != nil {
 		WriteError(w, r, err)
 		return

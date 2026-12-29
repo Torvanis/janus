@@ -444,4 +444,30 @@ describe('PersonalSubscriptionsCard', () => {
     await userEvent.setup().click(openai);
     expect(mocked.put).toHaveBeenCalledWith('/api/v1/admin/subscriptions/providers', { enabled: { openai: true } });
   });
+
+  it('switches account sharing and marks accounts more than one person connected', async () => {
+    const shared = { ...conn(['m-a']), account_email: 'family@example.com' };
+    mocked.get.mockResolvedValue({
+      offline: false,
+      enabled: true,
+      sharing: false,
+      providers: [],
+      connections: [
+        { ...shared, id: 'c1', user_email: 'ana@example.com', shared_account: true },
+        { ...shared, id: 'c2', user_email: 'ben@example.com', shared_account: false },
+      ],
+    });
+    mocked.put.mockResolvedValue({});
+    wrap(<PersonalSubscriptionsCard />);
+    const user = userEvent.setup();
+    const box = (await screen.findByRole('checkbox', {
+      name: 'Let more than one person connect the same account',
+    })) as HTMLInputElement;
+    expect(box.checked).toBe(false);
+    await user.click(box);
+    expect(mocked.put).toHaveBeenCalledWith('/api/v1/admin/subscriptions/sharing', { enabled: true });
+    await user.click(screen.getByRole('button', { name: /Show connections/ }));
+    expect(within(screen.getByRole('row', { name: /ana@example.com/ })).getByText('Shared account')).toBeTruthy();
+    expect(within(screen.getByRole('row', { name: /ben@example.com/ })).queryByText('Shared account')).toBeNull();
+  });
 });

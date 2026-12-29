@@ -2144,6 +2144,9 @@
           },
           "400": {
             "description": "Invalid email or password shorter than 12 characters."
+          },
+          "413": {
+            "description": "The body is larger than 64 KB."
           }
         }
       }
@@ -2160,6 +2163,9 @@
           },
           "401": {
             "description": "bad_credentials (same for wrong email and wrong password)."
+          },
+          "413": {
+            "description": "The body is larger than 64 KB."
           },
           "423": {
             "description": "Locked after 10 failed attempts (15 minutes)."
@@ -2185,6 +2191,9 @@
           },
           "401": {
             "description": "bad_code, or pending_expired after 5 minutes / 5 attempts."
+          },
+          "413": {
+            "description": "The body is larger than 64 KB."
           }
         }
       }
@@ -5113,7 +5122,7 @@
           "app"
         ],
         "summary": "Disconnect a subscription",
-        "description": "Revokes the sign-in at the provider (best effort) and deletes the stored credential. Past usage keeps its subscription attribution.",
+        "description": "Deletes the stored credential and revokes the sign-in at the provider (best effort; skipped while someone else has the same provider account connected). Past usage keeps its subscription attribution.",
         "security": [
           {
             "sessionCookie": []
@@ -5137,7 +5146,7 @@
           "admin"
         ],
         "summary": "Personal subscriptions overview",
-        "description": "Per-provider enablement and every user's connection.",
+        "description": "Per-provider enablement, whether one provider account may be connected by more than one person (sharing), and every user's connection. shared_account marks a connection whose provider account someone else has connected too.",
         "security": [
           {
             "sessionCookie": []
@@ -5145,7 +5154,7 @@
         ],
         "responses": {
           "200": {
-            "description": "providers[] and connections[]."
+            "description": "enabled, sharing, providers[] and connections[]."
           }
         }
       }
@@ -5233,13 +5242,53 @@
         }
       }
     },
+    "/api/v1/admin/subscriptions/sharing": {
+      "put": {
+        "tags": [
+          "admin"
+        ],
+        "summary": "Let more than one person connect the same account",
+        "description": "Organization-wide switch, off by default. On, each person signs in to the provider themselves and gets their own connection. Turning it off keeps existing connections and blocks new sharing. Refused on an offline installation.",
+        "security": [
+          {
+            "sessionCookie": []
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object",
+                "required": [
+                  "enabled"
+                ],
+                "properties": {
+                  "enabled": {
+                    "type": "boolean"
+                  }
+                }
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "The new state."
+          },
+          "403": {
+            "description": "Offline installation."
+          }
+        }
+      }
+    },
     "/api/v1/admin/subscriptions/{id}": {
       "delete": {
         "tags": [
           "admin"
         ],
         "summary": "Disconnect a user's subscription",
-        "description": "Revokes and deletes another user's connection.",
+        "description": "Deletes another user's connection. It is also revoked at the provider, unless someone else has the same provider account connected.",
         "security": [
           {
             "sessionCookie": []

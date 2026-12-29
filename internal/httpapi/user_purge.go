@@ -63,10 +63,11 @@ func (s *Server) purgeUserContent(ctx context.Context, userID string) error {
 }
 
 // revokeSubscriptionAtVendor revokes a connection's refresh token at the
-// vendor (best effort, bounded); the caller deletes the row.
+// vendor (best effort, bounded); the caller deletes the row. It does nothing
+// while someone else has the same vendor account connected.
 func (s *Server) revokeSubscriptionAtVendor(ctx context.Context, conn *store.SubscriptionConnection) {
 	provider, ok := subscription.Get(conn.Provider)
-	if !ok || s.Cipher == nil {
+	if !ok || s.Cipher == nil || s.subscriptionShared(ctx, conn.Provider, conn.AccountSubject, conn.UserID) {
 		return
 	}
 	refresh, err := s.Cipher.Decrypt(conn.EncryptedRefreshToken())
@@ -78,6 +79,18 @@ func (s *Server) revokeSubscriptionAtVendor(ctx context.Context, conn *store.Sub
 	if err := provider.Revoke(rctx, s.ownPersonalClient(ctx, provider), refresh); err != nil {
 		s.Logger.WarnContext(ctx, "revoke subscription at vendor", "subscription_id", conn.ID, "provider", conn.Provider, "error", err.Error())
 	}
+}
+
+// subscriptionShared reports whether someone other than userID has this
+// vendor account connected. Then nothing may be revoked at the vendor: xAI
+// does not document whether revoking one sign-in ends the account's others
+// (RFC 7009 leaves it to the server). When unsure, it says yes.
+func (s *Server) subscriptionShared(ctx context.Context, provider, subject, userID string) bool {
+	shared, err := s.Store.SubscriptionHeldByOthers(ctx, provider, subject, userID)
+	if err != nil {
+		s.Logger.WarnContext(ctx, "look up shared subscription account", "provider", provider, "error", err.Error())
+	}
+	return shared || err != nil
 }
 
 // chatPurgeDeleted removes conversations their owner deleted more than

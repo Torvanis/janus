@@ -9584,7 +9584,7 @@ Exhibit B - "Incompatible With Secondary Licenses" Notice
   defined by the Mozilla Public License, v. 2.0.
 ```
 
-## entities 6.0.1
+## entities 9.0.0
 
 ### LICENSE
 
@@ -9602,7 +9602,7 @@ THIS IS PROVIDED BY THE COPYRIGHT HOLDERS AND CONTRIBUTORS "AS IS" AND ANY EXPRE
 EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
 ```
 
-## es-toolkit 1.52.0
+## es-toolkit 1.54.0
 
 ### LICENSE
 
@@ -9798,14 +9798,14 @@ TORTIOUS ACTION, ARISING OUT OF OR IN CONNECTION WITH THE USE OR PERFORMANCE OF
 THIS SOFTWARE.
 ```
 
-## hast-util-from-html 2.0.3
+## hast-util-from-html 2.1.0
 
 ### license
 
 ```text
 (The MIT License)
 
-Copyright (c) 2022 Titus Wormer <tituswormer@gmail.com>
+Copyright (c) Titus Wormer <tituswormer@gmail.com>
 
 Permission is hereby granted, free of charge, to any person obtaining
 a copy of this software and associated documentation files (the
@@ -12216,7 +12216,7 @@ SOFTWARE OR THE USE OR OTHER DEALINGS IN THE SOFTWARE.
     SOFTWARE
 ```
 
-## parse5 7.3.0
+## parse5 8.1.1
 
 ### LICENSE
 

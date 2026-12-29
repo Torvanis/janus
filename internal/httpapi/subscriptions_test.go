@@ -426,7 +426,7 @@ func TestPersonalSubscriptionEndToEnd(t *testing.T) {
 	if id, out := h.connectXAI(t, otherSess); id != "" || out["status"] != "failed" || !strings.Contains(out["message"].(string), "another Janus user") {
 		t.Fatalf("second user connecting same account: id=%q out=%v", id, out)
 	}
-	// That attempt minted tokens at the fake and revoked them; the owner's
+	// That attempt minted tokens at the fake; the owner's
 	// stored refresh token (refresh-1) is now stale at the fake, exactly
 	// like a real rotation by another client. Put the owner's back.
 	fake.mu.Lock()
@@ -480,7 +480,7 @@ func TestPersonalSubscriptionEndToEnd(t *testing.T) {
 	fake.mu.Lock()
 	revoked := append([]string{}, fake.revoked...)
 	fake.mu.Unlock()
-	if len(revoked) < 2 {
+	if len(revoked) != 1 { // the refused second user's sign-in is never revoked
 		t.Fatalf("vendor revoke calls: %v", revoked)
 	}
 	audits, _, err := h.store.ListAudit(ctx, store.AuditFilter{Limit: 50})

@@ -1,7 +1,6 @@
 package httpapi
 
 import (
-	"encoding/json"
 	"errors"
 	"net/http"
 	"net/url"
@@ -180,8 +179,8 @@ func (s *Server) handleAdminListIdentityProviders(w http.ResponseWriter, r *http
 
 func (s *Server) handleAdminCreateIdentityProvider(w http.ResponseWriter, r *http.Request) {
 	var body identityProviderBody
-	if err := json.NewDecoder(r.Body).Decode(&body); err != nil {
-		WriteError(w, r, ErrInvalidRequest("invalid JSON body"))
+	if apiErr := decodeAuthJSON(w, r, &body); apiErr != nil {
+		WriteError(w, r, apiErr)
 		return
 	}
 	in, apiErr := body.validate()
@@ -214,8 +213,8 @@ func (s *Server) handleAdminUpdateIdentityProvider(w http.ResponseWriter, r *htt
 		return
 	}
 	var body identityProviderBody
-	if err := json.NewDecoder(r.Body).Decode(&body); err != nil {
-		WriteError(w, r, ErrInvalidRequest("invalid JSON body"))
+	if apiErr := decodeAuthJSON(w, r, &body); apiErr != nil {
+		WriteError(w, r, apiErr)
 		return
 	}
 	in, apiErr := body.validate()
@@ -270,7 +269,7 @@ func (s *Server) handleAdminTestIdentityProvider(w http.ResponseWriter, r *http.
 	var body struct {
 		IssuerURL string `json:"issuer_url"`
 	}
-	if err := json.NewDecoder(r.Body).Decode(&body); err != nil || strings.TrimSpace(body.IssuerURL) == "" {
+	if apiErr := decodeAuthJSON(w, r, &body); apiErr != nil || strings.TrimSpace(body.IssuerURL) == "" {
 		WriteError(w, r, ErrInvalidRequest("issuer_url is required"))
 		return
 	}

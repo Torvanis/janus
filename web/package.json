@@ -47,6 +47,9 @@
     "vitest": "^4.1.12"
   },
   "overrides": {
-    "katex": "$katex"
+    "katex": "$katex",
+    "jsdom": {
+      "parse5": "^8.1.1"
+    }
   }
 }
