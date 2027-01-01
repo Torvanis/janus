@@ -303,30 +303,28 @@
     },
     {
       "provider": "anthropic",
+      "model": "claude-opus-5-6",
+      "type": "chat",
+      "context_window": 1000000,
+      "lines": {
+        "rate_cache_write_1h_nanousd": 8000000000,
+        "rate_cache_write_5m_nanousd": 5000000000,
+        "rate_cached_nanousd": 200000000,
+        "rate_in_nanousd": 4000000000,
+        "rate_out_nanousd": 20000000000
+      },
+      "source": {
+        "url": "https://platform.claude.com/docs/en/about-claude/pricing",
+        "read_at": "2026-12-22"
+      },
+      "note": "Standard pricing. Input $4, 5m cache writes $5, 1h cache writes $8, cache hits $0.20, output $20 per MTok. Batch and fast-mode prices not encoded."
+    },
+    {
+      "provider": "anthropic",
       "model": "claude-sonnet-4-20250514",
       "type": "chat",
       "aliases": [
         "claude-sonnet-4-0"
-      ],
-      "context_window": 200000,
-      "lines": {
-        "rate_in_nanousd": 3000000000,
-        "rate_out_nanousd": 15000000000,
-        "rate_cached_nanousd": 300000000,
-        "rate_cache_write_5m_nanousd": 3750000000,
-        "rate_cache_write_1h_nanousd": 6000000000
-      },
-      "source": {
-        "url": "https://platform.claude.com/docs/en/about-claude/pricing",
-        "read_at": "2026-11-16"
-      }
-    },
-    {
-      "provider": "anthropic",
-      "model": "claude-sonnet-4-5-20250929",
-      "type": "chat",
-      "aliases": [
-        "claude-sonnet-4-5"
       ],
       "context_window": 200000,
       "lines": {
@@ -394,6 +392,24 @@
         "url": "https://platform.claude.com/docs/en/about-claude/pricing",
         "read_at": "2026-11-16"
       }
+    },
+    {
+      "provider": "anthropic",
+      "model": "claude-sonnet-5-6",
+      "type": "chat",
+      "context_window": 1000000,
+      "lines": {
+        "rate_cache_write_1h_nanousd": 4000000000,
+        "rate_cache_write_5m_nanousd": 2500000000,
+        "rate_cached_nanousd": 100000000,
+        "rate_in_nanousd": 2000000000,
+        "rate_out_nanousd": 10000000000
+      },
+      "source": {
+        "url": "https://platform.claude.com/docs/en/about-claude/pricing",
+        "read_at": "2026-12-22"
+      },
+      "note": "Standard pricing. Input $2, 5m cache writes $2.50, 1h cache writes $4, cache hits $0.10, output $10 per MTok. Batch prices not encoded."
     }
   ]
 }

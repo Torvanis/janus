@@ -384,9 +384,9 @@ func TestParseV1StaysStrict(t *testing.T) {
 			t.Errorf("v1 %s: accepted", name)
 		}
 	}
-	// The bundled catalog is format 1 and parses with nothing skipped.
+	// The bundled catalog is format 2 and parses with nothing skipped.
 	b, err := pricecatalog.Bundled()
-	if err != nil || b.FormatMajor() != 1 || b.NotUnderstood.Count != 0 {
+	if err != nil || b.FormatMajor() != 2 || b.NotUnderstood.Count != 0 {
 		t.Fatalf("bundled: %v %+v", err, b)
 	}
 	if !strings.HasPrefix(pricecatalog.DefaultV2URL, "https://janusedge.com/") {

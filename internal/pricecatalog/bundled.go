@@ -7,13 +7,16 @@ import (
 	"sync"
 )
 
-// The bundled catalog and its signature, built from source/ with
-// `go run ./cmd/janus-price-catalog build` and signed with `… sign`.
+// The bundled catalog and its signature: the published format 2 file, byte
+// for byte. Format 1 has no rates for audio, image and video tokens, service
+// tiers or songs; a model priced from it would be billed at its text rate.
+// catalog.json beside it is the same version in format 1, built from source/
+// with `go run ./cmd/janus-price-catalog build`; it is not in the binary.
 //
-//go:embed catalog.json
+//go:embed catalog-v2.json
 var bundledJSON []byte
 
-//go:embed catalog.json.sig
+//go:embed catalog-v2.json.sig
 var bundledSig []byte
 
 // Loaded is a catalog in use, with where it came from.

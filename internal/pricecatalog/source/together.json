@@ -3,6 +3,46 @@
   "entries": [
     {
       "provider": "together",
+      "model": "MiniMaxAI/MiniMax-M3.1-Flash",
+      "type": "chat",
+      "lines": {
+        "rate_cached_nanousd": 15000000,
+        "rate_in_nanousd": 150000000,
+        "rate_out_nanousd": 600000000
+      },
+      "source": {
+        "url": "https://docs.together.ai/docs/serverless/models",
+        "read_at": "2026-11-19"
+      }
+    },
+    {
+      "provider": "together",
+      "model": "Prism-ML/Ternary-Bonsai-27B",
+      "type": "chat",
+      "lines": {
+        "rate_in_nanousd": 0,
+        "rate_out_nanousd": 0
+      },
+      "source": {
+        "url": "https://docs.together.ai/docs/serverless/models",
+        "read_at": "2026-11-19"
+      },
+      "note": "Listed as Free."
+    },
+    {
+      "provider": "together",
+      "model": "Qwen/Qwen3-TTS-12Hz-1.7B",
+      "type": "tts",
+      "lines": {
+        "price_mchar_nanousd": 20000000000
+      },
+      "source": {
+        "url": "https://docs.together.ai/docs/serverless/models",
+        "read_at": "2026-11-19"
+      }
+    },
+    {
+      "provider": "together",
       "model": "Qwen/Qwen3.5-9B",
       "type": "chat",
       "lines": {
@@ -16,14 +56,94 @@
     },
     {
       "provider": "together",
-      "model": "canopylabs/orpheus-3b-0.1-ft",
-      "type": "tts",
+      "model": "Qwen/Qwen3.6-Plus",
+      "type": "chat",
       "lines": {
-        "price_mchar_nanousd": 15000000000
+        "rate_in_nanousd": 500000000,
+        "rate_out_nanousd": 3000000000
       },
       "source": {
         "url": "https://docs.together.ai/docs/serverless/models",
-        "read_at": "2026-11-06"
+        "read_at": "2026-11-19"
+      }
+    },
+    {
+      "provider": "together",
+      "model": "Qwen/Qwen3.7-Max",
+      "type": "chat",
+      "lines": {
+        "rate_cached_nanousd": 500000000,
+        "rate_in_nanousd": 2500000000,
+        "rate_out_nanousd": 7500000000
+      },
+      "source": {
+        "url": "https://docs.together.ai/docs/serverless/models",
+        "read_at": "2026-11-19"
+      }
+    },
+    {
+      "provider": "together",
+      "model": "Qwen/Qwen3.7-Plus",
+      "type": "chat",
+      "lines": {
+        "rate_in_nanousd": 320000000,
+        "rate_out_nanousd": 1280000000
+      },
+      "source": {
+        "url": "https://docs.together.ai/docs/serverless/models",
+        "read_at": "2026-11-19"
+      }
+    },
+    {
+      "provider": "together",
+      "model": "Qwen/Qwen3.8-Flash",
+      "type": "chat",
+      "lines": {
+        "rate_in_nanousd": 150000000,
+        "rate_out_nanousd": 470000000
+      },
+      "source": {
+        "url": "https://docs.together.ai/docs/serverless/models",
+        "read_at": "2026-11-19"
+      }
+    },
+    {
+      "provider": "together",
+      "model": "Qwen/Qwen4-Max",
+      "type": "chat",
+      "context_window": 1000000,
+      "lines": {
+        "rate_cached_nanousd": 75000000,
+        "rate_in_nanousd": 1500000000,
+        "rate_out_nanousd": 4500000000
+      },
+      "source": {
+        "url": "https://docs.together.ai/docs/serverless/models",
+        "read_at": "2026-11-27"
+      }
+    },
+    {
+      "provider": "together",
+      "model": "cartesia/sonic",
+      "type": "tts",
+      "lines": {
+        "price_mchar_nanousd": 65000000000
+      },
+      "source": {
+        "url": "https://docs.together.ai/docs/serverless/models",
+        "read_at": "2026-11-19"
+      }
+    },
+    {
+      "provider": "together",
+      "model": "cartesia/sonic-2",
+      "type": "tts",
+      "lines": {
+        "price_mchar_nanousd": 65000000000
+      },
+      "source": {
+        "url": "https://docs.together.ai/docs/serverless/models",
+        "read_at": "2026-11-19"
       }
     },
     {
@@ -54,6 +174,106 @@
     },
     {
       "provider": "together",
+      "model": "deepseek-ai/DeepSeek-V4.1-Flash-1017",
+      "type": "chat",
+      "lines": {
+        "rate_cached_nanousd": 6000000,
+        "rate_in_nanousd": 300000000,
+        "rate_out_nanousd": 1200000000
+      },
+      "source": {
+        "url": "https://docs.together.ai/docs/serverless/models",
+        "read_at": "2026-11-19"
+      }
+    },
+    {
+      "provider": "together",
+      "model": "deepseek-ai/DeepSeek-V4.1-Flash-1017-fast",
+      "type": "chat",
+      "lines": {
+        "rate_cached_nanousd": 12000000,
+        "rate_in_nanousd": 600000000,
+        "rate_out_nanousd": 2400000000
+      },
+      "source": {
+        "url": "https://docs.together.ai/docs/serverless/models",
+        "read_at": "2026-11-24"
+      }
+    },
+    {
+      "provider": "together",
+      "model": "deepseek-ai/DeepSeek-V4.1-Flash-1017-spot",
+      "type": "chat",
+      "lines": {
+        "rate_cached_nanousd": 4000000,
+        "rate_in_nanousd": 200000000,
+        "rate_out_nanousd": 800000000
+      },
+      "source": {
+        "url": "https://docs.together.ai/docs/serverless/models",
+        "read_at": "2026-12-19"
+      },
+      "note": "Spot variant with its own API model string."
+    },
+    {
+      "provider": "together",
+      "model": "deepseek-ai/DeepSeek-V4.1-Flash-1214",
+      "type": "chat",
+      "lines": {
+        "rate_cached_nanousd": 4800000,
+        "rate_in_nanousd": 240000000,
+        "rate_out_nanousd": 960000000
+      },
+      "source": {
+        "url": "https://docs.together.ai/docs/serverless/models",
+        "read_at": "2026-12-16"
+      }
+    },
+    {
+      "provider": "together",
+      "model": "deepseek-ai/DeepSeek-V4.1-Flash-1214-fast",
+      "type": "chat",
+      "lines": {
+        "rate_cached_nanousd": 9600000,
+        "rate_in_nanousd": 480000000,
+        "rate_out_nanousd": 1920000000
+      },
+      "source": {
+        "url": "https://docs.together.ai/docs/serverless/models",
+        "read_at": "2026-12-18"
+      }
+    },
+    {
+      "provider": "together",
+      "model": "deepseek-ai/DeepSeek-V4.1-Flash-1214-spot",
+      "type": "chat",
+      "lines": {
+        "rate_cached_nanousd": 1500000,
+        "rate_in_nanousd": 75000000,
+        "rate_out_nanousd": 300000000
+      },
+      "source": {
+        "url": "https://docs.together.ai/docs/serverless/models",
+        "read_at": "2026-12-31"
+      },
+      "note": "Spot variant with its own API model string. Input $0.075 / cached input $0.0015 / output $0.30 per 1M tokens."
+    },
+    {
+      "provider": "together",
+      "model": "elorian-labs/glimpse-1.0",
+      "type": "chat",
+      "lines": {
+        "rate_cached_nanousd": 60000000,
+        "rate_in_nanousd": 600000000,
+        "rate_out_nanousd": 3000000000
+      },
+      "source": {
+        "url": "https://docs.together.ai/docs/serverless/models",
+        "read_at": "2026-11-19"
+      }
+    },
+    {
+      "provider": "together",
       "model": "hexgrad/Kokoro-82M",
       "type": "tts",
       "lines": {
@@ -62,6 +282,34 @@
       "source": {
         "url": "https://docs.together.ai/docs/serverless/models",
         "read_at": "2026-11-06"
+      }
+    },
+    {
+      "provider": "together",
+      "model": "meta-models/Muse-Glimmer-30B",
+      "type": "chat",
+      "lines": {
+        "rate_cached_nanousd": 40000000,
+        "rate_in_nanousd": 350000000,
+        "rate_out_nanousd": 1500000000
+      },
+      "source": {
+        "url": "https://docs.together.ai/docs/serverless/models",
+        "read_at": "2026-11-19"
+      }
+    },
+    {
+      "provider": "together",
+      "model": "meta-models/Muse-Spark-Open-816B-A42B",
+      "type": "chat",
+      "lines": {
+        "rate_cached_nanousd": 150000000,
+        "rate_in_nanousd": 1250000000,
+        "rate_out_nanousd": 4250000000
+      },
+      "source": {
+        "url": "https://docs.together.ai/docs/serverless/models",
+        "read_at": "2026-11-19"
       }
     },
     {
@@ -80,15 +328,68 @@
     },
     {
       "provider": "together",
+      "model": "moonshotai/Kimi-K3.1-Pro",
+      "type": "chat",
+      "lines": {
+        "rate_cached_nanousd": 200000000,
+        "rate_in_nanousd": 2000000000,
+        "rate_out_nanousd": 10000000000
+      },
+      "source": {
+        "url": "https://docs.together.ai/docs/serverless/models",
+        "read_at": "2026-11-19"
+      }
+    },
+    {
+      "provider": "together",
       "model": "nvidia/NVIDIA-Nemotron-3.5-Super-VL",
       "type": "chat",
       "lines": {
+        "rate_cached_nanousd": 20000000,
         "rate_in_nanousd": 150000000,
         "rate_out_nanousd": 500000000
       },
       "source": {
         "url": "https://docs.together.ai/docs/serverless/models",
-        "read_at": "2026-11-06"
+        "read_at": "2026-11-19"
+      }
+    },
+    {
+      "provider": "together",
+      "model": "nvidia/nemotron-3-asr-streaming-0.6b",
+      "type": "stt",
+      "lines": {
+        "price_audio_minute_nanousd": 4500000
+      },
+      "source": {
+        "url": "https://docs.together.ai/docs/serverless/models",
+        "read_at": "2026-11-23"
+      },
+      "note": "Realtime only (Together lists this model as \"$0.0045 per audio min (realtime only)\")."
+    },
+    {
+      "provider": "together",
+      "model": "nvidia/nemotron-3.5-asr-streaming-0.6b",
+      "type": "stt",
+      "lines": {
+        "price_audio_minute_nanousd": 4500000
+      },
+      "source": {
+        "url": "https://docs.together.ai/docs/serverless/models",
+        "read_at": "2026-11-23"
+      },
+      "note": "Realtime only (Together lists this model as \"$0.0045 per audio min (realtime only)\")."
+    },
+    {
+      "provider": "together",
+      "model": "nvidia/parakeet-tdt-0.6b-v3",
+      "type": "stt",
+      "lines": {
+        "price_audio_minute_nanousd": 1500000
+      },
+      "source": {
+        "url": "https://docs.together.ai/docs/serverless/models",
+        "read_at": "2026-11-19"
       }
     },
     {
@@ -105,16 +406,115 @@
     },
     {
       "provider": "together",
+      "model": "reflection/Beam-1.0-501B-A23B",
+      "type": "chat",
+      "lines": {
+        "rate_cached_nanousd": 40000000,
+        "rate_in_nanousd": 400000000,
+        "rate_out_nanousd": 1200000000
+      },
+      "source": {
+        "url": "https://docs.together.ai/docs/serverless/models",
+        "read_at": "2026-11-19"
+      }
+    },
+    {
+      "provider": "together",
+      "model": "ricursive-ai/Ripple-65B-Preview",
+      "type": "chat",
+      "lines": {
+        "rate_cached_nanousd": 20000000,
+        "rate_in_nanousd": 200000000,
+        "rate_out_nanousd": 600000000
+      },
+      "source": {
+        "url": "https://docs.together.ai/docs/serverless/models",
+        "read_at": "2026-11-19"
+      }
+    },
+    {
+      "provider": "together",
+      "model": "stepfun-ai/Step-5",
+      "type": "chat",
+      "lines": {
+        "rate_cached_nanousd": 100000000,
+        "rate_in_nanousd": 1000000000,
+        "rate_out_nanousd": 2700000000
+      },
+      "source": {
+        "url": "https://docs.together.ai/docs/serverless/models",
+        "read_at": "2026-12-04"
+      }
+    },
+    {
+      "provider": "together",
+      "model": "tencent/Hy4",
+      "type": "chat",
+      "context_window": 1048576,
+      "lines": {
+        "rate_cached_nanousd": 42000000,
+        "rate_in_nanousd": 834000000,
+        "rate_out_nanousd": 2501000000
+      },
+      "source": {
+        "url": "https://docs.together.ai/docs/serverless/models",
+        "read_at": "2026-11-20"
+      }
+    },
+    {
+      "provider": "together",
+      "model": "thinkingmachines/Inkling-2-Small",
+      "type": "chat",
+      "lines": {
+        "rate_cached_nanousd": 30000000,
+        "rate_in_nanousd": 300000000,
+        "rate_out_nanousd": 1000000000
+      },
+      "source": {
+        "url": "https://docs.together.ai/docs/serverless/models",
+        "read_at": "2026-11-19"
+      }
+    },
+    {
+      "provider": "together",
+      "model": "zai-org/GLM-5.2",
+      "type": "chat",
+      "lines": {
+        "rate_cached_nanousd": 260000000,
+        "rate_in_nanousd": 1400000000,
+        "rate_out_nanousd": 4400000000
+      },
+      "source": {
+        "url": "https://docs.together.ai/docs/serverless/models",
+        "read_at": "2026-11-19"
+      }
+    },
+    {
+      "provider": "together",
       "model": "zai-org/GLM-5.3",
       "type": "chat",
       "lines": {
-        "rate_in_nanousd": 1400000000,
-        "rate_out_nanousd": 4400000000,
-        "rate_cached_nanousd": 260000000
+        "rate_cached_nanousd": 234000000,
+        "rate_in_nanousd": 1260000000,
+        "rate_out_nanousd": 3960000000
       },
       "source": {
-        "url": "https://www.together.ai/pricing",
-        "read_at": "2026-11-06"
+        "url": "https://docs.together.ai/docs/serverless/models",
+        "read_at": "2026-12-11"
+      }
+    },
+    {
+      "provider": "together",
+      "model": "zai-org/GLM-5.3-Flash",
+      "type": "chat",
+      "lines": {
+        "rate_cached_nanousd": 30000000,
+        "rate_in_nanousd": 150000000,
+        "rate_out_nanousd": 500000000
+      },
+      "source": {
+        "url": "https://docs.together.ai/docs/serverless/models",
+        "read_at": "2026-11-19"
       }
     }
   ]

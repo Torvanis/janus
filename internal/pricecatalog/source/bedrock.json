@@ -121,6 +121,26 @@
     },
     {
       "provider": "bedrock",
+      "model": "anthropic.claude-opus-5-6",
+      "aliases": [
+        "us.anthropic.claude-opus-5-6"
+      ],
+      "type": "chat",
+      "lines": {
+        "rate_cache_write_1h_nanousd": 8800000000,
+        "rate_cache_write_5m_nanousd": 5500000000,
+        "rate_cached_nanousd": 220000000,
+        "rate_in_nanousd": 4400000000,
+        "rate_out_nanousd": 22000000000
+      },
+      "source": {
+        "url": "https://pricing.us-east-1.amazonaws.com/offers/v1.0/aws/AmazonBedrockFoundationModels/current/us-east-1/index.json",
+        "read_at": "2026-12-22"
+      },
+      "note": "Geographic US profile; in-region not supported; us-east-1 Standard prices."
+    },
+    {
+      "provider": "bedrock",
       "model": "anthropic.claude-sonnet-4-20250514-v1:0",
       "type": "chat",
       "aliases": [
@@ -189,6 +209,27 @@
         "read_at": "2026-11-06"
       },
       "note": " In-region and geographic (us./eu./apac.) profiles; us-east-1 prices."
+    },
+    {
+      "provider": "bedrock",
+      "model": "anthropic.claude-sonnet-5-6",
+      "aliases": [
+        "in.anthropic.claude-sonnet-5-6",
+        "us.anthropic.claude-sonnet-5-6"
+      ],
+      "type": "chat",
+      "lines": {
+        "rate_cache_write_1h_nanousd": 4400000000,
+        "rate_cache_write_5m_nanousd": 2750000000,
+        "rate_cached_nanousd": 110000000,
+        "rate_in_nanousd": 2200000000,
+        "rate_out_nanousd": 11000000000
+      },
+      "source": {
+        "url": "https://pricing.us-east-1.amazonaws.com/offers/v1.0/aws/AmazonBedrockFoundationModels/current/us-east-1/index.json",
+        "read_at": "2026-12-22"
+      },
+      "note": "Geographic US and India profiles; in-region not supported; us-east-1 Standard prices."
     },
     {
       "provider": "bedrock",
@@ -265,6 +306,23 @@
     },
     {
       "provider": "bedrock",
+      "model": "global.anthropic.claude-opus-5-6",
+      "type": "chat",
+      "lines": {
+        "rate_cache_write_1h_nanousd": 8000000000,
+        "rate_cache_write_5m_nanousd": 5000000000,
+        "rate_cached_nanousd": 200000000,
+        "rate_in_nanousd": 4000000000,
+        "rate_out_nanousd": 20000000000
+      },
+      "source": {
+        "url": "https://pricing.us-east-1.amazonaws.com/offers/v1.0/aws/AmazonBedrockFoundationModels/current/us-east-1/index.json",
+        "read_at": "2026-12-22"
+      },
+      "note": "Global cross-region profile; us-east-1 prices."
+    },
+    {
+      "provider": "bedrock",
       "model": "global.anthropic.claude-sonnet-4-20250514-v1:0",
       "type": "chat",
       "lines": {
@@ -312,6 +370,503 @@
         "read_at": "2026-11-06"
       },
       "note": "Global cross-region profile; us-east-1 prices."
+    },
+    {
+      "provider": "bedrock",
+      "model": "global.anthropic.claude-sonnet-5-6",
+      "type": "chat",
+      "lines": {
+        "rate_cache_write_1h_nanousd": 4000000000,
+        "rate_cache_write_5m_nanousd": 2500000000,
+        "rate_cached_nanousd": 100000000,
+        "rate_in_nanousd": 2000000000,
+        "rate_out_nanousd": 10000000000
+      },
+      "source": {
+        "url": "https://pricing.us-east-1.amazonaws.com/offers/v1.0/aws/AmazonBedrockFoundationModels/current/us-east-1/index.json",
+        "read_at": "2026-12-22"
+      },
+      "note": "Global cross-region profile; us-east-1 prices."
+    },
+    {
+      "provider": "bedrock",
+      "model": "global.openai.gpt-5.6-luna",
+      "type": "chat",
+      "lines": {
+        "rate_cached_nanousd": 20000000,
+        "rate_cached_nanousd@prompt_over=272000": 40000000,
+        "rate_in_nanousd": 200000000,
+        "rate_in_nanousd@prompt_over=272000": 400000000,
+        "rate_out_nanousd": 1200000000,
+        "rate_out_nanousd@prompt_over=272000": 1800000000
+      },
+      "source": {
+        "url": "https://docs.aws.amazon.com/bedrock/latest/userguide/model-card-openai-gpt-56-luna.html",
+        "read_at": "2026-12-23"
+      },
+      "note": "Global cross-region profile. Standard tier, short context: input $0.20, cached $0.02, output $1.20 per 1M tokens. Long context (more than 272K input tokens): input $0.40, cached $0.04, output $1.80. Cache writes (30-minute) are not encoded: the schema has no 30-minute cache-write line."
+    },
+    {
+      "provider": "bedrock",
+      "model": "global.openai.gpt-5.6-terra",
+      "type": "chat",
+      "lines": {
+        "rate_cached_nanousd": 200000000,
+        "rate_cached_nanousd@prompt_over=272000": 400000000,
+        "rate_in_nanousd": 2000000000,
+        "rate_in_nanousd@prompt_over=272000": 4000000000,
+        "rate_out_nanousd": 12000000000,
+        "rate_out_nanousd@prompt_over=272000": 18000000000
+      },
+      "source": {
+        "url": "https://docs.aws.amazon.com/bedrock/latest/userguide/model-card-openai-gpt-56-terra.html",
+        "read_at": "2026-12-23"
+      },
+      "note": "Global cross-region profile. Standard tier, short context: input $2.00, cached $0.20, output $12.00 per 1M tokens. Long context (more than 272K input tokens): input $4.00, cached $0.40, output $18.00. Cache writes (30-minute) are not encoded: the schema has no 30-minute cache-write line."
+    },
+    {
+      "provider": "bedrock",
+      "model": "global.openai.gpt-6-astra",
+      "type": "chat",
+      "lines": {
+        "rate_cached_nanousd": 1000000000,
+        "rate_cached_nanousd@prompt_over=272000": 2000000000,
+        "rate_in_nanousd": 10000000000,
+        "rate_in_nanousd@prompt_over=272000": 20000000000,
+        "rate_out_nanousd": 50000000000,
+        "rate_out_nanousd@prompt_over=272000": 75000000000
+      },
+      "source": {
+        "url": "https://docs.aws.amazon.com/bedrock/latest/userguide/model-card-openai-gpt-6-astra.html",
+        "read_at": "2026-12-23"
+      },
+      "note": "Global cross-region profile. Standard tier, short context: input $10.00, cached $1.00, output $50.00 per 1M tokens. Long context (more than 272K input tokens): input $20.00, cached $2.00, output $75.00. Cache writes (30-minute) are not encoded: the schema has no 30-minute cache-write line."
+    },
+    {
+      "provider": "bedrock",
+      "model": "global.openai.gpt-6-luna",
+      "type": "chat",
+      "lines": {
+        "rate_cached_nanousd": 10000000,
+        "rate_cached_nanousd@prompt_over=272000": 20000000,
+        "rate_in_nanousd": 100000000,
+        "rate_in_nanousd@prompt_over=272000": 200000000,
+        "rate_out_nanousd": 500000000,
+        "rate_out_nanousd@prompt_over=272000": 750000000
+      },
+      "source": {
+        "url": "https://docs.aws.amazon.com/bedrock/latest/userguide/model-card-openai-gpt-6-luna.html",
+        "read_at": "2026-12-23"
+      },
+      "note": "Global cross-region profile. Standard tier, short context: input $0.10, cached $0.01, output $0.50 per 1M tokens. Long context (more than 272K input tokens): input $0.20, cached $0.02, output $0.75. Cache writes (30-minute) are not encoded: the schema has no 30-minute cache-write line."
+    },
+    {
+      "provider": "bedrock",
+      "model": "global.openai.gpt-6-sol",
+      "type": "chat",
+      "lines": {
+        "rate_cached_nanousd": 200000000,
+        "rate_cached_nanousd@prompt_over=272000": 400000000,
+        "rate_in_nanousd": 2000000000,
+        "rate_in_nanousd@prompt_over=272000": 4000000000,
+        "rate_out_nanousd": 10000000000,
+        "rate_out_nanousd@prompt_over=272000": 15000000000
+      },
+      "source": {
+        "url": "https://docs.aws.amazon.com/bedrock/latest/userguide/model-card-openai-gpt-6-sol.html",
+        "read_at": "2026-12-23"
+      },
+      "note": "Global cross-region profile. Standard tier, short context: input $2.00, cached $0.20, output $10.00 per 1M tokens. Long context (more than 272K input tokens): input $4.00, cached $0.40, output $15.00. Cache writes (30-minute) are not encoded: the schema has no 30-minute cache-write line."
+    },
+    {
+      "provider": "bedrock",
+      "model": "global.openai.gpt-6.1-sol",
+      "type": "chat",
+      "lines": {
+        "rate_cached_nanousd": 100000000,
+        "rate_cached_nanousd@prompt_over=272000": 200000000,
+        "rate_in_nanousd": 2000000000,
+        "rate_in_nanousd@prompt_over=272000": 4000000000,
+        "rate_out_nanousd": 10000000000,
+        "rate_out_nanousd@prompt_over=272000": 15000000000
+      },
+      "source": {
+        "url": "https://docs.aws.amazon.com/bedrock/latest/userguide/model-card-openai-gpt-6-1-sol.html",
+        "read_at": "2026-12-23"
+      },
+      "note": "Global cross-region profile. Standard tier, short context: input $2.00, cached $0.10, output $10.00 per 1M tokens. Long context (more than 272K input tokens): input $4.00, cached $0.20, output $15.00. Cache writes (30-minute) are not encoded: the schema has no 30-minute cache-write line."
+    },
+    {
+      "provider": "bedrock",
+      "model": "global.openai.gpt-6.1-terra",
+      "type": "chat",
+      "lines": {
+        "rate_cached_nanousd": 50000000,
+        "rate_cached_nanousd@prompt_over=272000": 100000000,
+        "rate_in_nanousd": 1000000000,
+        "rate_in_nanousd@prompt_over=272000": 2000000000,
+        "rate_out_nanousd": 5000000000,
+        "rate_out_nanousd@prompt_over=272000": 7500000000
+      },
+      "source": {
+        "url": "https://docs.aws.amazon.com/bedrock/latest/userguide/model-card-openai-gpt-6-1-terra.html",
+        "read_at": "2026-12-23"
+      },
+      "note": "Global cross-region profile. Standard tier, short context: input $1.00, cached $0.05, output $5.00 per 1M tokens. Long context (more than 272K input tokens): input $2.00, cached $0.10, output $7.50. Cache writes (30-minute) are not encoded: the schema has no 30-minute cache-write line."
+    },
+    {
+      "provider": "bedrock",
+      "model": "global.openai.gpt-6.2-astra",
+      "type": "chat",
+      "lines": {
+        "rate_cached_nanousd": 400000000,
+        "rate_cached_nanousd@prompt_over=272000": 800000000,
+        "rate_in_nanousd": 8000000000,
+        "rate_in_nanousd@prompt_over=272000": 16000000000,
+        "rate_out_nanousd": 40000000000,
+        "rate_out_nanousd@prompt_over=272000": 60000000000
+      },
+      "source": {
+        "url": "https://docs.aws.amazon.com/bedrock/latest/userguide/model-card-openai-gpt-6-2-astra.html",
+        "read_at": "2026-12-23"
+      },
+      "note": "Global cross-region profile. Standard tier, short context: input $8.00, cached $0.40, output $40.00 per 1M tokens. Long context (more than 272K input tokens): input $16.00, cached $0.80, output $60.00. Cache writes (30-minute) are not encoded: the schema has no 30-minute cache-write line."
+    },
+    {
+      "provider": "bedrock",
+      "model": "global.openai.gpt-6.2-cyber",
+      "type": "chat",
+      "lines": {
+        "rate_cached_nanousd": 2000000000,
+        "rate_cached_nanousd@prompt_over=272000": 4000000000,
+        "rate_in_nanousd": 40000000000,
+        "rate_in_nanousd@prompt_over=272000": 80000000000,
+        "rate_out_nanousd": 200000000000,
+        "rate_out_nanousd@prompt_over=272000": 300000000000
+      },
+      "source": {
+        "url": "https://docs.aws.amazon.com/bedrock/latest/userguide/model-card-openai-gpt-6-2-cyber.html",
+        "read_at": "2026-12-23"
+      },
+      "note": "Global cross-region profile. Standard tier, short context: input $40.00, cached $2.00, output $200.00 per 1M tokens. Long context (more than 272K input tokens): input $80.00, cached $4.00, output $300.00. Cache writes (30-minute) are not encoded: the schema has no 30-minute cache-write line."
+    },
+    {
+      "provider": "bedrock",
+      "model": "global.openai.gpt-6.2-sol",
+      "type": "chat",
+      "lines": {
+        "rate_cached_nanousd": 100000000,
+        "rate_cached_nanousd@prompt_over=272000": 200000000,
+        "rate_in_nanousd": 2000000000,
+        "rate_in_nanousd@prompt_over=272000": 4000000000,
+        "rate_out_nanousd": 10000000000,
+        "rate_out_nanousd@prompt_over=272000": 15000000000
+      },
+      "source": {
+        "url": "https://docs.aws.amazon.com/bedrock/latest/userguide/model-card-openai-gpt-6-2-sol.html",
+        "read_at": "2026-12-23"
+      },
+      "note": "Global cross-region profile. Standard tier, short context: input $2.00, cached $0.10, output $10.00 per 1M tokens. Long context (more than 272K input tokens): input $4.00, cached $0.20, output $15.00. Cache writes (30-minute) are not encoded: the schema has no 30-minute cache-write line."
+    },
+    {
+      "provider": "bedrock",
+      "model": "global.openai.gpt-6.3-astra",
+      "type": "chat",
+      "lines": {
+        "rate_cached_nanousd": 400000000,
+        "rate_cached_nanousd@prompt_over=272000": 800000000,
+        "rate_in_nanousd": 8000000000,
+        "rate_in_nanousd@prompt_over=272000": 16000000000,
+        "rate_out_nanousd": 40000000000,
+        "rate_out_nanousd@prompt_over=272000": 60000000000
+      },
+      "source": {
+        "url": "https://docs.aws.amazon.com/bedrock/latest/userguide/model-card-openai-gpt-6-3-astra.html",
+        "read_at": "2026-12-23"
+      },
+      "note": "Global cross-region profile. Standard tier, short context: input $8.00, cached $0.40, output $40.00 per 1M tokens. Long context (more than 272K input tokens): input $16.00, cached $0.80, output $60.00. Cache writes (30-minute) are not encoded: the schema has no 30-minute cache-write line."
+    },
+    {
+      "provider": "bedrock",
+      "model": "openai.gpt-5.4",
+      "type": "chat",
+      "lines": {
+        "rate_cached_nanousd": 275000000,
+        "rate_cached_nanousd@prompt_over=272000": 550000000,
+        "rate_in_nanousd": 2750000000,
+        "rate_in_nanousd@prompt_over=272000": 5500000000,
+        "rate_out_nanousd": 16500000000,
+        "rate_out_nanousd@prompt_over=272000": 24750000000
+      },
+      "source": {
+        "url": "https://docs.aws.amazon.com/bedrock/latest/userguide/model-card-openai-gpt-54.html",
+        "read_at": "2026-12-23"
+      },
+      "note": "Bedrock OpenAI model. In-region (bedrock-mantle) prices. The model card lists a geo inference ID but no separate geo price row, so no geo alias is set. Standard tier, short context: input $2.75, cached $0.275, output $16.50 per 1M tokens. Long context (more than 272K input tokens): input $5.50, cached $0.55, output $24.75. Cache writes (30-minute) are not encoded: the schema has no 30-minute cache-write line. GovCloud prices not included."
+    },
+    {
+      "provider": "bedrock",
+      "model": "openai.gpt-5.5",
+      "type": "chat",
+      "lines": {
+        "rate_cached_nanousd": 550000000,
+        "rate_cached_nanousd@prompt_over=272000": 1100000000,
+        "rate_in_nanousd": 5500000000,
+        "rate_in_nanousd@prompt_over=272000": 11000000000,
+        "rate_out_nanousd": 33000000000,
+        "rate_out_nanousd@prompt_over=272000": 49500000000
+      },
+      "source": {
+        "url": "https://docs.aws.amazon.com/bedrock/latest/userguide/model-card-openai-gpt-55.html",
+        "read_at": "2026-12-23"
+      },
+      "note": "Bedrock OpenAI model. In-region (bedrock-mantle) prices. The model card lists a geo inference ID but no separate geo price row, so no geo alias is set. Standard tier, short context: input $5.50, cached $0.55, output $33.00 per 1M tokens. Long context (more than 272K input tokens): input $11.00, cached $1.10, output $49.50. Cache writes (30-minute) are not encoded: the schema has no 30-minute cache-write line. GovCloud prices not included."
+    },
+    {
+      "provider": "bedrock",
+      "model": "openai.gpt-5.6-cyber",
+      "type": "chat",
+      "lines": {
+        "rate_cached_nanousd": 1375000000,
+        "rate_in_nanousd": 13750000000,
+        "rate_out_nanousd": 82500000000
+      },
+      "source": {
+        "url": "https://docs.aws.amazon.com/bedrock/latest/userguide/model-card-openai-gpt-56-cyber.html",
+        "read_at": "2026-12-23"
+      },
+      "note": "Bedrock OpenAI model. In-region (bedrock-mantle) prices. The model card lists a geo inference ID but no separate geo price row, so no geo alias is set. Standard tier, short context: input $13.75, cached $1.375, output $82.50 per 1M tokens. The model card lists no long-context prices. Cache writes (30-minute) are not encoded: the schema has no 30-minute cache-write line. GovCloud prices not included."
+    },
+    {
+      "provider": "bedrock",
+      "model": "openai.gpt-5.6-luna",
+      "aliases": [
+        "us.openai.gpt-5.6-luna"
+      ],
+      "type": "chat",
+      "lines": {
+        "rate_cached_nanousd": 22000000,
+        "rate_cached_nanousd@prompt_over=272000": 44000000,
+        "rate_in_nanousd": 220000000,
+        "rate_in_nanousd@prompt_over=272000": 440000000,
+        "rate_out_nanousd": 1320000000,
+        "rate_out_nanousd@prompt_over=272000": 1980000000
+      },
+      "source": {
+        "url": "https://docs.aws.amazon.com/bedrock/latest/userguide/model-card-openai-gpt-56-luna.html",
+        "read_at": "2026-12-23"
+      },
+      "note": "Bedrock OpenAI model. In-region (bedrock-mantle) and Geo CRIS prices are the same; alias us.openai.gpt-5.6-luna. Standard tier, short context: input $0.22, cached $0.022, output $1.32 per 1M tokens. Long context (more than 272K input tokens): input $0.44, cached $0.044, output $1.98. Cache writes (30-minute) are not encoded: the schema has no 30-minute cache-write line. GovCloud prices not included."
+    },
+    {
+      "provider": "bedrock",
+      "model": "openai.gpt-5.6-terra",
+      "aliases": [
+        "us.openai.gpt-5.6-terra"
+      ],
+      "type": "chat",
+      "lines": {
+        "rate_cached_nanousd": 220000000,
+        "rate_cached_nanousd@prompt_over=272000": 440000000,
+        "rate_in_nanousd": 2200000000,
+        "rate_in_nanousd@prompt_over=272000": 4400000000,
+        "rate_out_nanousd": 13200000000,
+        "rate_out_nanousd@prompt_over=272000": 19800000000
+      },
+      "source": {
+        "url": "https://docs.aws.amazon.com/bedrock/latest/userguide/model-card-openai-gpt-56-terra.html",
+        "read_at": "2026-12-23"
+      },
+      "note": "Bedrock OpenAI model. In-region (bedrock-mantle) and Geo CRIS prices are the same; alias us.openai.gpt-5.6-terra. Standard tier, short context: input $2.20, cached $0.22, output $13.20 per 1M tokens. Long context (more than 272K input tokens): input $4.40, cached $0.44, output $19.80. Cache writes (30-minute) are not encoded: the schema has no 30-minute cache-write line. GovCloud prices not included."
+    },
+    {
+      "provider": "bedrock",
+      "model": "openai.gpt-6-astra",
+      "aliases": [
+        "us.openai.gpt-6-astra"
+      ],
+      "type": "chat",
+      "lines": {
+        "rate_cached_nanousd": 1100000000,
+        "rate_cached_nanousd@prompt_over=272000": 2200000000,
+        "rate_in_nanousd": 11000000000,
+        "rate_in_nanousd@prompt_over=272000": 22000000000,
+        "rate_out_nanousd": 55000000000,
+        "rate_out_nanousd@prompt_over=272000": 82500000000
+      },
+      "source": {
+        "url": "https://docs.aws.amazon.com/bedrock/latest/userguide/model-card-openai-gpt-6-astra.html",
+        "read_at": "2026-12-23"
+      },
+      "note": "Bedrock OpenAI model. In-region (bedrock-mantle) and Geo CRIS prices are the same; alias us.openai.gpt-6-astra. Standard tier, short context: input $11.00, cached $1.10, output $55.00 per 1M tokens. Long context (more than 272K input tokens): input $22.00, cached $2.20, output $82.50. Cache writes (30-minute) are not encoded: the schema has no 30-minute cache-write line. GovCloud prices not included."
+    },
+    {
+      "provider": "bedrock",
+      "model": "openai.gpt-6-luna",
+      "aliases": [
+        "us.openai.gpt-6-luna"
+      ],
+      "type": "chat",
+      "lines": {
+        "rate_cached_nanousd": 11000000,
+        "rate_cached_nanousd@prompt_over=272000": 22000000,
+        "rate_in_nanousd": 110000000,
+        "rate_in_nanousd@prompt_over=272000": 220000000,
+        "rate_out_nanousd": 550000000,
+        "rate_out_nanousd@prompt_over=272000": 825000000
+      },
+      "source": {
+        "url": "https://docs.aws.amazon.com/bedrock/latest/userguide/model-card-openai-gpt-6-luna.html",
+        "read_at": "2026-12-23"
+      },
+      "note": "Bedrock OpenAI model. In-region (bedrock-mantle) and Geo CRIS prices are the same; alias us.openai.gpt-6-luna. Standard tier, short context: input $0.11, cached $0.011, output $0.55 per 1M tokens. Long context (more than 272K input tokens): input $0.22, cached $0.022, output $0.825. Cache writes (30-minute) are not encoded: the schema has no 30-minute cache-write line. GovCloud prices not included."
+    },
+    {
+      "provider": "bedrock",
+      "model": "openai.gpt-6-sol",
+      "aliases": [
+        "us.openai.gpt-6-sol"
+      ],
+      "type": "chat",
+      "lines": {
+        "rate_cached_nanousd": 220000000,
+        "rate_cached_nanousd@prompt_over=272000": 440000000,
+        "rate_in_nanousd": 2200000000,
+        "rate_in_nanousd@prompt_over=272000": 4400000000,
+        "rate_out_nanousd": 11000000000,
+        "rate_out_nanousd@prompt_over=272000": 16500000000
+      },
+      "source": {
+        "url": "https://docs.aws.amazon.com/bedrock/latest/userguide/model-card-openai-gpt-6-sol.html",
+        "read_at": "2026-12-23"
+      },
+      "note": "Bedrock OpenAI model. In-region (bedrock-mantle) and Geo CRIS prices are the same; alias us.openai.gpt-6-sol. Standard tier, short context: input $2.20, cached $0.22, output $11.00 per 1M tokens. Long context (more than 272K input tokens): input $4.40, cached $0.44, output $16.50. Cache writes (30-minute) are not encoded: the schema has no 30-minute cache-write line. GovCloud prices not included."
+    },
+    {
+      "provider": "bedrock",
+      "model": "openai.gpt-6.1-sol",
+      "aliases": [
+        "us.openai.gpt-6.1-sol"
+      ],
+      "type": "chat",
+      "lines": {
+        "rate_cached_nanousd": 110000000,
+        "rate_cached_nanousd@prompt_over=272000": 220000000,
+        "rate_in_nanousd": 2200000000,
+        "rate_in_nanousd@prompt_over=272000": 4400000000,
+        "rate_out_nanousd": 11000000000,
+        "rate_out_nanousd@prompt_over=272000": 16500000000
+      },
+      "source": {
+        "url": "https://docs.aws.amazon.com/bedrock/latest/userguide/model-card-openai-gpt-6-1-sol.html",
+        "read_at": "2026-12-23"
+      },
+      "note": "Bedrock OpenAI model. In-region (bedrock-mantle) and Geo CRIS prices are the same; alias us.openai.gpt-6.1-sol. Standard tier, short context: input $2.20, cached $0.11, output $11.00 per 1M tokens. Long context (more than 272K input tokens): input $4.40, cached $0.22, output $16.50. Cache writes (30-minute) are not encoded: the schema has no 30-minute cache-write line. GovCloud prices not included."
+    },
+    {
+      "provider": "bedrock",
+      "model": "openai.gpt-6.1-terra",
+      "aliases": [
+        "us.openai.gpt-6.1-terra"
+      ],
+      "type": "chat",
+      "lines": {
+        "rate_cached_nanousd": 55000000,
+        "rate_cached_nanousd@prompt_over=272000": 110000000,
+        "rate_in_nanousd": 1100000000,
+        "rate_in_nanousd@prompt_over=272000": 2200000000,
+        "rate_out_nanousd": 5500000000,
+        "rate_out_nanousd@prompt_over=272000": 8250000000
+      },
+      "source": {
+        "url": "https://docs.aws.amazon.com/bedrock/latest/userguide/model-card-openai-gpt-6-1-terra.html",
+        "read_at": "2026-12-23"
+      },
+      "note": "Bedrock OpenAI model. In-region (bedrock-mantle) and Geo CRIS prices are the same; alias us.openai.gpt-6.1-terra. Standard tier, short context: input $1.10, cached $0.055, output $5.50 per 1M tokens. Long context (more than 272K input tokens): input $2.20, cached $0.11, output $8.25. Cache writes (30-minute) are not encoded: the schema has no 30-minute cache-write line. GovCloud prices not included."
+    },
+    {
+      "provider": "bedrock",
+      "model": "openai.gpt-6.2-astra",
+      "aliases": [
+        "us.openai.gpt-6.2-astra"
+      ],
+      "type": "chat",
+      "lines": {
+        "rate_cached_nanousd": 440000000,
+        "rate_cached_nanousd@prompt_over=272000": 880000000,
+        "rate_in_nanousd": 8800000000,
+        "rate_in_nanousd@prompt_over=272000": 17600000000,
+        "rate_out_nanousd": 44000000000,
+        "rate_out_nanousd@prompt_over=272000": 66000000000
+      },
+      "source": {
+        "url": "https://docs.aws.amazon.com/bedrock/latest/userguide/model-card-openai-gpt-6-2-astra.html",
+        "read_at": "2026-12-23"
+      },
+      "note": "Bedrock OpenAI model. In-region (bedrock-mantle) and Geo CRIS prices are the same; alias us.openai.gpt-6.2-astra. Standard tier, short context: input $8.80, cached $0.44, output $44.00 per 1M tokens. Long context (more than 272K input tokens): input $17.60, cached $0.88, output $66.00. Cache writes (30-minute) are not encoded: the schema has no 30-minute cache-write line. GovCloud prices not included."
+    },
+    {
+      "provider": "bedrock",
+      "model": "openai.gpt-6.2-cyber",
+      "aliases": [
+        "us.openai.gpt-6.2-cyber"
+      ],
+      "type": "chat",
+      "lines": {
+        "rate_cached_nanousd": 2200000000,
+        "rate_cached_nanousd@prompt_over=272000": 4400000000,
+        "rate_in_nanousd": 44000000000,
+        "rate_in_nanousd@prompt_over=272000": 88000000000,
+        "rate_out_nanousd": 220000000000,
+        "rate_out_nanousd@prompt_over=272000": 330000000000
+      },
+      "source": {
+        "url": "https://docs.aws.amazon.com/bedrock/latest/userguide/model-card-openai-gpt-6-2-cyber.html",
+        "read_at": "2026-12-23"
+      },
+      "note": "Bedrock OpenAI model. In-region (bedrock-mantle) and Geo CRIS prices are the same; alias us.openai.gpt-6.2-cyber. Standard tier, short context: input $44.00, cached $2.20, output $220.00 per 1M tokens. Long context (more than 272K input tokens): input $88.00, cached $4.40, output $330.00. Cache writes (30-minute) are not encoded: the schema has no 30-minute cache-write line. GovCloud prices not included."
+    },
+    {
+      "provider": "bedrock",
+      "model": "openai.gpt-6.2-sol",
+      "aliases": [
+        "us.openai.gpt-6.2-sol"
+      ],
+      "type": "chat",
+      "lines": {
+        "rate_cached_nanousd": 110000000,
+        "rate_cached_nanousd@prompt_over=272000": 220000000,
+        "rate_in_nanousd": 2200000000,
+        "rate_in_nanousd@prompt_over=272000": 4400000000,
+        "rate_out_nanousd": 11000000000,
+        "rate_out_nanousd@prompt_over=272000": 16500000000
+      },
+      "source": {
+        "url": "https://docs.aws.amazon.com/bedrock/latest/userguide/model-card-openai-gpt-6-2-sol.html",
+        "read_at": "2026-12-23"
+      },
+      "note": "Bedrock OpenAI model. In-region (bedrock-mantle) and Geo CRIS prices are the same; alias us.openai.gpt-6.2-sol. Standard tier, short context: input $2.20, cached $0.11, output $11.00 per 1M tokens. Long context (more than 272K input tokens): input $4.40, cached $0.22, output $16.50. Cache writes (30-minute) are not encoded: the schema has no 30-minute cache-write line. GovCloud prices not included."
+    },
+    {
+      "provider": "bedrock",
+      "model": "openai.gpt-6.3-astra",
+      "aliases": [
+        "us.openai.gpt-6.3-astra"
+      ],
+      "type": "chat",
+      "lines": {
+        "rate_cached_nanousd": 440000000,
+        "rate_cached_nanousd@prompt_over=272000": 880000000,
+        "rate_in_nanousd": 8800000000,
+        "rate_in_nanousd@prompt_over=272000": 17600000000,
+        "rate_out_nanousd": 44000000000,
+        "rate_out_nanousd@prompt_over=272000": 66000000000
+      },
+      "source": {
+        "url": "https://docs.aws.amazon.com/bedrock/latest/userguide/model-card-openai-gpt-6-3-astra.html",
+        "read_at": "2026-12-23"
+      },
+      "note": "Bedrock OpenAI model. In-region (bedrock-mantle) and Geo CRIS prices are the same; alias us.openai.gpt-6.3-astra. Standard tier, short context: input $8.80, cached $0.44, output $44.00 per 1M tokens. Long context (more than 272K input tokens): input $17.60, cached $0.88, output $66.00. Cache writes (30-minute) are not encoded: the schema has no 30-minute cache-write line. GovCloud prices not included."
     }
   ]
 }

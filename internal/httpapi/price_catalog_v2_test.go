@@ -80,7 +80,7 @@ func TestPriceCatalogStatusShowsFormatAndNotUnderstood(t *testing.T) {
 	if err := json.Unmarshal(rec.Body.Bytes(), &body); err != nil {
 		t.Fatal(err)
 	}
-	if body.Catalog.Format != "janus-price-catalog/1" || body.Catalog.NotUnderstood.Count != 0 || body.DefaultV2URL != "https://janusedge.com/pricing/catalog-v2.json" {
+	if body.Catalog.Format != "janus-price-catalog/2" || body.Catalog.NotUnderstood.Count != 0 || body.DefaultV2URL != "https://janusedge.com/pricing/catalog-v2.json" {
 		t.Fatalf("status: %s", rec.Body.String())
 	}
 }

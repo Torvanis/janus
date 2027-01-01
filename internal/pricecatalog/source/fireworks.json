@@ -3,18 +3,393 @@
   "entries": [
     {
       "provider": "fireworks",
-      "model": "accounts/fireworks/models/kimi-k3",
+      "model": "accounts/fireworks/models/deepseek-v4p1-flash",
       "type": "chat",
       "lines": {
-        "rate_in_nanousd": 3000000000,
-        "rate_out_nanousd": 15000000000,
-        "rate_cached_nanousd": 300000000
+        "rate_cached_nanousd": 6000000,
+        "rate_in_nanousd": 300000000,
+        "rate_out_nanousd": 1200000000
       },
       "source": {
         "url": "https://docs.fireworks.ai/serverless/pricing",
-        "read_at": "2026-11-06"
+        "read_at": "2026-12-29"
       },
-      "note": "Standard tier."
+      "note": "DeepSeek V4.1 Flash. Standard tier prices are the bare rates (input / cached input / output, USD per 1M tokens). Priority $0.375 / $0.0075 / $1.50; Spot $0.15 / $0.003 / $0.60. API id accounts/fireworks/models/deepseek-v4p1-flash read on https://app.fireworks.ai/models/fireworks/deepseek-v4p1-flash (Kind: Base model). US-only, Fast, Ultra-fast, and Flex rows are not encoded."
+    },
+    {
+      "provider": "fireworks",
+      "model": "accounts/fireworks/models/deepseek-v4p1-flash-1017",
+      "type": "chat",
+      "lines": {
+        "rate_cached_nanousd": 6000000,
+        "rate_in_nanousd": 300000000,
+        "rate_out_nanousd": 1200000000
+      },
+      "source": {
+        "url": "https://docs.fireworks.ai/serverless/pricing",
+        "read_at": "2026-12-29"
+      },
+      "note": "DeepSeek V4.1 Flash 1017. Standard tier prices are the bare rates (input / cached input / output, USD per 1M tokens). Priority $0.375 / $0.0075 / $1.50; Spot $0.15 / $0.003 / $0.60. API id accounts/fireworks/models/deepseek-v4p1-flash-1017 read on https://app.fireworks.ai/models/fireworks/deepseek-v4p1-flash-1017 (Kind: Base model). US-only, Fast, Ultra-fast, and Flex rows are not encoded."
+    },
+    {
+      "provider": "fireworks",
+      "model": "accounts/fireworks/models/deepseek-v4p1-flash-1214",
+      "type": "chat",
+      "lines": {
+        "rate_cached_nanousd": 3000000,
+        "rate_in_nanousd": 150000000,
+        "rate_out_nanousd": 600000000
+      },
+      "source": {
+        "url": "https://docs.fireworks.ai/serverless/pricing",
+        "read_at": "2026-12-29"
+      },
+      "note": "DeepSeek V4.1 Flash 1214. Standard tier prices are the bare rates (input / cached input / output, USD per 1M tokens). Priority $0.1875 / $0.00375 / $0.75; Spot $0.075 / $0.0015 / $0.30. API id accounts/fireworks/models/deepseek-v4p1-flash-1214 read on https://app.fireworks.ai/models/fireworks/deepseek-v4p1-flash-1214 (Kind: Base model). US-only, Fast, Ultra-fast, and Flex rows are not encoded."
+    },
+    {
+      "provider": "fireworks",
+      "model": "accounts/fireworks/models/ember-1",
+      "type": "chat",
+      "lines": {
+        "rate_cached_nanousd": 300000000,
+        "rate_in_nanousd": 3000000000,
+        "rate_out_nanousd": 15000000000
+      },
+      "source": {
+        "url": "https://docs.fireworks.ai/serverless/pricing",
+        "read_at": "2026-12-29"
+      },
+      "note": "Ember-1. Standard tier prices are the bare rates (input / cached input / output, USD per 1M tokens). Priority $3.75 / $0.375 / $18.75; Spot $1.50 / $0.15 / $7.50. API id accounts/fireworks/models/ember-1 read on https://app.fireworks.ai/models/fireworks/ember-1 (Kind: Base model). US-only, Fast, Ultra-fast, and Flex rows are not encoded."
+    },
+    {
+      "provider": "fireworks",
+      "model": "accounts/fireworks/models/glm-5p3",
+      "type": "chat",
+      "lines": {
+        "rate_cached_nanousd": 260000000,
+        "rate_in_nanousd": 1400000000,
+        "rate_out_nanousd": 4400000000
+      },
+      "source": {
+        "url": "https://docs.fireworks.ai/serverless/pricing",
+        "read_at": "2026-12-29"
+      },
+      "note": "GLM 5.3. Standard tier prices are the bare rates (input / cached input / output, USD per 1M tokens). Priority $1.75 / $0.325 / $5.50; Spot $0.70 / $0.13 / $2.20. API id accounts/fireworks/models/glm-5p3 read on https://app.fireworks.ai/models/fireworks/glm-5p3 (Kind: Base model). US-only, Fast, Ultra-fast, and Flex rows are not encoded."
+    },
+    {
+      "provider": "fireworks",
+      "model": "accounts/fireworks/models/glm-5p3-flash",
+      "type": "chat",
+      "lines": {
+        "rate_cached_nanousd": 30000000,
+        "rate_in_nanousd": 150000000,
+        "rate_out_nanousd": 500000000
+      },
+      "source": {
+        "url": "https://docs.fireworks.ai/serverless/pricing",
+        "read_at": "2026-12-29"
+      },
+      "note": "GLM 5.3 Flash. Standard tier prices are the bare rates (input / cached input / output, USD per 1M tokens). Priority $0.1875 / $0.0375 / $0.625; Spot $0.075 / $0.015 / $0.25. API id accounts/fireworks/models/glm-5p3-flash read on https://app.fireworks.ai/models/fireworks/glm-5p3-flash (Kind: Base model). US-only, Fast, Ultra-fast, and Flex rows are not encoded."
+    },
+    {
+      "provider": "fireworks",
+      "model": "accounts/fireworks/models/glm-5p4",
+      "type": "chat",
+      "lines": {
+        "rate_cached_nanousd": 260000000,
+        "rate_in_nanousd": 1400000000,
+        "rate_out_nanousd": 4400000000
+      },
+      "source": {
+        "url": "https://docs.fireworks.ai/serverless/pricing",
+        "read_at": "2026-12-29"
+      },
+      "note": "GLM 5.4. Standard tier prices are the bare rates (input / cached input / output, USD per 1M tokens). Priority $1.75 / $0.325 / $5.50; Spot $0.70 / $0.13 / $2.20. API id accounts/fireworks/models/glm-5p4 read on https://app.fireworks.ai/models/fireworks/glm-5p4 (Kind: Base model). US-only, Fast, Ultra-fast, and Flex rows are not encoded."
+    },
+    {
+      "provider": "fireworks",
+      "model": "accounts/fireworks/models/hy4-flash",
+      "type": "chat",
+      "lines": {
+        "rate_cached_nanousd": 3000000,
+        "rate_in_nanousd": 70000000,
+        "rate_out_nanousd": 281000000
+      },
+      "source": {
+        "url": "https://docs.fireworks.ai/serverless/pricing",
+        "read_at": "2026-12-29"
+      },
+      "note": "HY4 Flash. Standard tier prices are the bare rates (input / cached input / output, USD per 1M tokens). Priority $0.0875 / $0.00375 / $0.35125; Spot $0.035 / $0.0015 / $0.1405. API id accounts/fireworks/models/hy4-flash read on https://app.fireworks.ai/models/fireworks/hy4-flash (Kind: Base model). US-only, Fast, Ultra-fast, and Flex rows are not encoded."
+    },
+    {
+      "provider": "fireworks",
+      "model": "accounts/fireworks/models/inkling-2-mini",
+      "type": "chat",
+      "lines": {
+        "rate_cached_nanousd": 15000000,
+        "rate_in_nanousd": 150000000,
+        "rate_out_nanousd": 500000000
+      },
+      "source": {
+        "url": "https://docs.fireworks.ai/serverless/pricing",
+        "read_at": "2026-12-29"
+      },
+      "note": "Inkling 2 Mini. Standard tier prices are the bare rates (input / cached input / output, USD per 1M tokens). Priority $0.1875 / $0.01875 / $0.625; Spot $0.075 / $0.0075 / $0.25. API id accounts/fireworks/models/inkling-2-mini read on https://app.fireworks.ai/models/fireworks/inkling-2-mini (Kind: Base model). US-only, Fast, Ultra-fast, and Flex rows are not encoded."
+    },
+    {
+      "provider": "fireworks",
+      "model": "accounts/fireworks/models/inkling-2-small",
+      "type": "chat",
+      "lines": {
+        "rate_cached_nanousd": 30000000,
+        "rate_in_nanousd": 300000000,
+        "rate_out_nanousd": 1000000000
+      },
+      "source": {
+        "url": "https://docs.fireworks.ai/serverless/pricing",
+        "read_at": "2026-12-29"
+      },
+      "note": "Inkling 2 Small. Standard tier prices are the bare rates (input / cached input / output, USD per 1M tokens). Priority $0.375 / $0.0375 / $1.25. API id accounts/fireworks/models/inkling-2-small read on https://app.fireworks.ai/models/fireworks/inkling-2-small (Kind: Base model). US-only, Fast, Ultra-fast, and Flex rows are not encoded."
+    },
+    {
+      "provider": "fireworks",
+      "model": "accounts/fireworks/models/kimi-k3",
+      "type": "chat",
+      "lines": {
+        "rate_cached_nanousd": 300000000,
+        "rate_in_nanousd": 3000000000,
+        "rate_out_nanousd": 15000000000
+      },
+      "source": {
+        "url": "https://docs.fireworks.ai/serverless/pricing",
+        "read_at": "2026-12-19"
+      },
+      "note": "Standard tier prices are the bare rates. Priority ($3.75 / $0.375 / $18.75) and Spot ($1.50 / $0.15 / $7.50) are format 2 tier lines; both are selected with service_tier on the same model id."
+    },
+    {
+      "provider": "fireworks",
+      "model": "accounts/fireworks/models/kimi-k3p1-pro",
+      "type": "chat",
+      "lines": {
+        "rate_cached_nanousd": 200000000,
+        "rate_in_nanousd": 2000000000,
+        "rate_out_nanousd": 10000000000
+      },
+      "source": {
+        "url": "https://docs.fireworks.ai/serverless/pricing",
+        "read_at": "2026-12-29"
+      },
+      "note": "Kimi K3.1 Pro. Standard tier prices are the bare rates (input / cached input / output, USD per 1M tokens). Priority $3.00 / $0.30 / $15.00; Spot $1.00 / $0.10 / $5.00. API id accounts/fireworks/models/kimi-k3p1-pro read on https://app.fireworks.ai/models/fireworks/kimi-k3p1-pro (Kind: Base model). US-only, Fast, Ultra-fast, and Flex rows are not encoded."
+    },
+    {
+      "provider": "fireworks",
+      "model": "accounts/fireworks/models/kimi-k3p2-flash",
+      "type": "chat",
+      "lines": {
+        "rate_cached_nanousd": 6000000,
+        "rate_in_nanousd": 300000000,
+        "rate_out_nanousd": 1200000000
+      },
+      "source": {
+        "url": "https://docs.fireworks.ai/serverless/pricing",
+        "read_at": "2026-12-31"
+      },
+      "note": "Kimi K3.2 Flash. Standard tier prices are the bare rates (input / cached input / output, USD per 1M tokens). Priority $0.45 / $0.009 / $1.80. Spot $0.15 / $0.003 / $0.60. API id accounts/fireworks/models/kimi-k3p2-flash read on https://app.fireworks.ai/models/fireworks/kimi-k3p2-flash (Kind: Base model). US-only, Fast, Ultra-fast, and Flex rows are not encoded."
+    },
+    {
+      "provider": "fireworks",
+      "model": "accounts/fireworks/models/minimax-m3",
+      "type": "chat",
+      "lines": {
+        "rate_cached_nanousd": 60000000,
+        "rate_in_nanousd": 300000000,
+        "rate_out_nanousd": 1200000000
+      },
+      "source": {
+        "url": "https://docs.fireworks.ai/serverless/pricing",
+        "read_at": "2026-12-29"
+      },
+      "note": "MiniMax M3. Standard tier prices are the bare rates (input / cached input / output, USD per 1M tokens). Priority $0.45 / $0.09 / $1.80. API id accounts/fireworks/models/minimax-m3 read on https://app.fireworks.ai/models/fireworks/minimax-m3 (Kind: Base model). US-only, Fast, Ultra-fast, and Flex rows are not encoded."
+    },
+    {
+      "provider": "fireworks",
+      "model": "accounts/fireworks/models/minimax-m3p1-flash",
+      "type": "chat",
+      "lines": {
+        "rate_cached_nanousd": 15000000,
+        "rate_in_nanousd": 150000000,
+        "rate_out_nanousd": 600000000
+      },
+      "source": {
+        "url": "https://docs.fireworks.ai/serverless/pricing",
+        "read_at": "2026-12-29"
+      },
+      "note": "MiniMax M3.1 Flash. Standard tier prices are the bare rates (input / cached input / output, USD per 1M tokens). Priority $0.225 / $0.0225 / $0.90; Spot $0.075 / $0.0075 / $0.30. API id accounts/fireworks/models/minimax-m3p1-flash read on https://app.fireworks.ai/models/fireworks/minimax-m3p1-flash (Kind: Base model). US-only, Fast, Ultra-fast, and Flex rows are not encoded."
+    },
+    {
+      "provider": "fireworks",
+      "model": "accounts/fireworks/models/minimax-m4",
+      "type": "chat",
+      "lines": {
+        "rate_cached_nanousd": 50000000,
+        "rate_in_nanousd": 800000000,
+        "rate_out_nanousd": 3100000000
+      },
+      "source": {
+        "url": "https://docs.fireworks.ai/serverless/pricing",
+        "read_at": "2026-12-29"
+      },
+      "note": "MiniMax M4. Standard tier prices are the bare rates (input / cached input / output, USD per 1M tokens). Priority $1.20 / $0.075 / $4.65. API id accounts/fireworks/models/minimax-m4 read on https://app.fireworks.ai/models/fireworks/minimax-m4 (Kind: Base model). US-only, Fast, Ultra-fast, and Flex rows are not encoded."
+    },
+    {
+      "provider": "fireworks",
+      "model": "accounts/fireworks/models/muse-glimmer-30b",
+      "type": "chat",
+      "lines": {
+        "rate_cached_nanousd": 40000000,
+        "rate_in_nanousd": 350000000,
+        "rate_out_nanousd": 1500000000
+      },
+      "source": {
+        "url": "https://docs.fireworks.ai/serverless/pricing",
+        "read_at": "2026-12-29"
+      },
+      "note": "Muse Glimmer 30B. Standard tier prices are the bare rates (input / cached input / output, USD per 1M tokens). Priority $0.525 / $0.06 / $2.25. API id accounts/fireworks/models/muse-glimmer-30b read on https://app.fireworks.ai/models/fireworks/muse-glimmer-30b (Kind: Base model). US-only, Fast, Ultra-fast, and Flex rows are not encoded."
+    },
+    {
+      "provider": "fireworks",
+      "model": "accounts/fireworks/models/muse-spark-open",
+      "type": "chat",
+      "lines": {
+        "rate_cached_nanousd": 150000000,
+        "rate_in_nanousd": 1250000000,
+        "rate_out_nanousd": 4250000000
+      },
+      "source": {
+        "url": "https://docs.fireworks.ai/serverless/pricing",
+        "read_at": "2026-12-29"
+      },
+      "note": "Muse Spark Open. Standard tier prices are the bare rates (input / cached input / output, USD per 1M tokens). Priority $1.875 / $0.225 / $6.375; Spot $0.625 / $0.075 / $2.125. API id accounts/fireworks/models/muse-spark-open read on https://app.fireworks.ai/models/fireworks/muse-spark-open (Kind: Base model). US-only, Fast, Ultra-fast, and Flex rows are not encoded."
+    },
+    {
+      "provider": "fireworks",
+      "model": "accounts/fireworks/models/nemotron-3-ultra-nvfp4",
+      "type": "chat",
+      "lines": {
+        "rate_cached_nanousd": 120000000,
+        "rate_in_nanousd": 600000000,
+        "rate_out_nanousd": 2400000000
+      },
+      "source": {
+        "url": "https://docs.fireworks.ai/serverless/pricing",
+        "read_at": "2026-12-29"
+      },
+      "note": "NVIDIA Nemotron 3 Ultra (Preview). Standard tier prices are the bare rates (input / cached input / output, USD per 1M tokens). Priority $0.75 / $0.15 / $3.00; Spot $0.30 / $0.06 / $1.20. API id accounts/fireworks/models/nemotron-3-ultra-nvfp4 read on https://app.fireworks.ai/models/fireworks/nemotron-3-ultra-nvfp4 (Kind: Base model). US-only, Fast, Ultra-fast, and Flex rows are not encoded."
+    },
+    {
+      "provider": "fireworks",
+      "model": "accounts/fireworks/models/nemotron-3p5-super-vl",
+      "type": "chat",
+      "lines": {
+        "rate_cached_nanousd": 40000000,
+        "rate_in_nanousd": 200000000,
+        "rate_out_nanousd": 500000000
+      },
+      "source": {
+        "url": "https://docs.fireworks.ai/serverless/pricing",
+        "read_at": "2026-12-31"
+      },
+      "note": "NVIDIA Nemotron 3.5 Super VL. Standard tier prices are the bare rates (input / cached input / output, USD per 1M tokens). Priority $0.30 / $0.06 / $0.75. Spot is —. API id accounts/fireworks/models/nemotron-3p5-super-vl read on https://app.fireworks.ai/models/fireworks/nemotron-3p5-super-vl (Kind: Base model). US-only, Fast, Ultra-fast, and Flex rows are not encoded."
+    },
+    {
+      "provider": "fireworks",
+      "model": "accounts/fireworks/models/nemotron-lightning-3p5-30b-a3b",
+      "type": "chat",
+      "lines": {
+        "rate_cached_nanousd": 10000000,
+        "rate_in_nanousd": 50000000,
+        "rate_out_nanousd": 200000000
+      },
+      "source": {
+        "url": "https://docs.fireworks.ai/serverless/pricing",
+        "read_at": "2026-12-29"
+      },
+      "note": "NVIDIA Nemotron 3.5 Lightning 30B A3B. Standard tier prices are the bare rates (input / cached input / output, USD per 1M tokens). Priority $0.0625 / $0.0125 / $0.25; Spot $0.025 / $0.005 / $0.10. API id accounts/fireworks/models/nemotron-lightning-3p5-30b-a3b read on https://app.fireworks.ai/models/fireworks/nemotron-lightning-3p5-30b-a3b (Kind: Base model). US-only, Fast, Ultra-fast, and Flex rows are not encoded."
+    },
+    {
+      "provider": "fireworks",
+      "model": "accounts/fireworks/models/qwen3p8-27b",
+      "type": "chat",
+      "lines": {
+        "rate_cached_nanousd": 40000000,
+        "rate_in_nanousd": 350000000,
+        "rate_out_nanousd": 1500000000
+      },
+      "source": {
+        "url": "https://docs.fireworks.ai/serverless/pricing",
+        "read_at": "2026-12-29"
+      },
+      "note": "Qwen 3.8 27B. Standard tier prices are the bare rates (input / cached input / output, USD per 1M tokens). Priority $0.525 / $0.06 / $2.25. API id accounts/fireworks/models/qwen3p8-27b read on https://app.fireworks.ai/models/fireworks/qwen3p8-27b (Kind: Base model). US-only, Fast, Ultra-fast, and Flex rows are not encoded."
+    },
+    {
+      "provider": "fireworks",
+      "model": "accounts/fireworks/models/qwen3p8-max",
+      "type": "chat",
+      "lines": {
+        "rate_cached_nanousd": 250000000,
+        "rate_in_nanousd": 2000000000,
+        "rate_out_nanousd": 6000000000
+      },
+      "source": {
+        "url": "https://docs.fireworks.ai/serverless/pricing",
+        "read_at": "2026-12-29"
+      },
+      "note": "Qwen 3.8 Max. Standard tier prices are the bare rates (input / cached input / output, USD per 1M tokens). Priority $3.00 / $0.375 / $9.00. API id accounts/fireworks/models/qwen3p8-max read on https://app.fireworks.ai/models/fireworks/qwen3p8-max (Kind: Base model). US-only, Fast, Ultra-fast, and Flex rows are not encoded."
+    },
+    {
+      "provider": "fireworks",
+      "model": "accounts/fireworks/models/qwen4-max",
+      "type": "chat",
+      "lines": {
+        "rate_cached_nanousd": 75000000,
+        "rate_in_nanousd": 1500000000,
+        "rate_out_nanousd": 4500000000
+      },
+      "source": {
+        "url": "https://docs.fireworks.ai/serverless/pricing",
+        "read_at": "2026-12-29"
+      },
+      "note": "Qwen 4 Max. Standard tier prices are the bare rates (input / cached input / output, USD per 1M tokens). Priority $1.875 / $0.09375 / $5.625; Spot $0.75 / $0.0375 / $2.25. API id accounts/fireworks/models/qwen4-max read on https://app.fireworks.ai/models/fireworks/qwen4-max (Kind: Base model). US-only, Fast, Ultra-fast, and Flex rows are not encoded."
+    },
+    {
+      "provider": "fireworks",
+      "model": "accounts/fireworks/models/ultramarine-1-flash",
+      "type": "chat",
+      "lines": {
+        "rate_cached_nanousd": 30000000,
+        "rate_in_nanousd": 150000000,
+        "rate_out_nanousd": 500000000
+      },
+      "source": {
+        "url": "https://docs.fireworks.ai/serverless/pricing",
+        "read_at": "2026-12-29"
+      },
+      "note": "Ultramarine 1 Flash. Standard tier prices are the bare rates (input / cached input / output, USD per 1M tokens). Priority $0.1875 / $0.0375 / $0.625. API id accounts/fireworks/models/ultramarine-1-flash read on https://app.fireworks.ai/models/fireworks/ultramarine-1-flash (Kind: LoRA addon). US-only, Fast, Ultra-fast, and Flex rows are not encoded."
+    },
+    {
+      "provider": "fireworks",
+      "model": "accounts/fireworks/models/ultramarine-1p5-flash",
+      "type": "chat",
+      "lines": {
+        "rate_cached_nanousd": 30000000,
+        "rate_in_nanousd": 300000000,
+        "rate_out_nanousd": 1000000000
+      },
+      "source": {
+        "url": "https://docs.fireworks.ai/serverless/pricing",
+        "read_at": "2026-12-29"
+      },
+      "note": "Ultramarine 1.5 Flash. Standard tier prices are the bare rates (input / cached input / output, USD per 1M tokens). Priority $0.375 / $0.0375 / $1.25. API id accounts/fireworks/models/ultramarine-1p5-flash read on https://app.fireworks.ai/models/fireworks/ultramarine-1p5-flash (Kind: LoRA addon). US-only, Fast, Ultra-fast, and Flex rows are not encoded."
     },
     {
       "provider": "fireworks",

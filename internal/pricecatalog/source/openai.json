@@ -17,21 +17,6 @@
     },
     {
       "provider": "openai",
-      "model": "chatgpt-image-latest",
-      "type": "image",
-      "lines": {
-        "rate_in_nanousd": 5000000000,
-        "rate_out_nanousd": 32000000000,
-        "rate_cached_nanousd": 1250000000
-      },
-      "source": {
-        "url": "https://developers.openai.com/api/docs/pricing",
-        "read_at": "2026-11-16"
-      },
-      "note": "Token-priced image model: rate_in is the text input price, rate_out the image output price and rate_cached the text cached-input price. Image inputs (edits) bill at the text input rate here, below OpenAI's image input price."
-    },
-    {
-      "provider": "openai",
       "model": "gpt-4.1",
       "type": "chat",
       "aliases": [
@@ -106,136 +91,69 @@
     {
       "provider": "openai",
       "model": "gpt-4o-mini-transcribe",
-      "type": "stt",
       "aliases": [
         "gpt-4o-mini-transcribe-2025-03-20",
         "gpt-4o-mini-transcribe-2025-12-15"
       ],
+      "type": "stt",
       "lines": {
+        "price_audio_minute_nanousd": 3000000,
         "rate_in_nanousd": 1250000000,
-        "rate_out_nanousd": 5000000000,
-        "price_audio_minute_nanousd": 3000000
+        "rate_out_nanousd": 5000000000
       },
       "source": {
         "url": "https://developers.openai.com/api/docs/pricing",
-        "read_at": "2026-11-16"
+        "read_at": "2026-12-19"
       },
-      "note": "Token prices bill when OpenAI reports tokens; the per-minute line is OpenAI's estimated cost, used when only the duration is known."
+      "note": "Token prices bill when OpenAI reports tokens; the per-minute line is OpenAI's estimated cost, used when only the duration is known. Bare input rate is text input; audio input is the format 2 audio modality rate."
     },
     {
       "provider": "openai",
       "model": "gpt-4o-mini-tts",
-      "type": "tts",
       "aliases": [
         "gpt-4o-mini-tts-2025-03-20",
         "gpt-4o-mini-tts-2025-12-15"
       ],
+      "type": "tts",
       "lines": {
         "rate_in_nanousd": 600000000,
         "rate_out_nanousd": 12000000000
       },
       "source": {
         "url": "https://developers.openai.com/api/docs/pricing",
-        "read_at": "2026-11-16"
+        "read_at": "2026-12-19"
       },
-      "note": "Billed per token (text in, audio out); the speech endpoint reports no tokens, so requests stay measured but unpriced until a per-character line is set."
+      "note": "Billed per token (text in, audio out); the speech endpoint reports no tokens, so requests stay measured but unpriced until a per-character line is set. Audio output $12.00 is the format 2 audio modality rate; the bare output rate is unchanged."
     },
     {
       "provider": "openai",
       "model": "gpt-4o-transcribe",
       "type": "stt",
       "lines": {
+        "price_audio_minute_nanousd": 6000000,
         "rate_in_nanousd": 2500000000,
-        "rate_out_nanousd": 10000000000,
-        "price_audio_minute_nanousd": 6000000
+        "rate_out_nanousd": 10000000000
       },
       "source": {
         "url": "https://developers.openai.com/api/docs/pricing",
-        "read_at": "2026-11-16"
+        "read_at": "2026-12-19"
       },
-      "note": "Token prices bill when OpenAI reports tokens; the per-minute line is OpenAI's estimated cost, used when only the duration is known."
+      "note": "Token prices bill when OpenAI reports tokens; the per-minute line is OpenAI's estimated cost, used when only the duration is known. Bare input rate is text input; audio input is the format 2 audio modality rate."
     },
     {
       "provider": "openai",
       "model": "gpt-4o-transcribe-diarize",
       "type": "stt",
       "lines": {
+        "price_audio_minute_nanousd": 6000000,
         "rate_in_nanousd": 2500000000,
-        "rate_out_nanousd": 10000000000,
-        "price_audio_minute_nanousd": 6000000
+        "rate_out_nanousd": 10000000000
       },
       "source": {
         "url": "https://developers.openai.com/api/docs/pricing",
-        "read_at": "2026-11-16"
+        "read_at": "2026-12-19"
       },
-      "note": "Token prices bill when OpenAI reports tokens; the per-minute line is OpenAI's estimated cost, used when only the duration is known."
-    },
-    {
-      "provider": "openai",
-      "model": "gpt-5",
-      "type": "chat",
-      "aliases": [
-        "gpt-5-2025-08-07"
-      ],
-      "lines": {
-        "rate_in_nanousd": 1250000000,
-        "rate_out_nanousd": 10000000000,
-        "rate_cached_nanousd": 125000000
-      },
-      "source": {
-        "url": "https://developers.openai.com/api/docs/pricing",
-        "read_at": "2026-11-16"
-      }
-    },
-    {
-      "provider": "openai",
-      "model": "gpt-5-mini",
-      "type": "chat",
-      "aliases": [
-        "gpt-5-mini-2025-08-07"
-      ],
-      "lines": {
-        "rate_in_nanousd": 250000000,
-        "rate_out_nanousd": 2000000000,
-        "rate_cached_nanousd": 25000000
-      },
-      "source": {
-        "url": "https://developers.openai.com/api/docs/pricing",
-        "read_at": "2026-11-16"
-      }
-    },
-    {
-      "provider": "openai",
-      "model": "gpt-5-nano",
-      "type": "chat",
-      "aliases": [
-        "gpt-5-nano-2025-08-07"
-      ],
-      "lines": {
-        "rate_in_nanousd": 50000000,
-        "rate_out_nanousd": 400000000,
-        "rate_cached_nanousd": 5000000
-      },
-      "source": {
-        "url": "https://developers.openai.com/api/docs/pricing",
-        "read_at": "2026-11-16"
-      }
-    },
-    {
-      "provider": "openai",
-      "model": "gpt-5-pro",
-      "type": "chat",
-      "aliases": [
-        "gpt-5-pro-2025-10-06"
-      ],
-      "lines": {
-        "rate_in_nanousd": 15000000000,
-        "rate_out_nanousd": 120000000000
-      },
-      "source": {
-        "url": "https://developers.openai.com/api/docs/pricing",
-        "read_at": "2026-11-16"
-      }
+      "note": "Token prices bill when OpenAI reports tokens; the per-minute line is OpenAI's estimated cost, used when only the duration is known. Bare input rate is text input; audio input is the format 2 audio modality rate."
     },
     {
       "provider": "openai",
@@ -411,6 +329,21 @@
     },
     {
       "provider": "openai",
+      "model": "gpt-5.5-cyber-preview",
+      "type": "chat",
+      "lines": {
+        "rate_cached_nanousd": 1250000000,
+        "rate_in_nanousd": 12500000000,
+        "rate_out_nanousd": 75000000000
+      },
+      "source": {
+        "url": "https://developers.openai.com/api/docs/pricing",
+        "read_at": "2026-11-19"
+      },
+      "note": "OpenAI Trusted Access model (Daybreak); access-restricted. Page shows no long-context price (\"-\")."
+    },
+    {
+      "provider": "openai",
       "model": "gpt-5.5-pro",
       "type": "chat",
       "aliases": [
@@ -426,6 +359,21 @@
         "url": "https://developers.openai.com/api/docs/pricing",
         "read_at": "2026-11-16"
       }
+    },
+    {
+      "provider": "openai",
+      "model": "gpt-5.6-cyber",
+      "type": "chat",
+      "lines": {
+        "rate_cached_nanousd": 1250000000,
+        "rate_in_nanousd": 12500000000,
+        "rate_out_nanousd": 75000000000
+      },
+      "source": {
+        "url": "https://developers.openai.com/api/docs/pricing",
+        "read_at": "2026-11-19"
+      },
+      "note": "OpenAI Trusted Access model (Daybreak); access-restricted. Page shows no long-context price (\"-\"). Cache writes (30m/12h) are billed by OpenAI but not reported separately on Chat Completions; they bill as input here."
     },
     {
       "provider": "openai",
@@ -450,16 +398,16 @@
       "model": "gpt-5.6-sol",
       "type": "chat",
       "lines": {
-        "rate_in_nanousd": 4000000000,
-        "rate_out_nanousd": 20000000000,
-        "rate_cached_nanousd": 400000000,
-        "rate_in_nanousd@prompt_over=272000": 8000000000,
-        "rate_out_nanousd@prompt_over=272000": 30000000000,
-        "rate_cached_nanousd@prompt_over=272000": 800000000
+        "rate_cached_nanousd": 500000000,
+        "rate_cached_nanousd@prompt_over=272000": 1000000000,
+        "rate_in_nanousd": 5000000000,
+        "rate_in_nanousd@prompt_over=272000": 10000000000,
+        "rate_out_nanousd": 30000000000,
+        "rate_out_nanousd@prompt_over=272000": 45000000000
       },
       "source": {
         "url": "https://developers.openai.com/api/docs/pricing",
-        "read_at": "2026-11-16"
+        "read_at": "2026-12-01"
       },
       "note": "Cache writes (30m/12h) are billed by OpenAI but not reported separately on Chat Completions; they bill as input here."
     },
@@ -501,17 +449,56 @@
     },
     {
       "provider": "openai",
-      "model": "gpt-6-astra-law",
+      "model": "gpt-6-astra-healthcare",
       "type": "chat",
       "lines": {
+        "rate_cached_nanousd": 1000000000,
+        "rate_cached_nanousd@prompt_over=272000": 2000000000,
         "rate_in_nanousd": 10000000000,
+        "rate_in_nanousd@prompt_over=272000": 20000000000,
         "rate_out_nanousd": 50000000000,
-        "rate_cached_nanousd": 1000000000
+        "rate_out_nanousd@prompt_over=272000": 75000000000
       },
       "source": {
         "url": "https://developers.openai.com/api/docs/pricing",
-        "read_at": "2026-11-16"
+        "read_at": "2026-11-25"
+      },
+      "note": "Promotional pricing, available at least through December 31, 2026 (per OpenAI)."
+    },
+    {
+      "provider": "openai",
+      "model": "gpt-6-astra-law",
+      "type": "chat",
+      "lines": {
+        "rate_cached_nanousd": 1000000000,
+        "rate_cached_nanousd@prompt_over=272000": 2000000000,
+        "rate_in_nanousd": 10000000000,
+        "rate_in_nanousd@prompt_over=272000": 20000000000,
+        "rate_out_nanousd": 50000000000,
+        "rate_out_nanousd@prompt_over=272000": 75000000000
+      },
+      "source": {
+        "url": "https://developers.openai.com/api/docs/pricing",
+        "read_at": "2026-11-19"
       }
+    },
+    {
+      "provider": "openai",
+      "model": "gpt-6-cyber",
+      "type": "chat",
+      "lines": {
+        "rate_cached_nanousd": 2000000000,
+        "rate_cached_nanousd@prompt_over=272000": 4000000000,
+        "rate_in_nanousd": 20000000000,
+        "rate_in_nanousd@prompt_over=272000": 40000000000,
+        "rate_out_nanousd": 100000000000,
+        "rate_out_nanousd@prompt_over=272000": 150000000000
+      },
+      "source": {
+        "url": "https://developers.openai.com/api/docs/pricing",
+        "read_at": "2026-11-19"
+      },
+      "note": "OpenAI Trusted Access model (Daybreak); access-restricted. Cache writes (30m/12h) are billed by OpenAI but not reported separately on Chat Completions; they bill as input here."
     },
     {
       "provider": "openai",
@@ -530,6 +517,42 @@
         "read_at": "2026-11-16"
       },
       "note": "Cache writes (30m/12h) are billed by OpenAI but not reported separately on Chat Completions; they bill as input here."
+    },
+    {
+      "provider": "openai",
+      "model": "gpt-6-luna-healthcare",
+      "type": "chat",
+      "lines": {
+        "rate_cached_nanousd": 10000000,
+        "rate_cached_nanousd@prompt_over=272000": 20000000,
+        "rate_in_nanousd": 100000000,
+        "rate_in_nanousd@prompt_over=272000": 200000000,
+        "rate_out_nanousd": 500000000,
+        "rate_out_nanousd@prompt_over=272000": 750000000
+      },
+      "source": {
+        "url": "https://developers.openai.com/api/docs/pricing",
+        "read_at": "2026-12-14"
+      },
+      "note": "Promotional pricing, available at least through December 31, 2026 (per OpenAI). Cache writes (30m/12h) are billed by OpenAI but not reported separately on Chat Completions; they bill as input here."
+    },
+    {
+      "provider": "openai",
+      "model": "gpt-6-rosalind",
+      "type": "chat",
+      "lines": {
+        "rate_cached_nanousd": 1000000000,
+        "rate_cached_nanousd@prompt_over=272000": 2000000000,
+        "rate_in_nanousd": 10000000000,
+        "rate_in_nanousd@prompt_over=272000": 20000000000,
+        "rate_out_nanousd": 50000000000,
+        "rate_out_nanousd@prompt_over=272000": 75000000000
+      },
+      "source": {
+        "url": "https://developers.openai.com/api/docs/pricing",
+        "read_at": "2026-11-19"
+      },
+      "note": "OpenAI Trusted Access model (Rosalind); access-restricted. Promotional pricing, available at least through December 31, 2026 (per OpenAI). Cache writes (30m/12h) are billed by OpenAI but not reported separately on Chat Completions; they bill as input here."
     },
     {
       "provider": "openai",
@@ -569,6 +592,24 @@
     },
     {
       "provider": "openai",
+      "model": "gpt-6.1-sol-healthcare",
+      "type": "chat",
+      "lines": {
+        "rate_cached_nanousd": 100000000,
+        "rate_cached_nanousd@prompt_over=272000": 200000000,
+        "rate_in_nanousd": 2000000000,
+        "rate_in_nanousd@prompt_over=272000": 4000000000,
+        "rate_out_nanousd": 10000000000,
+        "rate_out_nanousd@prompt_over=272000": 15000000000
+      },
+      "source": {
+        "url": "https://developers.openai.com/api/docs/pricing",
+        "read_at": "2026-11-25"
+      },
+      "note": "Promotional pricing, available at least through December 31, 2026 (per OpenAI)."
+    },
+    {
+      "provider": "openai",
       "model": "gpt-6.1-terra",
       "type": "chat",
       "lines": {
@@ -587,20 +628,200 @@
     },
     {
       "provider": "openai",
-      "model": "gpt-audio",
+      "model": "gpt-6.1-terra-healthcare",
       "type": "chat",
+      "lines": {
+        "rate_cached_nanousd": 50000000,
+        "rate_cached_nanousd@prompt_over=272000": 100000000,
+        "rate_in_nanousd": 1000000000,
+        "rate_in_nanousd@prompt_over=272000": 2000000000,
+        "rate_out_nanousd": 5000000000,
+        "rate_out_nanousd@prompt_over=272000": 7500000000
+      },
+      "source": {
+        "url": "https://developers.openai.com/api/docs/pricing",
+        "read_at": "2026-12-14"
+      },
+      "note": "Promotional pricing, available at least through December 31, 2026 (per OpenAI). Cache writes (30m/12h) are billed by OpenAI but not reported separately on Chat Completions; they bill as input here."
+    },
+    {
+      "provider": "openai",
+      "model": "gpt-6.2-astra",
+      "type": "chat",
+      "lines": {
+        "rate_cached_nanousd": 400000000,
+        "rate_cached_nanousd@prompt_over=272000": 800000000,
+        "rate_in_nanousd": 8000000000,
+        "rate_in_nanousd@prompt_over=272000": 16000000000,
+        "rate_out_nanousd": 40000000000,
+        "rate_out_nanousd@prompt_over=272000": 60000000000
+      },
+      "source": {
+        "url": "https://developers.openai.com/api/docs/pricing",
+        "read_at": "2026-11-19"
+      },
+      "note": "Cache writes (30m/12h) are billed by OpenAI but not reported separately on Chat Completions; they bill as input here."
+    },
+    {
+      "provider": "openai",
+      "model": "gpt-6.2-astra-healthcare",
+      "type": "chat",
+      "lines": {
+        "rate_cached_nanousd": 400000000,
+        "rate_cached_nanousd@prompt_over=272000": 800000000,
+        "rate_in_nanousd": 8000000000,
+        "rate_in_nanousd@prompt_over=272000": 16000000000,
+        "rate_out_nanousd": 40000000000,
+        "rate_out_nanousd@prompt_over=272000": 60000000000
+      },
+      "source": {
+        "url": "https://developers.openai.com/api/docs/pricing",
+        "read_at": "2026-11-25"
+      },
+      "note": "Promotional pricing, available at least through December 31, 2026 (per OpenAI). Cache writes (30m/12h) are billed by OpenAI but not reported separately on Chat Completions; they bill as input here."
+    },
+    {
+      "provider": "openai",
+      "model": "gpt-6.2-astra-law",
+      "type": "chat",
+      "lines": {
+        "rate_cached_nanousd": 400000000,
+        "rate_cached_nanousd@prompt_over=272000": 800000000,
+        "rate_in_nanousd": 8000000000,
+        "rate_in_nanousd@prompt_over=272000": 16000000000,
+        "rate_out_nanousd": 40000000000,
+        "rate_out_nanousd@prompt_over=272000": 60000000000
+      },
+      "source": {
+        "url": "https://developers.openai.com/api/docs/pricing",
+        "read_at": "2026-11-19"
+      },
+      "note": "Promotional pricing, available at least through December 31, 2026 (per OpenAI). Cache writes (30m/12h) are billed by OpenAI but not reported separately on Chat Completions; they bill as input here."
+    },
+    {
+      "provider": "openai",
+      "model": "gpt-6.2-cyber",
+      "type": "chat",
+      "lines": {
+        "rate_cached_nanousd": 2000000000,
+        "rate_cached_nanousd@prompt_over=272000": 4000000000,
+        "rate_in_nanousd": 40000000000,
+        "rate_in_nanousd@prompt_over=272000": 80000000000,
+        "rate_out_nanousd": 200000000000,
+        "rate_out_nanousd@prompt_over=272000": 300000000000
+      },
+      "source": {
+        "url": "https://developers.openai.com/api/docs/pricing",
+        "read_at": "2026-12-22"
+      },
+      "note": "OpenAI Trusted Access model (Daybreak); access-restricted. Short context: input $40, cached $2, output $200 per 1M tokens. Long context (above 272,000 input tokens): input $80, cached $4, output $300. Cache writes (30m/12h) are billed by OpenAI but not reported separately on Chat Completions; they bill as input here."
+    },
+    {
+      "provider": "openai",
+      "model": "gpt-6.2-sol",
+      "type": "chat",
+      "lines": {
+        "rate_cached_nanousd": 100000000,
+        "rate_cached_nanousd@prompt_over=272000": 200000000,
+        "rate_in_nanousd": 2000000000,
+        "rate_in_nanousd@prompt_over=272000": 4000000000,
+        "rate_out_nanousd": 10000000000,
+        "rate_out_nanousd@prompt_over=272000": 15000000000
+      },
+      "source": {
+        "url": "https://developers.openai.com/api/docs/pricing",
+        "read_at": "2026-11-19"
+      },
+      "note": "Cache writes (30m/12h) are billed by OpenAI but not reported separately on Chat Completions; they bill as input here."
+    },
+    {
+      "provider": "openai",
+      "model": "gpt-6.2-sol-healthcare",
+      "type": "chat",
+      "lines": {
+        "rate_cached_nanousd": 100000000,
+        "rate_cached_nanousd@prompt_over=272000": 200000000,
+        "rate_in_nanousd": 2000000000,
+        "rate_in_nanousd@prompt_over=272000": 4000000000,
+        "rate_out_nanousd": 10000000000,
+        "rate_out_nanousd@prompt_over=272000": 15000000000
+      },
+      "source": {
+        "url": "https://developers.openai.com/api/docs/pricing",
+        "read_at": "2026-11-25"
+      },
+      "note": "Promotional pricing, available at least through December 31, 2026 (per OpenAI). Cache writes (30m/12h) are billed by OpenAI but not reported separately on Chat Completions; they bill as input here."
+    },
+    {
+      "provider": "openai",
+      "model": "gpt-6.3-astra",
+      "type": "chat",
+      "lines": {
+        "rate_cached_nanousd": 400000000,
+        "rate_cached_nanousd@prompt_over=272000": 800000000,
+        "rate_in_nanousd": 8000000000,
+        "rate_in_nanousd@prompt_over=272000": 16000000000,
+        "rate_out_nanousd": 40000000000,
+        "rate_out_nanousd@prompt_over=272000": 60000000000
+      },
+      "source": {
+        "url": "https://developers.openai.com/api/docs/pricing",
+        "read_at": "2026-12-14"
+      },
+      "note": "Cache writes (30m/12h) are billed by OpenAI but not reported separately on Chat Completions; they bill as input here."
+    },
+    {
+      "provider": "openai",
+      "model": "gpt-6.3-astra-healthcare",
+      "type": "chat",
+      "lines": {
+        "rate_cached_nanousd": 400000000,
+        "rate_cached_nanousd@prompt_over=272000": 800000000,
+        "rate_in_nanousd": 8000000000,
+        "rate_in_nanousd@prompt_over=272000": 16000000000,
+        "rate_out_nanousd": 40000000000,
+        "rate_out_nanousd@prompt_over=272000": 60000000000
+      },
+      "source": {
+        "url": "https://developers.openai.com/api/docs/pricing",
+        "read_at": "2026-12-14"
+      },
+      "note": "Promotional pricing, available at least through December 31, 2026 (per OpenAI). Cache writes (30m/12h) are billed by OpenAI but not reported separately on Chat Completions; they bill as input here."
+    },
+    {
+      "provider": "openai",
+      "model": "gpt-6.3-astra-law",
+      "type": "chat",
+      "lines": {
+        "rate_cached_nanousd": 400000000,
+        "rate_cached_nanousd@prompt_over=272000": 800000000,
+        "rate_in_nanousd": 8000000000,
+        "rate_in_nanousd@prompt_over=272000": 16000000000,
+        "rate_out_nanousd": 40000000000,
+        "rate_out_nanousd@prompt_over=272000": 60000000000
+      },
+      "source": {
+        "url": "https://developers.openai.com/api/docs/pricing",
+        "read_at": "2026-12-22"
+      },
+      "note": "Promotional pricing, available through March 31, 2027 (per OpenAI). Short context: input $8, cached $0.40, output $40 per 1M tokens. Long context (above 272,000 input tokens): input $16, cached $0.80, output $60. Cache writes (30m/12h) are billed by OpenAI but not reported separately on Chat Completions; they bill as input here."
+    },
+    {
+      "provider": "openai",
+      "model": "gpt-audio",
       "aliases": [
         "gpt-audio-2025-08-28"
       ],
+      "type": "chat",
       "lines": {
         "rate_in_nanousd": 2500000000,
         "rate_out_nanousd": 10000000000
       },
       "source": {
         "url": "https://developers.openai.com/api/docs/pricing",
-        "read_at": "2026-11-16"
+        "read_at": "2026-12-19"
       },
-      "note": "Text token prices. Audio tokens (higher) are not reported apart from text on this route, so audio bills at the text rate here."
+      "note": "Text token prices are the bare rates. Audio $32.00 in / $64.00 out per 1M tokens, now as format 2 modality rates."
     },
     {
       "provider": "openai",
@@ -612,59 +833,26 @@
       },
       "source": {
         "url": "https://developers.openai.com/api/docs/pricing",
-        "read_at": "2026-11-16"
+        "read_at": "2026-12-19"
       },
-      "note": "Text token prices. Audio tokens (higher) are not reported apart from text on this route, so audio bills at the text rate here."
+      "note": "Text token prices are the bare rates. Audio $32.00 in / $64.00 out per 1M tokens, now as format 2 modality rates."
     },
     {
       "provider": "openai",
       "model": "gpt-audio-mini",
-      "type": "chat",
       "aliases": [
         "gpt-audio-mini-2025-12-15"
       ],
+      "type": "chat",
       "lines": {
         "rate_in_nanousd": 600000000,
         "rate_out_nanousd": 2400000000
       },
       "source": {
         "url": "https://developers.openai.com/api/docs/pricing",
-        "read_at": "2026-11-16"
+        "read_at": "2026-12-19"
       },
-      "note": "Text token prices. Audio tokens (higher) are not reported apart from text on this route, so audio bills at the text rate here."
-    },
-    {
-      "provider": "openai",
-      "model": "gpt-image-1-mini",
-      "type": "image",
-      "lines": {
-        "rate_in_nanousd": 2000000000,
-        "rate_out_nanousd": 8000000000,
-        "rate_cached_nanousd": 200000000
-      },
-      "source": {
-        "url": "https://developers.openai.com/api/docs/pricing",
-        "read_at": "2026-11-16"
-      },
-      "note": "Token-priced image model: rate_in is the text input price, rate_out the image output price and rate_cached the text cached-input price. Image inputs (edits) bill at the text input rate here, below OpenAI's image input price."
-    },
-    {
-      "provider": "openai",
-      "model": "gpt-image-1.5",
-      "type": "image",
-      "aliases": [
-        "gpt-image-1.5-2025-12-16"
-      ],
-      "lines": {
-        "rate_in_nanousd": 5000000000,
-        "rate_out_nanousd": 32000000000,
-        "rate_cached_nanousd": 1250000000
-      },
-      "source": {
-        "url": "https://developers.openai.com/api/docs/pricing",
-        "read_at": "2026-11-16"
-      },
-      "note": "Token-priced image model: rate_in is the text input price, rate_out the image output price and rate_cached the text cached-input price. Image inputs (edits) bill at the text input rate here, below OpenAI's image input price."
+      "note": "Text token prices are the bare rates. Audio $10.00 in / $20.00 out per 1M tokens, now as format 2 modality rates."
     },
     {
       "provider": "openai",
@@ -764,6 +952,96 @@
     },
     {
       "provider": "openai",
+      "model": "gpt-realtime",
+      "type": "chat",
+      "lines": {
+        "rate_cached_nanousd": 400000000,
+        "rate_in_nanousd": 4000000000,
+        "rate_out_nanousd": 16000000000
+      },
+      "source": {
+        "url": "https://developers.openai.com/api/docs/pricing",
+        "read_at": "2026-12-19"
+      },
+      "note": "Text token prices are the bare rates. Audio $32.00 in / $64.00 out / $0.40 cached and image input $5.00 / $0.50 cached per 1M tokens, now as format 2 modality rates."
+    },
+    {
+      "provider": "openai",
+      "model": "gpt-realtime-1.5",
+      "type": "chat",
+      "lines": {
+        "rate_cached_nanousd": 400000000,
+        "rate_in_nanousd": 4000000000,
+        "rate_out_nanousd": 16000000000
+      },
+      "source": {
+        "url": "https://developers.openai.com/api/docs/pricing",
+        "read_at": "2026-12-19"
+      },
+      "note": "Text token prices are the bare rates. Audio $32.00 in / $64.00 out / $0.40 cached and image input $5.00 / $0.50 cached per 1M tokens, now as format 2 modality rates."
+    },
+    {
+      "provider": "openai",
+      "model": "gpt-realtime-2",
+      "type": "chat",
+      "lines": {
+        "rate_cached_nanousd": 400000000,
+        "rate_in_nanousd": 4000000000,
+        "rate_out_nanousd": 24000000000
+      },
+      "source": {
+        "url": "https://developers.openai.com/api/docs/pricing",
+        "read_at": "2026-12-19"
+      },
+      "note": "Text token prices are the bare rates. Audio $32.00 in / $64.00 out / $0.40 cached and image input $5.00 / $0.50 cached per 1M tokens, now as format 2 modality rates."
+    },
+    {
+      "provider": "openai",
+      "model": "gpt-realtime-2.1",
+      "type": "chat",
+      "lines": {
+        "rate_cached_nanousd": 400000000,
+        "rate_in_nanousd": 4000000000,
+        "rate_out_nanousd": 24000000000
+      },
+      "source": {
+        "url": "https://developers.openai.com/api/docs/pricing",
+        "read_at": "2026-12-19"
+      },
+      "note": "Text token prices are the bare rates. Audio $32.00 in / $64.00 out / $0.40 cached and image input $5.00 / $0.50 cached per 1M tokens, now as format 2 modality rates."
+    },
+    {
+      "provider": "openai",
+      "model": "gpt-realtime-2.1-mini",
+      "type": "chat",
+      "lines": {
+        "rate_cached_nanousd": 60000000,
+        "rate_in_nanousd": 600000000,
+        "rate_out_nanousd": 2400000000
+      },
+      "source": {
+        "url": "https://developers.openai.com/api/docs/pricing",
+        "read_at": "2026-12-19"
+      },
+      "note": "Text token prices are the bare rates. Audio $10.00 in / $20.00 out / $0.30 cached and image input $0.80 / $0.08 cached per 1M tokens, now as format 2 modality rates."
+    },
+    {
+      "provider": "openai",
+      "model": "gpt-realtime-mini",
+      "type": "chat",
+      "lines": {
+        "rate_cached_nanousd": 60000000,
+        "rate_in_nanousd": 600000000,
+        "rate_out_nanousd": 2400000000
+      },
+      "source": {
+        "url": "https://developers.openai.com/api/docs/pricing",
+        "read_at": "2026-12-19"
+      },
+      "note": "Text token prices are the bare rates. Audio $10.00 in / $20.00 out / $0.30 cached and image input $0.80 / $0.08 cached per 1M tokens, now as format 2 modality rates."
+    },
+    {
+      "provider": "openai",
       "model": "gpt-realtime-translate",
       "type": "stt",
       "lines": {
@@ -788,43 +1066,40 @@
     },
     {
       "provider": "openai",
+      "model": "gpt-rosalind-discovery",
+      "type": "chat",
+      "lines": {
+        "rate_cached_nanousd": 500000000,
+        "rate_in_nanousd": 5000000000,
+        "rate_out_nanousd": 25000000000
+      },
+      "source": {
+        "url": "https://developers.openai.com/api/docs/pricing",
+        "read_at": "2026-11-19"
+      },
+      "note": "OpenAI Trusted Access model (Rosalind); access-restricted. Page shows no long-context price (\"-\")."
+    },
+    {
+      "provider": "openai",
+      "model": "gpt-rosalind-research",
+      "type": "chat",
+      "lines": {
+        "rate_cached_nanousd": 500000000,
+        "rate_in_nanousd": 5000000000,
+        "rate_out_nanousd": 25000000000
+      },
+      "source": {
+        "url": "https://developers.openai.com/api/docs/pricing",
+        "read_at": "2026-11-19"
+      },
+      "note": "OpenAI Trusted Access model (Rosalind); access-restricted. Page shows no long-context price (\"-\")."
+    },
+    {
+      "provider": "openai",
       "model": "gpt-transcribe",
       "type": "stt",
       "lines": {
         "price_audio_minute_nanousd": 4500000
-      },
-      "source": {
-        "url": "https://developers.openai.com/api/docs/pricing",
-        "read_at": "2026-11-16"
-      }
-    },
-    {
-      "provider": "openai",
-      "model": "o3",
-      "type": "chat",
-      "aliases": [
-        "o3-2025-04-16"
-      ],
-      "lines": {
-        "rate_in_nanousd": 2000000000,
-        "rate_out_nanousd": 8000000000,
-        "rate_cached_nanousd": 500000000
-      },
-      "source": {
-        "url": "https://developers.openai.com/api/docs/pricing",
-        "read_at": "2026-11-16"
-      }
-    },
-    {
-      "provider": "openai",
-      "model": "o3-pro",
-      "type": "chat",
-      "aliases": [
-        "o3-pro-2025-06-10"
-      ],
-      "lines": {
-        "rate_in_nanousd": 20000000000,
-        "rate_out_nanousd": 80000000000
       },
       "source": {
         "url": "https://developers.openai.com/api/docs/pricing",

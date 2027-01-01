@@ -1,0 +1,5078 @@
+{
+ "format": "janus-price-catalog/2",
+ "version": "2027.1.1.1",
+ "generated_at": "2027-01-01T07:43:43Z",
+ "publisher": "Janus",
+ "entries": [
+  {
+   "provider": "anthropic",
+   "model": "claude-fable-5",
+   "aliases": [
+    "claude-fable-5-latest"
+   ],
+   "type": "chat",
+   "context_window": 1000000,
+   "lines": {
+    "rate_cache_write_1h_nanousd": 20000000000,
+    "rate_cache_write_5m_nanousd": 12500000000,
+    "rate_cached_nanousd": 1000000000,
+    "rate_in_nanousd": 10000000000,
+    "rate_out_nanousd": 50000000000
+   },
+   "source": {
+    "url": "https://platform.claude.com/docs/en/about-claude/pricing",
+    "read_at": "2026-11-16"
+   }
+  },
+  {
+   "provider": "anthropic",
+   "model": "claude-fable-5-1",
+   "type": "chat",
+   "context_window": 1000000,
+   "lines": {
+    "rate_cache_write_1h_nanousd": 20000000000,
+    "rate_cache_write_5m_nanousd": 12500000000,
+    "rate_cached_nanousd": 250000000,
+    "rate_in_nanousd": 10000000000,
+    "rate_out_nanousd": 50000000000
+   },
+   "source": {
+    "url": "https://platform.claude.com/docs/en/about-claude/pricing",
+    "read_at": "2026-11-16"
+   }
+  },
+  {
+   "provider": "anthropic",
+   "model": "claude-fable-5-2",
+   "type": "chat",
+   "context_window": 1000000,
+   "lines": {
+    "rate_cache_write_1h_nanousd": 16000000000,
+    "rate_cache_write_5m_nanousd": 10000000000,
+    "rate_cached_nanousd": 200000000,
+    "rate_in_nanousd": 8000000000,
+    "rate_out_nanousd": 40000000000
+   },
+   "source": {
+    "url": "https://platform.claude.com/docs/en/about-claude/pricing",
+    "read_at": "2026-11-16"
+   }
+  },
+  {
+   "provider": "anthropic",
+   "model": "claude-haiku-4-5-20251001",
+   "aliases": [
+    "claude-haiku-4-5",
+    "claude-haiku-4-5-latest"
+   ],
+   "type": "chat",
+   "context_window": 200000,
+   "lines": {
+    "rate_cache_write_1h_nanousd": 2000000000,
+    "rate_cache_write_5m_nanousd": 1250000000,
+    "rate_cached_nanousd": 100000000,
+    "rate_in_nanousd": 1000000000,
+    "rate_out_nanousd": 5000000000
+   },
+   "source": {
+    "url": "https://platform.claude.com/docs/en/about-claude/pricing",
+    "read_at": "2026-11-16"
+   }
+  },
+  {
+   "provider": "anthropic",
+   "model": "claude-haiku-5-5",
+   "type": "chat",
+   "context_window": 1000000,
+   "lines": {
+    "rate_cache_write_1h_nanousd": 200000000,
+    "rate_cache_write_1h_nanousd@prompt_over=100000": 1000000000,
+    "rate_cache_write_5m_nanousd": 125000000,
+    "rate_cache_write_5m_nanousd@prompt_over=100000": 625000000,
+    "rate_cached_nanousd": 10000000,
+    "rate_cached_nanousd@prompt_over=100000": 50000000,
+    "rate_in_nanousd": 100000000,
+    "rate_in_nanousd@prompt_over=100000": 500000000,
+    "rate_out_nanousd": 500000000,
+    "rate_out_nanousd@prompt_over=100000": 2500000000
+   },
+   "source": {
+    "url": "https://platform.claude.com/docs/en/about-claude/pricing",
+    "read_at": "2026-11-16"
+   },
+   "note": "Prompts over 100,000 tokens (cache reads and writes included) bill every token at the higher prices."
+  },
+  {
+   "provider": "anthropic",
+   "model": "claude-mythos-5",
+   "aliases": [
+    "claude-mythos-5-latest"
+   ],
+   "type": "chat",
+   "context_window": 1000000,
+   "lines": {
+    "rate_cache_write_1h_nanousd": 20000000000,
+    "rate_cache_write_5m_nanousd": 12500000000,
+    "rate_cached_nanousd": 1000000000,
+    "rate_in_nanousd": 10000000000,
+    "rate_out_nanousd": 50000000000
+   },
+   "source": {
+    "url": "https://platform.claude.com/docs/en/about-claude/pricing",
+    "read_at": "2026-11-16"
+   }
+  },
+  {
+   "provider": "anthropic",
+   "model": "claude-mythos-5-1",
+   "type": "chat",
+   "context_window": 1000000,
+   "lines": {
+    "rate_cache_write_1h_nanousd": 20000000000,
+    "rate_cache_write_5m_nanousd": 12500000000,
+    "rate_cached_nanousd": 250000000,
+    "rate_in_nanousd": 10000000000,
+    "rate_out_nanousd": 50000000000
+   },
+   "source": {
+    "url": "https://platform.claude.com/docs/en/about-claude/pricing",
+    "read_at": "2026-11-16"
+   }
+  },
+  {
+   "provider": "anthropic",
+   "model": "claude-mythos-5-2",
+   "type": "chat",
+   "context_window": 1000000,
+   "lines": {
+    "rate_cache_write_1h_nanousd": 16000000000,
+    "rate_cache_write_5m_nanousd": 10000000000,
+    "rate_cached_nanousd": 200000000,
+    "rate_in_nanousd": 8000000000,
+    "rate_out_nanousd": 40000000000
+   },
+   "source": {
+    "url": "https://platform.claude.com/docs/en/about-claude/pricing",
+    "read_at": "2026-11-16"
+   }
+  },
+  {
+   "provider": "anthropic",
+   "model": "claude-opus-4-1-20250805",
+   "aliases": [
+    "claude-opus-4-1"
+   ],
+   "type": "chat",
+   "context_window": 200000,
+   "lines": {
+    "rate_cache_write_1h_nanousd": 30000000000,
+    "rate_cache_write_5m_nanousd": 18750000000,
+    "rate_cached_nanousd": 1500000000,
+    "rate_in_nanousd": 15000000000,
+    "rate_out_nanousd": 75000000000
+   },
+   "source": {
+    "url": "https://platform.claude.com/docs/en/about-claude/pricing",
+    "read_at": "2026-11-16"
+   }
+  },
+  {
+   "provider": "anthropic",
+   "model": "claude-opus-4-20250514",
+   "aliases": [
+    "claude-opus-4-0"
+   ],
+   "type": "chat",
+   "context_window": 200000,
+   "lines": {
+    "rate_cache_write_1h_nanousd": 30000000000,
+    "rate_cache_write_5m_nanousd": 18750000000,
+    "rate_cached_nanousd": 1500000000,
+    "rate_in_nanousd": 15000000000,
+    "rate_out_nanousd": 75000000000
+   },
+   "source": {
+    "url": "https://platform.claude.com/docs/en/about-claude/pricing",
+    "read_at": "2026-11-16"
+   }
+  },
+  {
+   "provider": "anthropic",
+   "model": "claude-opus-4-5-20251101",
+   "aliases": [
+    "claude-opus-4-5"
+   ],
+   "type": "chat",
+   "context_window": 200000,
+   "lines": {
+    "rate_cache_write_1h_nanousd": 10000000000,
+    "rate_cache_write_5m_nanousd": 6250000000,
+    "rate_cached_nanousd": 500000000,
+    "rate_in_nanousd": 5000000000,
+    "rate_out_nanousd": 25000000000
+   },
+   "source": {
+    "url": "https://platform.claude.com/docs/en/about-claude/pricing",
+    "read_at": "2026-11-16"
+   }
+  },
+  {
+   "provider": "anthropic",
+   "model": "claude-opus-4-6",
+   "type": "chat",
+   "context_window": 1000000,
+   "lines": {
+    "rate_cache_write_1h_nanousd": 10000000000,
+    "rate_cache_write_5m_nanousd": 6250000000,
+    "rate_cached_nanousd": 500000000,
+    "rate_in_nanousd": 5000000000,
+    "rate_out_nanousd": 25000000000
+   },
+   "source": {
+    "url": "https://platform.claude.com/docs/en/about-claude/pricing",
+    "read_at": "2026-11-16"
+   }
+  },
+  {
+   "provider": "anthropic",
+   "model": "claude-opus-4-7",
+   "type": "chat",
+   "context_window": 1000000,
+   "lines": {
+    "rate_cache_write_1h_nanousd": 10000000000,
+    "rate_cache_write_5m_nanousd": 6250000000,
+    "rate_cached_nanousd": 500000000,
+    "rate_in_nanousd": 5000000000,
+    "rate_out_nanousd": 25000000000
+   },
+   "source": {
+    "url": "https://platform.claude.com/docs/en/about-claude/pricing",
+    "read_at": "2026-11-16"
+   }
+  },
+  {
+   "provider": "anthropic",
+   "model": "claude-opus-4-8",
+   "type": "chat",
+   "context_window": 1000000,
+   "lines": {
+    "rate_cache_write_1h_nanousd": 10000000000,
+    "rate_cache_write_5m_nanousd": 6250000000,
+    "rate_cached_nanousd": 500000000,
+    "rate_in_nanousd": 5000000000,
+    "rate_out_nanousd": 25000000000
+   },
+   "source": {
+    "url": "https://platform.claude.com/docs/en/about-claude/pricing",
+    "read_at": "2026-11-16"
+   }
+  },
+  {
+   "provider": "anthropic",
+   "model": "claude-opus-5",
+   "aliases": [
+    "claude-opus-5-latest"
+   ],
+   "type": "chat",
+   "context_window": 1000000,
+   "lines": {
+    "rate_cache_write_1h_nanousd": 10000000000,
+    "rate_cache_write_5m_nanousd": 6250000000,
+    "rate_cached_nanousd": 500000000,
+    "rate_in_nanousd": 5000000000,
+    "rate_out_nanousd": 25000000000
+   },
+   "source": {
+    "url": "https://platform.claude.com/docs/en/about-claude/pricing",
+    "read_at": "2026-11-16"
+   }
+  },
+  {
+   "provider": "anthropic",
+   "model": "claude-opus-5-5",
+   "type": "chat",
+   "context_window": 1000000,
+   "lines": {
+    "rate_cache_write_1h_nanousd": 8000000000,
+    "rate_cache_write_5m_nanousd": 5000000000,
+    "rate_cached_nanousd": 200000000,
+    "rate_in_nanousd": 4000000000,
+    "rate_out_nanousd": 20000000000
+   },
+   "source": {
+    "url": "https://platform.claude.com/docs/en/about-claude/pricing",
+    "read_at": "2026-11-16"
+   }
+  },
+  {
+   "provider": "anthropic",
+   "model": "claude-opus-5-6",
+   "type": "chat",
+   "context_window": 1000000,
+   "lines": {
+    "rate_cache_write_1h_nanousd": 8000000000,
+    "rate_cache_write_5m_nanousd": 5000000000,
+    "rate_cached_nanousd": 200000000,
+    "rate_in_nanousd": 4000000000,
+    "rate_out_nanousd": 20000000000
+   },
+   "source": {
+    "url": "https://platform.claude.com/docs/en/about-claude/pricing",
+    "read_at": "2026-12-22"
+   },
+   "note": "Standard pricing. Input $4, 5m cache writes $5, 1h cache writes $8, cache hits $0.20, output $20 per MTok. Batch and fast-mode prices not encoded."
+  },
+  {
+   "provider": "anthropic",
+   "model": "claude-sonnet-4-20250514",
+   "aliases": [
+    "claude-sonnet-4-0"
+   ],
+   "type": "chat",
+   "context_window": 200000,
+   "lines": {
+    "rate_cache_write_1h_nanousd": 6000000000,
+    "rate_cache_write_5m_nanousd": 3750000000,
+    "rate_cached_nanousd": 300000000,
+    "rate_in_nanousd": 3000000000,
+    "rate_out_nanousd": 15000000000
+   },
+   "source": {
+    "url": "https://platform.claude.com/docs/en/about-claude/pricing",
+    "read_at": "2026-11-16"
+   }
+  },
+  {
+   "provider": "anthropic",
+   "model": "claude-sonnet-4-6",
+   "type": "chat",
+   "context_window": 1000000,
+   "lines": {
+    "rate_cache_write_1h_nanousd": 6000000000,
+    "rate_cache_write_5m_nanousd": 3750000000,
+    "rate_cached_nanousd": 300000000,
+    "rate_in_nanousd": 3000000000,
+    "rate_out_nanousd": 15000000000
+   },
+   "source": {
+    "url": "https://platform.claude.com/docs/en/about-claude/pricing",
+    "read_at": "2026-11-16"
+   }
+  },
+  {
+   "provider": "anthropic",
+   "model": "claude-sonnet-5",
+   "aliases": [
+    "claude-sonnet-5-latest"
+   ],
+   "type": "chat",
+   "context_window": 1000000,
+   "lines": {
+    "rate_cache_write_1h_nanousd": 4000000000,
+    "rate_cache_write_5m_nanousd": 2500000000,
+    "rate_cached_nanousd": 200000000,
+    "rate_in_nanousd": 2000000000,
+    "rate_out_nanousd": 10000000000
+   },
+   "source": {
+    "url": "https://platform.claude.com/docs/en/about-claude/pricing",
+    "read_at": "2026-11-16"
+   }
+  },
+  {
+   "provider": "anthropic",
+   "model": "claude-sonnet-5-5",
+   "type": "chat",
+   "context_window": 1000000,
+   "lines": {
+    "rate_cache_write_1h_nanousd": 4000000000,
+    "rate_cache_write_5m_nanousd": 2500000000,
+    "rate_cached_nanousd": 100000000,
+    "rate_in_nanousd": 2000000000,
+    "rate_out_nanousd": 10000000000
+   },
+   "source": {
+    "url": "https://platform.claude.com/docs/en/about-claude/pricing",
+    "read_at": "2026-11-16"
+   }
+  },
+  {
+   "provider": "anthropic",
+   "model": "claude-sonnet-5-6",
+   "type": "chat",
+   "context_window": 1000000,
+   "lines": {
+    "rate_cache_write_1h_nanousd": 4000000000,
+    "rate_cache_write_5m_nanousd": 2500000000,
+    "rate_cached_nanousd": 100000000,
+    "rate_in_nanousd": 2000000000,
+    "rate_out_nanousd": 10000000000
+   },
+   "source": {
+    "url": "https://platform.claude.com/docs/en/about-claude/pricing",
+    "read_at": "2026-12-22"
+   },
+   "note": "Standard pricing. Input $2, 5m cache writes $2.50, 1h cache writes $4, cache hits $0.10, output $10 per MTok. Batch prices not encoded."
+  },
+  {
+   "provider": "bedrock",
+   "model": "anthropic.claude-haiku-4-5-20251001-v1:0",
+   "aliases": [
+    "apac.anthropic.claude-haiku-4-5-20251001-v1:0",
+    "au.anthropic.claude-haiku-4-5-20251001-v1:0",
+    "eu.anthropic.claude-haiku-4-5-20251001-v1:0",
+    "jp.anthropic.claude-haiku-4-5-20251001-v1:0",
+    "us.anthropic.claude-haiku-4-5-20251001-v1:0"
+   ],
+   "type": "chat",
+   "lines": {
+    "rate_cache_write_1h_nanousd": 2200000000,
+    "rate_cache_write_5m_nanousd": 1375000000,
+    "rate_cached_nanousd": 110000000,
+    "rate_in_nanousd": 1100000000,
+    "rate_out_nanousd": 5500000000
+   },
+   "source": {
+    "url": "https://pricing.us-east-1.amazonaws.com/offers/v1.0/aws/AmazonBedrockFoundationModels/current/us-east-1/index.json",
+    "read_at": "2026-11-06"
+   },
+   "note": " In-region and geographic (us./eu./apac.) profiles; us-east-1 prices."
+  },
+  {
+   "provider": "bedrock",
+   "model": "anthropic.claude-opus-4-1-20250805-v1:0",
+   "aliases": [
+    "apac.anthropic.claude-opus-4-1-20250805-v1:0",
+    "au.anthropic.claude-opus-4-1-20250805-v1:0",
+    "eu.anthropic.claude-opus-4-1-20250805-v1:0",
+    "jp.anthropic.claude-opus-4-1-20250805-v1:0",
+    "us.anthropic.claude-opus-4-1-20250805-v1:0"
+   ],
+   "type": "chat",
+   "lines": {
+    "rate_cache_write_5m_nanousd": 18750000000,
+    "rate_cached_nanousd": 1500000000,
+    "rate_in_nanousd": 15000000000,
+    "rate_out_nanousd": 75000000000
+   },
+   "source": {
+    "url": "https://pricing.us-east-1.amazonaws.com/offers/v1.0/aws/AmazonBedrockFoundationModels/current/us-east-1/index.json",
+    "read_at": "2026-11-06"
+   },
+   "note": " In-region and geographic (us./eu./apac.) profiles; us-east-1 prices."
+  },
+  {
+   "provider": "bedrock",
+   "model": "anthropic.claude-opus-4-20250514-v1:0",
+   "aliases": [
+    "apac.anthropic.claude-opus-4-20250514-v1:0",
+    "au.anthropic.claude-opus-4-20250514-v1:0",
+    "eu.anthropic.claude-opus-4-20250514-v1:0",
+    "jp.anthropic.claude-opus-4-20250514-v1:0",
+    "us.anthropic.claude-opus-4-20250514-v1:0"
+   ],
+   "type": "chat",
+   "lines": {
+    "rate_cache_write_5m_nanousd": 18750000000,
+    "rate_cached_nanousd": 1500000000,
+    "rate_in_nanousd": 15000000000,
+    "rate_out_nanousd": 75000000000
+   },
+   "source": {
+    "url": "https://pricing.us-east-1.amazonaws.com/offers/v1.0/aws/AmazonBedrockFoundationModels/current/us-east-1/index.json",
+    "read_at": "2026-11-06"
+   },
+   "note": " In-region and geographic (us./eu./apac.) profiles; us-east-1 prices."
+  },
+  {
+   "provider": "bedrock",
+   "model": "anthropic.claude-opus-4-5-20251101-v1:0",
+   "aliases": [
+    "apac.anthropic.claude-opus-4-5-20251101-v1:0",
+    "au.anthropic.claude-opus-4-5-20251101-v1:0",
+    "eu.anthropic.claude-opus-4-5-20251101-v1:0",
+    "jp.anthropic.claude-opus-4-5-20251101-v1:0",
+    "us.anthropic.claude-opus-4-5-20251101-v1:0"
+   ],
+   "type": "chat",
+   "lines": {
+    "rate_cache_write_1h_nanousd": 11000000000,
+    "rate_cache_write_5m_nanousd": 6875000000,
+    "rate_cached_nanousd": 550000000,
+    "rate_in_nanousd": 5500000000,
+    "rate_out_nanousd": 27500000000
+   },
+   "source": {
+    "url": "https://pricing.us-east-1.amazonaws.com/offers/v1.0/aws/AmazonBedrockFoundationModels/current/us-east-1/index.json",
+    "read_at": "2026-11-06"
+   },
+   "note": " In-region and geographic (us./eu./apac.) profiles; us-east-1 prices."
+  },
+  {
+   "provider": "bedrock",
+   "model": "anthropic.claude-opus-5-5",
+   "aliases": [
+    "apac.anthropic.claude-opus-5-5",
+    "au.anthropic.claude-opus-5-5",
+    "eu.anthropic.claude-opus-5-5",
+    "jp.anthropic.claude-opus-5-5",
+    "us.anthropic.claude-opus-5-5"
+   ],
+   "type": "chat",
+   "lines": {
+    "rate_cache_write_1h_nanousd": 8800000000,
+    "rate_cache_write_5m_nanousd": 5500000000,
+    "rate_cached_nanousd": 220000000,
+    "rate_in_nanousd": 4400000000,
+    "rate_out_nanousd": 22000000000
+   },
+   "source": {
+    "url": "https://pricing.us-east-1.amazonaws.com/offers/v1.0/aws/AmazonBedrockFoundationModels/current/us-east-1/index.json",
+    "read_at": "2026-11-06"
+   },
+   "note": " In-region and geographic (us./eu./apac.) profiles; us-east-1 prices."
+  },
+  {
+   "provider": "bedrock",
+   "model": "anthropic.claude-opus-5-6",
+   "aliases": [
+    "us.anthropic.claude-opus-5-6"
+   ],
+   "type": "chat",
+   "lines": {
+    "rate_cache_write_1h_nanousd": 8800000000,
+    "rate_cache_write_5m_nanousd": 5500000000,
+    "rate_cached_nanousd": 220000000,
+    "rate_in_nanousd": 4400000000,
+    "rate_out_nanousd": 22000000000
+   },
+   "source": {
+    "url": "https://pricing.us-east-1.amazonaws.com/offers/v1.0/aws/AmazonBedrockFoundationModels/current/us-east-1/index.json",
+    "read_at": "2026-12-22"
+   },
+   "note": "Geographic US profile; in-region not supported; us-east-1 Standard prices."
+  },
+  {
+   "provider": "bedrock",
+   "model": "anthropic.claude-sonnet-4-20250514-v1:0",
+   "aliases": [
+    "apac.anthropic.claude-sonnet-4-20250514-v1:0",
+    "au.anthropic.claude-sonnet-4-20250514-v1:0",
+    "eu.anthropic.claude-sonnet-4-20250514-v1:0",
+    "jp.anthropic.claude-sonnet-4-20250514-v1:0",
+    "us.anthropic.claude-sonnet-4-20250514-v1:0"
+   ],
+   "type": "chat",
+   "lines": {
+    "rate_cache_write_5m_nanousd": 3750000000,
+    "rate_cached_nanousd": 300000000,
+    "rate_in_nanousd": 3000000000,
+    "rate_out_nanousd": 15000000000
+   },
+   "source": {
+    "url": "https://pricing.us-east-1.amazonaws.com/offers/v1.0/aws/AmazonBedrockFoundationModels/current/us-east-1/index.json",
+    "read_at": "2026-11-06"
+   },
+   "note": " In-region and geographic (us./eu./apac.) profiles; us-east-1 prices."
+  },
+  {
+   "provider": "bedrock",
+   "model": "anthropic.claude-sonnet-4-5-20250929-v1:0",
+   "aliases": [
+    "apac.anthropic.claude-sonnet-4-5-20250929-v1:0",
+    "au.anthropic.claude-sonnet-4-5-20250929-v1:0",
+    "eu.anthropic.claude-sonnet-4-5-20250929-v1:0",
+    "jp.anthropic.claude-sonnet-4-5-20250929-v1:0",
+    "us.anthropic.claude-sonnet-4-5-20250929-v1:0"
+   ],
+   "type": "chat",
+   "lines": {
+    "rate_cache_write_1h_nanousd": 6600000000,
+    "rate_cache_write_5m_nanousd": 4125000000,
+    "rate_cached_nanousd": 330000000,
+    "rate_in_nanousd": 3300000000,
+    "rate_out_nanousd": 16500000000
+   },
+   "source": {
+    "url": "https://pricing.us-east-1.amazonaws.com/offers/v1.0/aws/AmazonBedrockFoundationModels/current/us-east-1/index.json",
+    "read_at": "2026-11-06"
+   },
+   "note": " In-region and geographic (us./eu./apac.) profiles; us-east-1 prices."
+  },
+  {
+   "provider": "bedrock",
+   "model": "anthropic.claude-sonnet-5-5",
+   "aliases": [
+    "apac.anthropic.claude-sonnet-5-5",
+    "au.anthropic.claude-sonnet-5-5",
+    "eu.anthropic.claude-sonnet-5-5",
+    "jp.anthropic.claude-sonnet-5-5",
+    "us.anthropic.claude-sonnet-5-5"
+   ],
+   "type": "chat",
+   "lines": {
+    "rate_cache_write_1h_nanousd": 4400000000,
+    "rate_cache_write_5m_nanousd": 2750000000,
+    "rate_cached_nanousd": 110000000,
+    "rate_in_nanousd": 2200000000,
+    "rate_out_nanousd": 11000000000
+   },
+   "source": {
+    "url": "https://pricing.us-east-1.amazonaws.com/offers/v1.0/aws/AmazonBedrockFoundationModels/current/us-east-1/index.json",
+    "read_at": "2026-11-06"
+   },
+   "note": " In-region and geographic (us./eu./apac.) profiles; us-east-1 prices."
+  },
+  {
+   "provider": "bedrock",
+   "model": "anthropic.claude-sonnet-5-6",
+   "aliases": [
+    "in.anthropic.claude-sonnet-5-6",
+    "us.anthropic.claude-sonnet-5-6"
+   ],
+   "type": "chat",
+   "lines": {
+    "rate_cache_write_1h_nanousd": 4400000000,
+    "rate_cache_write_5m_nanousd": 2750000000,
+    "rate_cached_nanousd": 110000000,
+    "rate_in_nanousd": 2200000000,
+    "rate_out_nanousd": 11000000000
+   },
+   "source": {
+    "url": "https://pricing.us-east-1.amazonaws.com/offers/v1.0/aws/AmazonBedrockFoundationModels/current/us-east-1/index.json",
+    "read_at": "2026-12-22"
+   },
+   "note": "Geographic US and India profiles; in-region not supported; us-east-1 Standard prices."
+  },
+  {
+   "provider": "bedrock",
+   "model": "global.anthropic.claude-haiku-4-5-20251001-v1:0",
+   "type": "chat",
+   "lines": {
+    "rate_cache_write_1h_nanousd": 2000000000,
+    "rate_cache_write_5m_nanousd": 1250000000,
+    "rate_cached_nanousd": 100000000,
+    "rate_in_nanousd": 1000000000,
+    "rate_out_nanousd": 5000000000
+   },
+   "source": {
+    "url": "https://pricing.us-east-1.amazonaws.com/offers/v1.0/aws/AmazonBedrockFoundationModels/current/us-east-1/index.json",
+    "read_at": "2026-11-06"
+   },
+   "note": "Global cross-region profile; us-east-1 prices."
+  },
+  {
+   "provider": "bedrock",
+   "model": "global.anthropic.claude-haiku-5-5",
+   "type": "chat",
+   "lines": {
+    "rate_cache_write_1h_nanousd": 200000000,
+    "rate_cache_write_1h_nanousd@prompt_over=100000": 1000000000,
+    "rate_cache_write_5m_nanousd": 125000000,
+    "rate_cache_write_5m_nanousd@prompt_over=100000": 625000000,
+    "rate_cached_nanousd": 10000000,
+    "rate_cached_nanousd@prompt_over=100000": 50000000,
+    "rate_in_nanousd": 100000000,
+    "rate_in_nanousd@prompt_over=100000": 500000000,
+    "rate_out_nanousd": 500000000,
+    "rate_out_nanousd@prompt_over=100000": 2500000000
+   },
+   "source": {
+    "url": "https://pricing.us-east-1.amazonaws.com/offers/v1.0/aws/AmazonBedrockFoundationModels/current/us-east-1/index.json",
+    "read_at": "2026-11-06"
+   },
+   "note": "Global cross-region profile; us-east-1 prices. Prompts over 100,000 tokens bill at the higher prices."
+  },
+  {
+   "provider": "bedrock",
+   "model": "global.anthropic.claude-opus-4-5-20251101-v1:0",
+   "type": "chat",
+   "lines": {
+    "rate_cache_write_1h_nanousd": 10000000000,
+    "rate_cache_write_5m_nanousd": 6250000000,
+    "rate_cached_nanousd": 500000000,
+    "rate_in_nanousd": 5000000000,
+    "rate_out_nanousd": 25000000000
+   },
+   "source": {
+    "url": "https://pricing.us-east-1.amazonaws.com/offers/v1.0/aws/AmazonBedrockFoundationModels/current/us-east-1/index.json",
+    "read_at": "2026-11-06"
+   },
+   "note": "Global cross-region profile; us-east-1 prices."
+  },
+  {
+   "provider": "bedrock",
+   "model": "global.anthropic.claude-opus-5-5",
+   "type": "chat",
+   "lines": {
+    "rate_cache_write_1h_nanousd": 8000000000,
+    "rate_cache_write_5m_nanousd": 5000000000,
+    "rate_cached_nanousd": 200000000,
+    "rate_in_nanousd": 4000000000,
+    "rate_out_nanousd": 20000000000
+   },
+   "source": {
+    "url": "https://pricing.us-east-1.amazonaws.com/offers/v1.0/aws/AmazonBedrockFoundationModels/current/us-east-1/index.json",
+    "read_at": "2026-11-06"
+   },
+   "note": "Global cross-region profile; us-east-1 prices."
+  },
+  {
+   "provider": "bedrock",
+   "model": "global.anthropic.claude-opus-5-6",
+   "type": "chat",
+   "lines": {
+    "rate_cache_write_1h_nanousd": 8000000000,
+    "rate_cache_write_5m_nanousd": 5000000000,
+    "rate_cached_nanousd": 200000000,
+    "rate_in_nanousd": 4000000000,
+    "rate_out_nanousd": 20000000000
+   },
+   "source": {
+    "url": "https://pricing.us-east-1.amazonaws.com/offers/v1.0/aws/AmazonBedrockFoundationModels/current/us-east-1/index.json",
+    "read_at": "2026-12-22"
+   },
+   "note": "Global cross-region profile; us-east-1 prices."
+  },
+  {
+   "provider": "bedrock",
+   "model": "global.anthropic.claude-sonnet-4-20250514-v1:0",
+   "type": "chat",
+   "lines": {
+    "rate_cache_write_5m_nanousd": 3750000000,
+    "rate_cached_nanousd": 300000000,
+    "rate_in_nanousd": 3000000000,
+    "rate_out_nanousd": 15000000000
+   },
+   "source": {
+    "url": "https://pricing.us-east-1.amazonaws.com/offers/v1.0/aws/AmazonBedrockFoundationModels/current/us-east-1/index.json",
+    "read_at": "2026-11-06"
+   },
+   "note": "Global cross-region profile; us-east-1 prices."
+  },
+  {
+   "provider": "bedrock",
+   "model": "global.anthropic.claude-sonnet-4-5-20250929-v1:0",
+   "type": "chat",
+   "lines": {
+    "rate_cache_write_1h_nanousd": 6000000000,
+    "rate_cache_write_5m_nanousd": 3750000000,
+    "rate_cached_nanousd": 300000000,
+    "rate_in_nanousd": 3000000000,
+    "rate_out_nanousd": 15000000000
+   },
+   "source": {
+    "url": "https://pricing.us-east-1.amazonaws.com/offers/v1.0/aws/AmazonBedrockFoundationModels/current/us-east-1/index.json",
+    "read_at": "2026-11-06"
+   },
+   "note": "Global cross-region profile; us-east-1 prices."
+  },
+  {
+   "provider": "bedrock",
+   "model": "global.anthropic.claude-sonnet-5-5",
+   "type": "chat",
+   "lines": {
+    "rate_cache_write_1h_nanousd": 4000000000,
+    "rate_cache_write_5m_nanousd": 2500000000,
+    "rate_cached_nanousd": 100000000,
+    "rate_in_nanousd": 2000000000,
+    "rate_out_nanousd": 10000000000
+   },
+   "source": {
+    "url": "https://pricing.us-east-1.amazonaws.com/offers/v1.0/aws/AmazonBedrockFoundationModels/current/us-east-1/index.json",
+    "read_at": "2026-11-06"
+   },
+   "note": "Global cross-region profile; us-east-1 prices."
+  },
+  {
+   "provider": "bedrock",
+   "model": "global.anthropic.claude-sonnet-5-6",
+   "type": "chat",
+   "lines": {
+    "rate_cache_write_1h_nanousd": 4000000000,
+    "rate_cache_write_5m_nanousd": 2500000000,
+    "rate_cached_nanousd": 100000000,
+    "rate_in_nanousd": 2000000000,
+    "rate_out_nanousd": 10000000000
+   },
+   "source": {
+    "url": "https://pricing.us-east-1.amazonaws.com/offers/v1.0/aws/AmazonBedrockFoundationModels/current/us-east-1/index.json",
+    "read_at": "2026-12-22"
+   },
+   "note": "Global cross-region profile; us-east-1 prices."
+  },
+  {
+   "provider": "bedrock",
+   "model": "global.openai.gpt-5.6-luna",
+   "type": "chat",
+   "lines": {
+    "rate_cached_nanousd": 20000000,
+    "rate_cached_nanousd@prompt_over=272000": 40000000,
+    "rate_in_nanousd": 200000000,
+    "rate_in_nanousd@prompt_over=272000": 400000000,
+    "rate_out_nanousd": 1200000000,
+    "rate_out_nanousd@prompt_over=272000": 1800000000
+   },
+   "source": {
+    "url": "https://docs.aws.amazon.com/bedrock/latest/userguide/model-card-openai-gpt-56-luna.html",
+    "read_at": "2026-12-23"
+   },
+   "note": "Global cross-region profile. Standard tier, short context: input $0.20, cached $0.02, output $1.20 per 1M tokens. Long context (more than 272K input tokens): input $0.40, cached $0.04, output $1.80. Cache writes (30-minute) are not encoded: the schema has no 30-minute cache-write line."
+  },
+  {
+   "provider": "bedrock",
+   "model": "global.openai.gpt-5.6-terra",
+   "type": "chat",
+   "lines": {
+    "rate_cached_nanousd": 200000000,
+    "rate_cached_nanousd@prompt_over=272000": 400000000,
+    "rate_in_nanousd": 2000000000,
+    "rate_in_nanousd@prompt_over=272000": 4000000000,
+    "rate_out_nanousd": 12000000000,
+    "rate_out_nanousd@prompt_over=272000": 18000000000
+   },
+   "source": {
+    "url": "https://docs.aws.amazon.com/bedrock/latest/userguide/model-card-openai-gpt-56-terra.html",
+    "read_at": "2026-12-23"
+   },
+   "note": "Global cross-region profile. Standard tier, short context: input $2.00, cached $0.20, output $12.00 per 1M tokens. Long context (more than 272K input tokens): input $4.00, cached $0.40, output $18.00. Cache writes (30-minute) are not encoded: the schema has no 30-minute cache-write line."
+  },
+  {
+   "provider": "bedrock",
+   "model": "global.openai.gpt-6-astra",
+   "type": "chat",
+   "lines": {
+    "rate_cached_nanousd": 1000000000,
+    "rate_cached_nanousd@prompt_over=272000": 2000000000,
+    "rate_in_nanousd": 10000000000,
+    "rate_in_nanousd@prompt_over=272000": 20000000000,
+    "rate_out_nanousd": 50000000000,
+    "rate_out_nanousd@prompt_over=272000": 75000000000
+   },
+   "source": {
+    "url": "https://docs.aws.amazon.com/bedrock/latest/userguide/model-card-openai-gpt-6-astra.html",
+    "read_at": "2026-12-23"
+   },
+   "note": "Global cross-region profile. Standard tier, short context: input $10.00, cached $1.00, output $50.00 per 1M tokens. Long context (more than 272K input tokens): input $20.00, cached $2.00, output $75.00. Cache writes (30-minute) are not encoded: the schema has no 30-minute cache-write line."
+  },
+  {
+   "provider": "bedrock",
+   "model": "global.openai.gpt-6-luna",
+   "type": "chat",
+   "lines": {
+    "rate_cached_nanousd": 10000000,
+    "rate_cached_nanousd@prompt_over=272000": 20000000,
+    "rate_in_nanousd": 100000000,
+    "rate_in_nanousd@prompt_over=272000": 200000000,
+    "rate_out_nanousd": 500000000,
+    "rate_out_nanousd@prompt_over=272000": 750000000
+   },
+   "source": {
+    "url": "https://docs.aws.amazon.com/bedrock/latest/userguide/model-card-openai-gpt-6-luna.html",
+    "read_at": "2026-12-23"
+   },
+   "note": "Global cross-region profile. Standard tier, short context: input $0.10, cached $0.01, output $0.50 per 1M tokens. Long context (more than 272K input tokens): input $0.20, cached $0.02, output $0.75. Cache writes (30-minute) are not encoded: the schema has no 30-minute cache-write line."
+  },
+  {
+   "provider": "bedrock",
+   "model": "global.openai.gpt-6-sol",
+   "type": "chat",
+   "lines": {
+    "rate_cached_nanousd": 200000000,
+    "rate_cached_nanousd@prompt_over=272000": 400000000,
+    "rate_in_nanousd": 2000000000,
+    "rate_in_nanousd@prompt_over=272000": 4000000000,
+    "rate_out_nanousd": 10000000000,
+    "rate_out_nanousd@prompt_over=272000": 15000000000
+   },
+   "source": {
+    "url": "https://docs.aws.amazon.com/bedrock/latest/userguide/model-card-openai-gpt-6-sol.html",
+    "read_at": "2026-12-23"
+   },
+   "note": "Global cross-region profile. Standard tier, short context: input $2.00, cached $0.20, output $10.00 per 1M tokens. Long context (more than 272K input tokens): input $4.00, cached $0.40, output $15.00. Cache writes (30-minute) are not encoded: the schema has no 30-minute cache-write line."
+  },
+  {
+   "provider": "bedrock",
+   "model": "global.openai.gpt-6.1-sol",
+   "type": "chat",
+   "lines": {
+    "rate_cached_nanousd": 100000000,
+    "rate_cached_nanousd@prompt_over=272000": 200000000,
+    "rate_in_nanousd": 2000000000,
+    "rate_in_nanousd@prompt_over=272000": 4000000000,
+    "rate_out_nanousd": 10000000000,
+    "rate_out_nanousd@prompt_over=272000": 15000000000
+   },
+   "source": {
+    "url": "https://docs.aws.amazon.com/bedrock/latest/userguide/model-card-openai-gpt-6-1-sol.html",
+    "read_at": "2026-12-23"
+   },
+   "note": "Global cross-region profile. Standard tier, short context: input $2.00, cached $0.10, output $10.00 per 1M tokens. Long context (more than 272K input tokens): input $4.00, cached $0.20, output $15.00. Cache writes (30-minute) are not encoded: the schema has no 30-minute cache-write line."
+  },
+  {
+   "provider": "bedrock",
+   "model": "global.openai.gpt-6.1-terra",
+   "type": "chat",
+   "lines": {
+    "rate_cached_nanousd": 50000000,
+    "rate_cached_nanousd@prompt_over=272000": 100000000,
+    "rate_in_nanousd": 1000000000,
+    "rate_in_nanousd@prompt_over=272000": 2000000000,
+    "rate_out_nanousd": 5000000000,
+    "rate_out_nanousd@prompt_over=272000": 7500000000
+   },
+   "source": {
+    "url": "https://docs.aws.amazon.com/bedrock/latest/userguide/model-card-openai-gpt-6-1-terra.html",
+    "read_at": "2026-12-23"
+   },
+   "note": "Global cross-region profile. Standard tier, short context: input $1.00, cached $0.05, output $5.00 per 1M tokens. Long context (more than 272K input tokens): input $2.00, cached $0.10, output $7.50. Cache writes (30-minute) are not encoded: the schema has no 30-minute cache-write line."
+  },
+  {
+   "provider": "bedrock",
+   "model": "global.openai.gpt-6.2-astra",
+   "type": "chat",
+   "lines": {
+    "rate_cached_nanousd": 400000000,
+    "rate_cached_nanousd@prompt_over=272000": 800000000,
+    "rate_in_nanousd": 8000000000,
+    "rate_in_nanousd@prompt_over=272000": 16000000000,
+    "rate_out_nanousd": 40000000000,
+    "rate_out_nanousd@prompt_over=272000": 60000000000
+   },
+   "source": {
+    "url": "https://docs.aws.amazon.com/bedrock/latest/userguide/model-card-openai-gpt-6-2-astra.html",
+    "read_at": "2026-12-23"
+   },
+   "note": "Global cross-region profile. Standard tier, short context: input $8.00, cached $0.40, output $40.00 per 1M tokens. Long context (more than 272K input tokens): input $16.00, cached $0.80, output $60.00. Cache writes (30-minute) are not encoded: the schema has no 30-minute cache-write line."
+  },
+  {
+   "provider": "bedrock",
+   "model": "global.openai.gpt-6.2-cyber",
+   "type": "chat",
+   "lines": {
+    "rate_cached_nanousd": 2000000000,
+    "rate_cached_nanousd@prompt_over=272000": 4000000000,
+    "rate_in_nanousd": 40000000000,
+    "rate_in_nanousd@prompt_over=272000": 80000000000,
+    "rate_out_nanousd": 200000000000,
+    "rate_out_nanousd@prompt_over=272000": 300000000000
+   },
+   "source": {
+    "url": "https://docs.aws.amazon.com/bedrock/latest/userguide/model-card-openai-gpt-6-2-cyber.html",
+    "read_at": "2026-12-23"
+   },
+   "note": "Global cross-region profile. Standard tier, short context: input $40.00, cached $2.00, output $200.00 per 1M tokens. Long context (more than 272K input tokens): input $80.00, cached $4.00, output $300.00. Cache writes (30-minute) are not encoded: the schema has no 30-minute cache-write line."
+  },
+  {
+   "provider": "bedrock",
+   "model": "global.openai.gpt-6.2-sol",
+   "type": "chat",
+   "lines": {
+    "rate_cached_nanousd": 100000000,
+    "rate_cached_nanousd@prompt_over=272000": 200000000,
+    "rate_in_nanousd": 2000000000,
+    "rate_in_nanousd@prompt_over=272000": 4000000000,
+    "rate_out_nanousd": 10000000000,
+    "rate_out_nanousd@prompt_over=272000": 15000000000
+   },
+   "source": {
+    "url": "https://docs.aws.amazon.com/bedrock/latest/userguide/model-card-openai-gpt-6-2-sol.html",
+    "read_at": "2026-12-23"
+   },
+   "note": "Global cross-region profile. Standard tier, short context: input $2.00, cached $0.10, output $10.00 per 1M tokens. Long context (more than 272K input tokens): input $4.00, cached $0.20, output $15.00. Cache writes (30-minute) are not encoded: the schema has no 30-minute cache-write line."
+  },
+  {
+   "provider": "bedrock",
+   "model": "global.openai.gpt-6.3-astra",
+   "type": "chat",
+   "lines": {
+    "rate_cached_nanousd": 400000000,
+    "rate_cached_nanousd@prompt_over=272000": 800000000,
+    "rate_in_nanousd": 8000000000,
+    "rate_in_nanousd@prompt_over=272000": 16000000000,
+    "rate_out_nanousd": 40000000000,
+    "rate_out_nanousd@prompt_over=272000": 60000000000
+   },
+   "source": {
+    "url": "https://docs.aws.amazon.com/bedrock/latest/userguide/model-card-openai-gpt-6-3-astra.html",
+    "read_at": "2026-12-23"
+   },
+   "note": "Global cross-region profile. Standard tier, short context: input $8.00, cached $0.40, output $40.00 per 1M tokens. Long context (more than 272K input tokens): input $16.00, cached $0.80, output $60.00. Cache writes (30-minute) are not encoded: the schema has no 30-minute cache-write line."
+  },
+  {
+   "provider": "bedrock",
+   "model": "openai.gpt-5.4",
+   "type": "chat",
+   "lines": {
+    "rate_cached_nanousd": 275000000,
+    "rate_cached_nanousd@prompt_over=272000": 550000000,
+    "rate_in_nanousd": 2750000000,
+    "rate_in_nanousd@prompt_over=272000": 5500000000,
+    "rate_out_nanousd": 16500000000,
+    "rate_out_nanousd@prompt_over=272000": 24750000000
+   },
+   "source": {
+    "url": "https://docs.aws.amazon.com/bedrock/latest/userguide/model-card-openai-gpt-54.html",
+    "read_at": "2026-12-23"
+   },
+   "note": "Bedrock OpenAI model. In-region (bedrock-mantle) prices. The model card lists a geo inference ID but no separate geo price row, so no geo alias is set. Standard tier, short context: input $2.75, cached $0.275, output $16.50 per 1M tokens. Long context (more than 272K input tokens): input $5.50, cached $0.55, output $24.75. Cache writes (30-minute) are not encoded: the schema has no 30-minute cache-write line. GovCloud prices not included."
+  },
+  {
+   "provider": "bedrock",
+   "model": "openai.gpt-5.5",
+   "type": "chat",
+   "lines": {
+    "rate_cached_nanousd": 550000000,
+    "rate_cached_nanousd@prompt_over=272000": 1100000000,
+    "rate_in_nanousd": 5500000000,
+    "rate_in_nanousd@prompt_over=272000": 11000000000,
+    "rate_out_nanousd": 33000000000,
+    "rate_out_nanousd@prompt_over=272000": 49500000000
+   },
+   "source": {
+    "url": "https://docs.aws.amazon.com/bedrock/latest/userguide/model-card-openai-gpt-55.html",
+    "read_at": "2026-12-23"
+   },
+   "note": "Bedrock OpenAI model. In-region (bedrock-mantle) prices. The model card lists a geo inference ID but no separate geo price row, so no geo alias is set. Standard tier, short context: input $5.50, cached $0.55, output $33.00 per 1M tokens. Long context (more than 272K input tokens): input $11.00, cached $1.10, output $49.50. Cache writes (30-minute) are not encoded: the schema has no 30-minute cache-write line. GovCloud prices not included."
+  },
+  {
+   "provider": "bedrock",
+   "model": "openai.gpt-5.6-cyber",
+   "type": "chat",
+   "lines": {
+    "rate_cached_nanousd": 1375000000,
+    "rate_in_nanousd": 13750000000,
+    "rate_out_nanousd": 82500000000
+   },
+   "source": {
+    "url": "https://docs.aws.amazon.com/bedrock/latest/userguide/model-card-openai-gpt-56-cyber.html",
+    "read_at": "2026-12-23"
+   },
+   "note": "Bedrock OpenAI model. In-region (bedrock-mantle) prices. The model card lists a geo inference ID but no separate geo price row, so no geo alias is set. Standard tier, short context: input $13.75, cached $1.375, output $82.50 per 1M tokens. The model card lists no long-context prices. Cache writes (30-minute) are not encoded: the schema has no 30-minute cache-write line. GovCloud prices not included."
+  },
+  {
+   "provider": "bedrock",
+   "model": "openai.gpt-5.6-luna",
+   "aliases": [
+    "us.openai.gpt-5.6-luna"
+   ],
+   "type": "chat",
+   "lines": {
+    "rate_cached_nanousd": 22000000,
+    "rate_cached_nanousd@prompt_over=272000": 44000000,
+    "rate_in_nanousd": 220000000,
+    "rate_in_nanousd@prompt_over=272000": 440000000,
+    "rate_out_nanousd": 1320000000,
+    "rate_out_nanousd@prompt_over=272000": 1980000000
+   },
+   "source": {
+    "url": "https://docs.aws.amazon.com/bedrock/latest/userguide/model-card-openai-gpt-56-luna.html",
+    "read_at": "2026-12-23"
+   },
+   "note": "Bedrock OpenAI model. In-region (bedrock-mantle) and Geo CRIS prices are the same; alias us.openai.gpt-5.6-luna. Standard tier, short context: input $0.22, cached $0.022, output $1.32 per 1M tokens. Long context (more than 272K input tokens): input $0.44, cached $0.044, output $1.98. Cache writes (30-minute) are not encoded: the schema has no 30-minute cache-write line. GovCloud prices not included."
+  },
+  {
+   "provider": "bedrock",
+   "model": "openai.gpt-5.6-terra",
+   "aliases": [
+    "us.openai.gpt-5.6-terra"
+   ],
+   "type": "chat",
+   "lines": {
+    "rate_cached_nanousd": 220000000,
+    "rate_cached_nanousd@prompt_over=272000": 440000000,
+    "rate_in_nanousd": 2200000000,
+    "rate_in_nanousd@prompt_over=272000": 4400000000,
+    "rate_out_nanousd": 13200000000,
+    "rate_out_nanousd@prompt_over=272000": 19800000000
+   },
+   "source": {
+    "url": "https://docs.aws.amazon.com/bedrock/latest/userguide/model-card-openai-gpt-56-terra.html",
+    "read_at": "2026-12-23"
+   },
+   "note": "Bedrock OpenAI model. In-region (bedrock-mantle) and Geo CRIS prices are the same; alias us.openai.gpt-5.6-terra. Standard tier, short context: input $2.20, cached $0.22, output $13.20 per 1M tokens. Long context (more than 272K input tokens): input $4.40, cached $0.44, output $19.80. Cache writes (30-minute) are not encoded: the schema has no 30-minute cache-write line. GovCloud prices not included."
+  },
+  {
+   "provider": "bedrock",
+   "model": "openai.gpt-6-astra",
+   "aliases": [
+    "us.openai.gpt-6-astra"
+   ],
+   "type": "chat",
+   "lines": {
+    "rate_cached_nanousd": 1100000000,
+    "rate_cached_nanousd@prompt_over=272000": 2200000000,
+    "rate_in_nanousd": 11000000000,
+    "rate_in_nanousd@prompt_over=272000": 22000000000,
+    "rate_out_nanousd": 55000000000,
+    "rate_out_nanousd@prompt_over=272000": 82500000000
+   },
+   "source": {
+    "url": "https://docs.aws.amazon.com/bedrock/latest/userguide/model-card-openai-gpt-6-astra.html",
+    "read_at": "2026-12-23"
+   },
+   "note": "Bedrock OpenAI model. In-region (bedrock-mantle) and Geo CRIS prices are the same; alias us.openai.gpt-6-astra. Standard tier, short context: input $11.00, cached $1.10, output $55.00 per 1M tokens. Long context (more than 272K input tokens): input $22.00, cached $2.20, output $82.50. Cache writes (30-minute) are not encoded: the schema has no 30-minute cache-write line. GovCloud prices not included."
+  },
+  {
+   "provider": "bedrock",
+   "model": "openai.gpt-6-luna",
+   "aliases": [
+    "us.openai.gpt-6-luna"
+   ],
+   "type": "chat",
+   "lines": {
+    "rate_cached_nanousd": 11000000,
+    "rate_cached_nanousd@prompt_over=272000": 22000000,
+    "rate_in_nanousd": 110000000,
+    "rate_in_nanousd@prompt_over=272000": 220000000,
+    "rate_out_nanousd": 550000000,
+    "rate_out_nanousd@prompt_over=272000": 825000000
+   },
+   "source": {
+    "url": "https://docs.aws.amazon.com/bedrock/latest/userguide/model-card-openai-gpt-6-luna.html",
+    "read_at": "2026-12-23"
+   },
+   "note": "Bedrock OpenAI model. In-region (bedrock-mantle) and Geo CRIS prices are the same; alias us.openai.gpt-6-luna. Standard tier, short context: input $0.11, cached $0.011, output $0.55 per 1M tokens. Long context (more than 272K input tokens): input $0.22, cached $0.022, output $0.825. Cache writes (30-minute) are not encoded: the schema has no 30-minute cache-write line. GovCloud prices not included."
+  },
+  {
+   "provider": "bedrock",
+   "model": "openai.gpt-6-sol",
+   "aliases": [
+    "us.openai.gpt-6-sol"
+   ],
+   "type": "chat",
+   "lines": {
+    "rate_cached_nanousd": 220000000,
+    "rate_cached_nanousd@prompt_over=272000": 440000000,
+    "rate_in_nanousd": 2200000000,
+    "rate_in_nanousd@prompt_over=272000": 4400000000,
+    "rate_out_nanousd": 11000000000,
+    "rate_out_nanousd@prompt_over=272000": 16500000000
+   },
+   "source": {
+    "url": "https://docs.aws.amazon.com/bedrock/latest/userguide/model-card-openai-gpt-6-sol.html",
+    "read_at": "2026-12-23"
+   },
+   "note": "Bedrock OpenAI model. In-region (bedrock-mantle) and Geo CRIS prices are the same; alias us.openai.gpt-6-sol. Standard tier, short context: input $2.20, cached $0.22, output $11.00 per 1M tokens. Long context (more than 272K input tokens): input $4.40, cached $0.44, output $16.50. Cache writes (30-minute) are not encoded: the schema has no 30-minute cache-write line. GovCloud prices not included."
+  },
+  {
+   "provider": "bedrock",
+   "model": "openai.gpt-6.1-sol",
+   "aliases": [
+    "us.openai.gpt-6.1-sol"
+   ],
+   "type": "chat",
+   "lines": {
+    "rate_cached_nanousd": 110000000,
+    "rate_cached_nanousd@prompt_over=272000": 220000000,
+    "rate_in_nanousd": 2200000000,
+    "rate_in_nanousd@prompt_over=272000": 4400000000,
+    "rate_out_nanousd": 11000000000,
+    "rate_out_nanousd@prompt_over=272000": 16500000000
+   },
+   "source": {
+    "url": "https://docs.aws.amazon.com/bedrock/latest/userguide/model-card-openai-gpt-6-1-sol.html",
+    "read_at": "2026-12-23"
+   },
+   "note": "Bedrock OpenAI model. In-region (bedrock-mantle) and Geo CRIS prices are the same; alias us.openai.gpt-6.1-sol. Standard tier, short context: input $2.20, cached $0.11, output $11.00 per 1M tokens. Long context (more than 272K input tokens): input $4.40, cached $0.22, output $16.50. Cache writes (30-minute) are not encoded: the schema has no 30-minute cache-write line. GovCloud prices not included."
+  },
+  {
+   "provider": "bedrock",
+   "model": "openai.gpt-6.1-terra",
+   "aliases": [
+    "us.openai.gpt-6.1-terra"
+   ],
+   "type": "chat",
+   "lines": {
+    "rate_cached_nanousd": 55000000,
+    "rate_cached_nanousd@prompt_over=272000": 110000000,
+    "rate_in_nanousd": 1100000000,
+    "rate_in_nanousd@prompt_over=272000": 2200000000,
+    "rate_out_nanousd": 5500000000,
+    "rate_out_nanousd@prompt_over=272000": 8250000000
+   },
+   "source": {
+    "url": "https://docs.aws.amazon.com/bedrock/latest/userguide/model-card-openai-gpt-6-1-terra.html",
+    "read_at": "2026-12-23"
+   },
+   "note": "Bedrock OpenAI model. In-region (bedrock-mantle) and Geo CRIS prices are the same; alias us.openai.gpt-6.1-terra. Standard tier, short context: input $1.10, cached $0.055, output $5.50 per 1M tokens. Long context (more than 272K input tokens): input $2.20, cached $0.11, output $8.25. Cache writes (30-minute) are not encoded: the schema has no 30-minute cache-write line. GovCloud prices not included."
+  },
+  {
+   "provider": "bedrock",
+   "model": "openai.gpt-6.2-astra",
+   "aliases": [
+    "us.openai.gpt-6.2-astra"
+   ],
+   "type": "chat",
+   "lines": {
+    "rate_cached_nanousd": 440000000,
+    "rate_cached_nanousd@prompt_over=272000": 880000000,
+    "rate_in_nanousd": 8800000000,
+    "rate_in_nanousd@prompt_over=272000": 17600000000,
+    "rate_out_nanousd": 44000000000,
+    "rate_out_nanousd@prompt_over=272000": 66000000000
+   },
+   "source": {
+    "url": "https://docs.aws.amazon.com/bedrock/latest/userguide/model-card-openai-gpt-6-2-astra.html",
+    "read_at": "2026-12-23"
+   },
+   "note": "Bedrock OpenAI model. In-region (bedrock-mantle) and Geo CRIS prices are the same; alias us.openai.gpt-6.2-astra. Standard tier, short context: input $8.80, cached $0.44, output $44.00 per 1M tokens. Long context (more than 272K input tokens): input $17.60, cached $0.88, output $66.00. Cache writes (30-minute) are not encoded: the schema has no 30-minute cache-write line. GovCloud prices not included."
+  },
+  {
+   "provider": "bedrock",
+   "model": "openai.gpt-6.2-cyber",
+   "aliases": [
+    "us.openai.gpt-6.2-cyber"
+   ],
+   "type": "chat",
+   "lines": {
+    "rate_cached_nanousd": 2200000000,
+    "rate_cached_nanousd@prompt_over=272000": 4400000000,
+    "rate_in_nanousd": 44000000000,
+    "rate_in_nanousd@prompt_over=272000": 88000000000,
+    "rate_out_nanousd": 220000000000,
+    "rate_out_nanousd@prompt_over=272000": 330000000000
+   },
+   "source": {
+    "url": "https://docs.aws.amazon.com/bedrock/latest/userguide/model-card-openai-gpt-6-2-cyber.html",
+    "read_at": "2026-12-23"
+   },
+   "note": "Bedrock OpenAI model. In-region (bedrock-mantle) and Geo CRIS prices are the same; alias us.openai.gpt-6.2-cyber. Standard tier, short context: input $44.00, cached $2.20, output $220.00 per 1M tokens. Long context (more than 272K input tokens): input $88.00, cached $4.40, output $330.00. Cache writes (30-minute) are not encoded: the schema has no 30-minute cache-write line. GovCloud prices not included."
+  },
+  {
+   "provider": "bedrock",
+   "model": "openai.gpt-6.2-sol",
+   "aliases": [
+    "us.openai.gpt-6.2-sol"
+   ],
+   "type": "chat",
+   "lines": {
+    "rate_cached_nanousd": 110000000,
+    "rate_cached_nanousd@prompt_over=272000": 220000000,
+    "rate_in_nanousd": 2200000000,
+    "rate_in_nanousd@prompt_over=272000": 4400000000,
+    "rate_out_nanousd": 11000000000,
+    "rate_out_nanousd@prompt_over=272000": 16500000000
+   },
+   "source": {
+    "url": "https://docs.aws.amazon.com/bedrock/latest/userguide/model-card-openai-gpt-6-2-sol.html",
+    "read_at": "2026-12-23"
+   },
+   "note": "Bedrock OpenAI model. In-region (bedrock-mantle) and Geo CRIS prices are the same; alias us.openai.gpt-6.2-sol. Standard tier, short context: input $2.20, cached $0.11, output $11.00 per 1M tokens. Long context (more than 272K input tokens): input $4.40, cached $0.22, output $16.50. Cache writes (30-minute) are not encoded: the schema has no 30-minute cache-write line. GovCloud prices not included."
+  },
+  {
+   "provider": "bedrock",
+   "model": "openai.gpt-6.3-astra",
+   "aliases": [
+    "us.openai.gpt-6.3-astra"
+   ],
+   "type": "chat",
+   "lines": {
+    "rate_cached_nanousd": 440000000,
+    "rate_cached_nanousd@prompt_over=272000": 880000000,
+    "rate_in_nanousd": 8800000000,
+    "rate_in_nanousd@prompt_over=272000": 17600000000,
+    "rate_out_nanousd": 44000000000,
+    "rate_out_nanousd@prompt_over=272000": 66000000000
+   },
+   "source": {
+    "url": "https://docs.aws.amazon.com/bedrock/latest/userguide/model-card-openai-gpt-6-3-astra.html",
+    "read_at": "2026-12-23"
+   },
+   "note": "Bedrock OpenAI model. In-region (bedrock-mantle) and Geo CRIS prices are the same; alias us.openai.gpt-6.3-astra. Standard tier, short context: input $8.80, cached $0.44, output $44.00 per 1M tokens. Long context (more than 272K input tokens): input $17.60, cached $0.88, output $66.00. Cache writes (30-minute) are not encoded: the schema has no 30-minute cache-write line. GovCloud prices not included."
+  },
+  {
+   "provider": "cerebras",
+   "model": "gpt-oss-120b",
+   "type": "chat",
+   "lines": {
+    "rate_in_nanousd": 350000000,
+    "rate_out_nanousd": 750000000
+   },
+   "source": {
+    "url": "https://www.cerebras.ai/pricing",
+    "read_at": "2026-11-06"
+   }
+  },
+  {
+   "provider": "cerebras",
+   "model": "qwen-3.8-27b",
+   "type": "chat",
+   "lines": {
+    "rate_in_nanousd": 990000000,
+    "rate_out_nanousd": 1490000000
+   },
+   "source": {
+    "url": "https://www.cerebras.ai/pricing",
+    "read_at": "2026-11-06"
+   }
+  },
+  {
+   "provider": "deepseek",
+   "model": "deepseek-flash",
+   "type": "chat",
+   "lines": {
+    "rate_cached_nanousd": 6000000,
+    "rate_in_nanousd": 300000000,
+    "rate_out_nanousd": 1200000000
+   },
+   "source": {
+    "url": "https://api-docs.deepseek.com/quick_start/pricing/",
+    "read_at": "2026-11-19"
+   },
+   "note": "Peak price. DeepSeek bills half off-peak; peak is 01:00-04:00 and 06:00-10:00 UTC Monday to Friday (excluding Chinese public holidays), all other hours off-peak, and the response does not say which applied."
+  },
+  {
+   "provider": "deepseek",
+   "model": "deepseek-v4-pro",
+   "type": "chat",
+   "lines": {
+    "rate_cached_nanousd": 44000000,
+    "rate_in_nanousd": 1320000000,
+    "rate_out_nanousd": 3960000000
+   },
+   "source": {
+    "url": "https://api-docs.deepseek.com/quick_start/pricing/",
+    "read_at": "2026-11-19"
+   },
+   "note": "Peak price. DeepSeek bills half off-peak; peak is 01:00-04:00 and 06:00-10:00 UTC Monday to Friday (excluding Chinese public holidays), all other hours off-peak, and the response does not say which applied."
+  },
+  {
+   "provider": "fireworks",
+   "model": "accounts/fireworks/models/deepseek-v4p1-flash",
+   "type": "chat",
+   "lines": {
+    "rate_cached_nanousd": 6000000,
+    "rate_cached_nanousd@tier=priority": 7500000,
+    "rate_cached_nanousd@tier=spot": 3000000,
+    "rate_in_nanousd": 300000000,
+    "rate_in_nanousd@tier=priority": 375000000,
+    "rate_in_nanousd@tier=spot": 150000000,
+    "rate_out_nanousd": 1200000000,
+    "rate_out_nanousd@tier=priority": 1500000000,
+    "rate_out_nanousd@tier=spot": 600000000
+   },
+   "source": {
+    "url": "https://docs.fireworks.ai/serverless/pricing",
+    "read_at": "2026-12-29"
+   },
+   "note": "DeepSeek V4.1 Flash. Standard tier prices are the bare rates (input / cached input / output, USD per 1M tokens). Priority $0.375 / $0.0075 / $1.50; Spot $0.15 / $0.003 / $0.60. API id accounts/fireworks/models/deepseek-v4p1-flash read on https://app.fireworks.ai/models/fireworks/deepseek-v4p1-flash (Kind: Base model). US-only, Fast, Ultra-fast, and Flex rows are not encoded."
+  },
+  {
+   "provider": "fireworks",
+   "model": "accounts/fireworks/models/deepseek-v4p1-flash-1017",
+   "type": "chat",
+   "lines": {
+    "rate_cached_nanousd": 6000000,
+    "rate_cached_nanousd@tier=priority": 7500000,
+    "rate_cached_nanousd@tier=spot": 3000000,
+    "rate_in_nanousd": 300000000,
+    "rate_in_nanousd@tier=priority": 375000000,
+    "rate_in_nanousd@tier=spot": 150000000,
+    "rate_out_nanousd": 1200000000,
+    "rate_out_nanousd@tier=priority": 1500000000,
+    "rate_out_nanousd@tier=spot": 600000000
+   },
+   "source": {
+    "url": "https://docs.fireworks.ai/serverless/pricing",
+    "read_at": "2026-12-29"
+   },
+   "note": "DeepSeek V4.1 Flash 1017. Standard tier prices are the bare rates (input / cached input / output, USD per 1M tokens). Priority $0.375 / $0.0075 / $1.50; Spot $0.15 / $0.003 / $0.60. API id accounts/fireworks/models/deepseek-v4p1-flash-1017 read on https://app.fireworks.ai/models/fireworks/deepseek-v4p1-flash-1017 (Kind: Base model). US-only, Fast, Ultra-fast, and Flex rows are not encoded."
+  },
+  {
+   "provider": "fireworks",
+   "model": "accounts/fireworks/models/deepseek-v4p1-flash-1214",
+   "type": "chat",
+   "lines": {
+    "rate_cached_nanousd": 3000000,
+    "rate_cached_nanousd@tier=priority": 3750000,
+    "rate_cached_nanousd@tier=spot": 1500000,
+    "rate_in_nanousd": 150000000,
+    "rate_in_nanousd@tier=priority": 187500000,
+    "rate_in_nanousd@tier=spot": 75000000,
+    "rate_out_nanousd": 600000000,
+    "rate_out_nanousd@tier=priority": 750000000,
+    "rate_out_nanousd@tier=spot": 300000000
+   },
+   "source": {
+    "url": "https://docs.fireworks.ai/serverless/pricing",
+    "read_at": "2026-12-29"
+   },
+   "note": "DeepSeek V4.1 Flash 1214. Standard tier prices are the bare rates (input / cached input / output, USD per 1M tokens). Priority $0.1875 / $0.00375 / $0.75; Spot $0.075 / $0.0015 / $0.30. API id accounts/fireworks/models/deepseek-v4p1-flash-1214 read on https://app.fireworks.ai/models/fireworks/deepseek-v4p1-flash-1214 (Kind: Base model). US-only, Fast, Ultra-fast, and Flex rows are not encoded."
+  },
+  {
+   "provider": "fireworks",
+   "model": "accounts/fireworks/models/ember-1",
+   "type": "chat",
+   "lines": {
+    "rate_cached_nanousd": 300000000,
+    "rate_cached_nanousd@tier=priority": 375000000,
+    "rate_cached_nanousd@tier=spot": 150000000,
+    "rate_in_nanousd": 3000000000,
+    "rate_in_nanousd@tier=priority": 3750000000,
+    "rate_in_nanousd@tier=spot": 1500000000,
+    "rate_out_nanousd": 15000000000,
+    "rate_out_nanousd@tier=priority": 18750000000,
+    "rate_out_nanousd@tier=spot": 7500000000
+   },
+   "source": {
+    "url": "https://docs.fireworks.ai/serverless/pricing",
+    "read_at": "2026-12-29"
+   },
+   "note": "Ember-1. Standard tier prices are the bare rates (input / cached input / output, USD per 1M tokens). Priority $3.75 / $0.375 / $18.75; Spot $1.50 / $0.15 / $7.50. API id accounts/fireworks/models/ember-1 read on https://app.fireworks.ai/models/fireworks/ember-1 (Kind: Base model). US-only, Fast, Ultra-fast, and Flex rows are not encoded."
+  },
+  {
+   "provider": "fireworks",
+   "model": "accounts/fireworks/models/glm-5p3",
+   "type": "chat",
+   "lines": {
+    "rate_cached_nanousd": 260000000,
+    "rate_cached_nanousd@tier=priority": 325000000,
+    "rate_cached_nanousd@tier=spot": 130000000,
+    "rate_in_nanousd": 1400000000,
+    "rate_in_nanousd@tier=priority": 1750000000,
+    "rate_in_nanousd@tier=spot": 700000000,
+    "rate_out_nanousd": 4400000000,
+    "rate_out_nanousd@tier=priority": 5500000000,
+    "rate_out_nanousd@tier=spot": 2200000000
+   },
+   "source": {
+    "url": "https://docs.fireworks.ai/serverless/pricing",
+    "read_at": "2026-12-29"
+   },
+   "note": "GLM 5.3. Standard tier prices are the bare rates (input / cached input / output, USD per 1M tokens). Priority $1.75 / $0.325 / $5.50; Spot $0.70 / $0.13 / $2.20. API id accounts/fireworks/models/glm-5p3 read on https://app.fireworks.ai/models/fireworks/glm-5p3 (Kind: Base model). US-only, Fast, Ultra-fast, and Flex rows are not encoded."
+  },
+  {
+   "provider": "fireworks",
+   "model": "accounts/fireworks/models/glm-5p3-flash",
+   "type": "chat",
+   "lines": {
+    "rate_cached_nanousd": 30000000,
+    "rate_cached_nanousd@tier=priority": 37500000,
+    "rate_cached_nanousd@tier=spot": 15000000,
+    "rate_in_nanousd": 150000000,
+    "rate_in_nanousd@tier=priority": 187500000,
+    "rate_in_nanousd@tier=spot": 75000000,
+    "rate_out_nanousd": 500000000,
+    "rate_out_nanousd@tier=priority": 625000000,
+    "rate_out_nanousd@tier=spot": 250000000
+   },
+   "source": {
+    "url": "https://docs.fireworks.ai/serverless/pricing",
+    "read_at": "2026-12-29"
+   },
+   "note": "GLM 5.3 Flash. Standard tier prices are the bare rates (input / cached input / output, USD per 1M tokens). Priority $0.1875 / $0.0375 / $0.625; Spot $0.075 / $0.015 / $0.25. API id accounts/fireworks/models/glm-5p3-flash read on https://app.fireworks.ai/models/fireworks/glm-5p3-flash (Kind: Base model). US-only, Fast, Ultra-fast, and Flex rows are not encoded."
+  },
+  {
+   "provider": "fireworks",
+   "model": "accounts/fireworks/models/glm-5p4",
+   "type": "chat",
+   "lines": {
+    "rate_cached_nanousd": 260000000,
+    "rate_cached_nanousd@tier=priority": 325000000,
+    "rate_cached_nanousd@tier=spot": 130000000,
+    "rate_in_nanousd": 1400000000,
+    "rate_in_nanousd@tier=priority": 1750000000,
+    "rate_in_nanousd@tier=spot": 700000000,
+    "rate_out_nanousd": 4400000000,
+    "rate_out_nanousd@tier=priority": 5500000000,
+    "rate_out_nanousd@tier=spot": 2200000000
+   },
+   "source": {
+    "url": "https://docs.fireworks.ai/serverless/pricing",
+    "read_at": "2026-12-29"
+   },
+   "note": "GLM 5.4. Standard tier prices are the bare rates (input / cached input / output, USD per 1M tokens). Priority $1.75 / $0.325 / $5.50; Spot $0.70 / $0.13 / $2.20. API id accounts/fireworks/models/glm-5p4 read on https://app.fireworks.ai/models/fireworks/glm-5p4 (Kind: Base model). US-only, Fast, Ultra-fast, and Flex rows are not encoded."
+  },
+  {
+   "provider": "fireworks",
+   "model": "accounts/fireworks/models/hy4-flash",
+   "type": "chat",
+   "lines": {
+    "rate_cached_nanousd": 3000000,
+    "rate_cached_nanousd@tier=priority": 3750000,
+    "rate_cached_nanousd@tier=spot": 1500000,
+    "rate_in_nanousd": 70000000,
+    "rate_in_nanousd@tier=priority": 87500000,
+    "rate_in_nanousd@tier=spot": 35000000,
+    "rate_out_nanousd": 281000000,
+    "rate_out_nanousd@tier=priority": 351250000,
+    "rate_out_nanousd@tier=spot": 140500000
+   },
+   "source": {
+    "url": "https://docs.fireworks.ai/serverless/pricing",
+    "read_at": "2026-12-29"
+   },
+   "note": "HY4 Flash. Standard tier prices are the bare rates (input / cached input / output, USD per 1M tokens). Priority $0.0875 / $0.00375 / $0.35125; Spot $0.035 / $0.0015 / $0.1405. API id accounts/fireworks/models/hy4-flash read on https://app.fireworks.ai/models/fireworks/hy4-flash (Kind: Base model). US-only, Fast, Ultra-fast, and Flex rows are not encoded."
+  },
+  {
+   "provider": "fireworks",
+   "model": "accounts/fireworks/models/inkling-2-mini",
+   "type": "chat",
+   "lines": {
+    "rate_cached_nanousd": 15000000,
+    "rate_cached_nanousd@tier=priority": 18750000,
+    "rate_cached_nanousd@tier=spot": 7500000,
+    "rate_in_nanousd": 150000000,
+    "rate_in_nanousd@tier=priority": 187500000,
+    "rate_in_nanousd@tier=spot": 75000000,
+    "rate_out_nanousd": 500000000,
+    "rate_out_nanousd@tier=priority": 625000000,
+    "rate_out_nanousd@tier=spot": 250000000
+   },
+   "source": {
+    "url": "https://docs.fireworks.ai/serverless/pricing",
+    "read_at": "2026-12-29"
+   },
+   "note": "Inkling 2 Mini. Standard tier prices are the bare rates (input / cached input / output, USD per 1M tokens). Priority $0.1875 / $0.01875 / $0.625; Spot $0.075 / $0.0075 / $0.25. API id accounts/fireworks/models/inkling-2-mini read on https://app.fireworks.ai/models/fireworks/inkling-2-mini (Kind: Base model). US-only, Fast, Ultra-fast, and Flex rows are not encoded."
+  },
+  {
+   "provider": "fireworks",
+   "model": "accounts/fireworks/models/inkling-2-small",
+   "type": "chat",
+   "lines": {
+    "rate_cached_nanousd": 30000000,
+    "rate_cached_nanousd@tier=priority": 37500000,
+    "rate_in_nanousd": 300000000,
+    "rate_in_nanousd@tier=priority": 375000000,
+    "rate_out_nanousd": 1000000000,
+    "rate_out_nanousd@tier=priority": 1250000000
+   },
+   "source": {
+    "url": "https://docs.fireworks.ai/serverless/pricing",
+    "read_at": "2026-12-29"
+   },
+   "note": "Inkling 2 Small. Standard tier prices are the bare rates (input / cached input / output, USD per 1M tokens). Priority $0.375 / $0.0375 / $1.25. API id accounts/fireworks/models/inkling-2-small read on https://app.fireworks.ai/models/fireworks/inkling-2-small (Kind: Base model). US-only, Fast, Ultra-fast, and Flex rows are not encoded."
+  },
+  {
+   "provider": "fireworks",
+   "model": "accounts/fireworks/models/kimi-k3",
+   "type": "chat",
+   "lines": {
+    "rate_cached_nanousd": 300000000,
+    "rate_cached_nanousd@tier=priority": 375000000,
+    "rate_cached_nanousd@tier=spot": 150000000,
+    "rate_in_nanousd": 3000000000,
+    "rate_in_nanousd@tier=priority": 3750000000,
+    "rate_in_nanousd@tier=spot": 1500000000,
+    "rate_out_nanousd": 15000000000,
+    "rate_out_nanousd@tier=priority": 18750000000,
+    "rate_out_nanousd@tier=spot": 7500000000
+   },
+   "source": {
+    "url": "https://docs.fireworks.ai/serverless/pricing",
+    "read_at": "2026-12-19"
+   },
+   "note": "Standard tier prices are the bare rates. Priority ($3.75 / $0.375 / $18.75) and Spot ($1.50 / $0.15 / $7.50) are format 2 tier lines; both are selected with service_tier on the same model id."
+  },
+  {
+   "provider": "fireworks",
+   "model": "accounts/fireworks/models/kimi-k3p1-pro",
+   "type": "chat",
+   "lines": {
+    "rate_cached_nanousd": 200000000,
+    "rate_cached_nanousd@tier=priority": 300000000,
+    "rate_cached_nanousd@tier=spot": 100000000,
+    "rate_in_nanousd": 2000000000,
+    "rate_in_nanousd@tier=priority": 3000000000,
+    "rate_in_nanousd@tier=spot": 1000000000,
+    "rate_out_nanousd": 10000000000,
+    "rate_out_nanousd@tier=priority": 15000000000,
+    "rate_out_nanousd@tier=spot": 5000000000
+   },
+   "source": {
+    "url": "https://docs.fireworks.ai/serverless/pricing",
+    "read_at": "2026-12-29"
+   },
+   "note": "Kimi K3.1 Pro. Standard tier prices are the bare rates (input / cached input / output, USD per 1M tokens). Priority $3.00 / $0.30 / $15.00; Spot $1.00 / $0.10 / $5.00. API id accounts/fireworks/models/kimi-k3p1-pro read on https://app.fireworks.ai/models/fireworks/kimi-k3p1-pro (Kind: Base model). US-only, Fast, Ultra-fast, and Flex rows are not encoded."
+  },
+  {
+   "provider": "fireworks",
+   "model": "accounts/fireworks/models/kimi-k3p2-flash",
+   "type": "chat",
+   "lines": {
+    "rate_cached_nanousd": 6000000,
+    "rate_cached_nanousd@tier=priority": 9000000,
+    "rate_cached_nanousd@tier=spot": 3000000,
+    "rate_in_nanousd": 300000000,
+    "rate_in_nanousd@tier=priority": 450000000,
+    "rate_in_nanousd@tier=spot": 150000000,
+    "rate_out_nanousd": 1200000000,
+    "rate_out_nanousd@tier=priority": 1800000000,
+    "rate_out_nanousd@tier=spot": 600000000
+   },
+   "source": {
+    "url": "https://docs.fireworks.ai/serverless/pricing",
+    "read_at": "2026-12-31"
+   },
+   "note": "Kimi K3.2 Flash. Standard tier prices are the bare rates (input / cached input / output, USD per 1M tokens). Priority $0.45 / $0.009 / $1.80. Spot $0.15 / $0.003 / $0.60. API id accounts/fireworks/models/kimi-k3p2-flash read on https://app.fireworks.ai/models/fireworks/kimi-k3p2-flash (Kind: Base model). US-only, Fast, Ultra-fast, and Flex rows are not encoded."
+  },
+  {
+   "provider": "fireworks",
+   "model": "accounts/fireworks/models/minimax-m3",
+   "type": "chat",
+   "lines": {
+    "rate_cached_nanousd": 60000000,
+    "rate_cached_nanousd@tier=priority": 90000000,
+    "rate_in_nanousd": 300000000,
+    "rate_in_nanousd@tier=priority": 450000000,
+    "rate_out_nanousd": 1200000000,
+    "rate_out_nanousd@tier=priority": 1800000000
+   },
+   "source": {
+    "url": "https://docs.fireworks.ai/serverless/pricing",
+    "read_at": "2026-12-29"
+   },
+   "note": "MiniMax M3. Standard tier prices are the bare rates (input / cached input / output, USD per 1M tokens). Priority $0.45 / $0.09 / $1.80. API id accounts/fireworks/models/minimax-m3 read on https://app.fireworks.ai/models/fireworks/minimax-m3 (Kind: Base model). US-only, Fast, Ultra-fast, and Flex rows are not encoded."
+  },
+  {
+   "provider": "fireworks",
+   "model": "accounts/fireworks/models/minimax-m3p1-flash",
+   "type": "chat",
+   "lines": {
+    "rate_cached_nanousd": 15000000,
+    "rate_cached_nanousd@tier=priority": 22500000,
+    "rate_cached_nanousd@tier=spot": 7500000,
+    "rate_in_nanousd": 150000000,
+    "rate_in_nanousd@tier=priority": 225000000,
+    "rate_in_nanousd@tier=spot": 75000000,
+    "rate_out_nanousd": 600000000,
+    "rate_out_nanousd@tier=priority": 900000000,
+    "rate_out_nanousd@tier=spot": 300000000
+   },
+   "source": {
+    "url": "https://docs.fireworks.ai/serverless/pricing",
+    "read_at": "2026-12-29"
+   },
+   "note": "MiniMax M3.1 Flash. Standard tier prices are the bare rates (input / cached input / output, USD per 1M tokens). Priority $0.225 / $0.0225 / $0.90; Spot $0.075 / $0.0075 / $0.30. API id accounts/fireworks/models/minimax-m3p1-flash read on https://app.fireworks.ai/models/fireworks/minimax-m3p1-flash (Kind: Base model). US-only, Fast, Ultra-fast, and Flex rows are not encoded."
+  },
+  {
+   "provider": "fireworks",
+   "model": "accounts/fireworks/models/minimax-m4",
+   "type": "chat",
+   "lines": {
+    "rate_cached_nanousd": 50000000,
+    "rate_cached_nanousd@tier=priority": 75000000,
+    "rate_in_nanousd": 800000000,
+    "rate_in_nanousd@tier=priority": 1200000000,
+    "rate_out_nanousd": 3100000000,
+    "rate_out_nanousd@tier=priority": 4650000000
+   },
+   "source": {
+    "url": "https://docs.fireworks.ai/serverless/pricing",
+    "read_at": "2026-12-29"
+   },
+   "note": "MiniMax M4. Standard tier prices are the bare rates (input / cached input / output, USD per 1M tokens). Priority $1.20 / $0.075 / $4.65. API id accounts/fireworks/models/minimax-m4 read on https://app.fireworks.ai/models/fireworks/minimax-m4 (Kind: Base model). US-only, Fast, Ultra-fast, and Flex rows are not encoded."
+  },
+  {
+   "provider": "fireworks",
+   "model": "accounts/fireworks/models/muse-glimmer-30b",
+   "type": "chat",
+   "lines": {
+    "rate_cached_nanousd": 40000000,
+    "rate_cached_nanousd@tier=priority": 60000000,
+    "rate_in_nanousd": 350000000,
+    "rate_in_nanousd@tier=priority": 525000000,
+    "rate_out_nanousd": 1500000000,
+    "rate_out_nanousd@tier=priority": 2250000000
+   },
+   "source": {
+    "url": "https://docs.fireworks.ai/serverless/pricing",
+    "read_at": "2026-12-29"
+   },
+   "note": "Muse Glimmer 30B. Standard tier prices are the bare rates (input / cached input / output, USD per 1M tokens). Priority $0.525 / $0.06 / $2.25. API id accounts/fireworks/models/muse-glimmer-30b read on https://app.fireworks.ai/models/fireworks/muse-glimmer-30b (Kind: Base model). US-only, Fast, Ultra-fast, and Flex rows are not encoded."
+  },
+  {
+   "provider": "fireworks",
+   "model": "accounts/fireworks/models/muse-spark-open",
+   "type": "chat",
+   "lines": {
+    "rate_cached_nanousd": 150000000,
+    "rate_cached_nanousd@tier=priority": 225000000,
+    "rate_cached_nanousd@tier=spot": 75000000,
+    "rate_in_nanousd": 1250000000,
+    "rate_in_nanousd@tier=priority": 1875000000,
+    "rate_in_nanousd@tier=spot": 625000000,
+    "rate_out_nanousd": 4250000000,
+    "rate_out_nanousd@tier=priority": 6375000000,
+    "rate_out_nanousd@tier=spot": 2125000000
+   },
+   "source": {
+    "url": "https://docs.fireworks.ai/serverless/pricing",
+    "read_at": "2026-12-29"
+   },
+   "note": "Muse Spark Open. Standard tier prices are the bare rates (input / cached input / output, USD per 1M tokens). Priority $1.875 / $0.225 / $6.375; Spot $0.625 / $0.075 / $2.125. API id accounts/fireworks/models/muse-spark-open read on https://app.fireworks.ai/models/fireworks/muse-spark-open (Kind: Base model). US-only, Fast, Ultra-fast, and Flex rows are not encoded."
+  },
+  {
+   "provider": "fireworks",
+   "model": "accounts/fireworks/models/nemotron-3-ultra-nvfp4",
+   "type": "chat",
+   "lines": {
+    "rate_cached_nanousd": 120000000,
+    "rate_cached_nanousd@tier=priority": 150000000,
+    "rate_cached_nanousd@tier=spot": 60000000,
+    "rate_in_nanousd": 600000000,
+    "rate_in_nanousd@tier=priority": 750000000,
+    "rate_in_nanousd@tier=spot": 300000000,
+    "rate_out_nanousd": 2400000000,
+    "rate_out_nanousd@tier=priority": 3000000000,
+    "rate_out_nanousd@tier=spot": 1200000000
+   },
+   "source": {
+    "url": "https://docs.fireworks.ai/serverless/pricing",
+    "read_at": "2026-12-29"
+   },
+   "note": "NVIDIA Nemotron 3 Ultra (Preview). Standard tier prices are the bare rates (input / cached input / output, USD per 1M tokens). Priority $0.75 / $0.15 / $3.00; Spot $0.30 / $0.06 / $1.20. API id accounts/fireworks/models/nemotron-3-ultra-nvfp4 read on https://app.fireworks.ai/models/fireworks/nemotron-3-ultra-nvfp4 (Kind: Base model). US-only, Fast, Ultra-fast, and Flex rows are not encoded."
+  },
+  {
+   "provider": "fireworks",
+   "model": "accounts/fireworks/models/nemotron-3p5-super-vl",
+   "type": "chat",
+   "lines": {
+    "rate_cached_nanousd": 40000000,
+    "rate_cached_nanousd@tier=priority": 60000000,
+    "rate_in_nanousd": 200000000,
+    "rate_in_nanousd@tier=priority": 300000000,
+    "rate_out_nanousd": 500000000,
+    "rate_out_nanousd@tier=priority": 750000000
+   },
+   "source": {
+    "url": "https://docs.fireworks.ai/serverless/pricing",
+    "read_at": "2026-12-31"
+   },
+   "note": "NVIDIA Nemotron 3.5 Super VL. Standard tier prices are the bare rates (input / cached input / output, USD per 1M tokens). Priority $0.30 / $0.06 / $0.75. Spot is —. API id accounts/fireworks/models/nemotron-3p5-super-vl read on https://app.fireworks.ai/models/fireworks/nemotron-3p5-super-vl (Kind: Base model). US-only, Fast, Ultra-fast, and Flex rows are not encoded."
+  },
+  {
+   "provider": "fireworks",
+   "model": "accounts/fireworks/models/nemotron-lightning-3p5-30b-a3b",
+   "type": "chat",
+   "lines": {
+    "rate_cached_nanousd": 10000000,
+    "rate_cached_nanousd@tier=priority": 12500000,
+    "rate_cached_nanousd@tier=spot": 5000000,
+    "rate_in_nanousd": 50000000,
+    "rate_in_nanousd@tier=priority": 62500000,
+    "rate_in_nanousd@tier=spot": 25000000,
+    "rate_out_nanousd": 200000000,
+    "rate_out_nanousd@tier=priority": 250000000,
+    "rate_out_nanousd@tier=spot": 100000000
+   },
+   "source": {
+    "url": "https://docs.fireworks.ai/serverless/pricing",
+    "read_at": "2026-12-29"
+   },
+   "note": "NVIDIA Nemotron 3.5 Lightning 30B A3B. Standard tier prices are the bare rates (input / cached input / output, USD per 1M tokens). Priority $0.0625 / $0.0125 / $0.25; Spot $0.025 / $0.005 / $0.10. API id accounts/fireworks/models/nemotron-lightning-3p5-30b-a3b read on https://app.fireworks.ai/models/fireworks/nemotron-lightning-3p5-30b-a3b (Kind: Base model). US-only, Fast, Ultra-fast, and Flex rows are not encoded."
+  },
+  {
+   "provider": "fireworks",
+   "model": "accounts/fireworks/models/qwen3p8-27b",
+   "type": "chat",
+   "lines": {
+    "rate_cached_nanousd": 40000000,
+    "rate_cached_nanousd@tier=priority": 60000000,
+    "rate_in_nanousd": 350000000,
+    "rate_in_nanousd@tier=priority": 525000000,
+    "rate_out_nanousd": 1500000000,
+    "rate_out_nanousd@tier=priority": 2250000000
+   },
+   "source": {
+    "url": "https://docs.fireworks.ai/serverless/pricing",
+    "read_at": "2026-12-29"
+   },
+   "note": "Qwen 3.8 27B. Standard tier prices are the bare rates (input / cached input / output, USD per 1M tokens). Priority $0.525 / $0.06 / $2.25. API id accounts/fireworks/models/qwen3p8-27b read on https://app.fireworks.ai/models/fireworks/qwen3p8-27b (Kind: Base model). US-only, Fast, Ultra-fast, and Flex rows are not encoded."
+  },
+  {
+   "provider": "fireworks",
+   "model": "accounts/fireworks/models/qwen3p8-max",
+   "type": "chat",
+   "lines": {
+    "rate_cached_nanousd": 250000000,
+    "rate_cached_nanousd@tier=priority": 375000000,
+    "rate_in_nanousd": 2000000000,
+    "rate_in_nanousd@tier=priority": 3000000000,
+    "rate_out_nanousd": 6000000000,
+    "rate_out_nanousd@tier=priority": 9000000000
+   },
+   "source": {
+    "url": "https://docs.fireworks.ai/serverless/pricing",
+    "read_at": "2026-12-29"
+   },
+   "note": "Qwen 3.8 Max. Standard tier prices are the bare rates (input / cached input / output, USD per 1M tokens). Priority $3.00 / $0.375 / $9.00. API id accounts/fireworks/models/qwen3p8-max read on https://app.fireworks.ai/models/fireworks/qwen3p8-max (Kind: Base model). US-only, Fast, Ultra-fast, and Flex rows are not encoded."
+  },
+  {
+   "provider": "fireworks",
+   "model": "accounts/fireworks/models/qwen4-max",
+   "type": "chat",
+   "lines": {
+    "rate_cached_nanousd": 75000000,
+    "rate_cached_nanousd@tier=priority": 93750000,
+    "rate_cached_nanousd@tier=spot": 37500000,
+    "rate_in_nanousd": 1500000000,
+    "rate_in_nanousd@tier=priority": 1875000000,
+    "rate_in_nanousd@tier=spot": 750000000,
+    "rate_out_nanousd": 4500000000,
+    "rate_out_nanousd@tier=priority": 5625000000,
+    "rate_out_nanousd@tier=spot": 2250000000
+   },
+   "source": {
+    "url": "https://docs.fireworks.ai/serverless/pricing",
+    "read_at": "2026-12-29"
+   },
+   "note": "Qwen 4 Max. Standard tier prices are the bare rates (input / cached input / output, USD per 1M tokens). Priority $1.875 / $0.09375 / $5.625; Spot $0.75 / $0.0375 / $2.25. API id accounts/fireworks/models/qwen4-max read on https://app.fireworks.ai/models/fireworks/qwen4-max (Kind: Base model). US-only, Fast, Ultra-fast, and Flex rows are not encoded."
+  },
+  {
+   "provider": "fireworks",
+   "model": "accounts/fireworks/models/ultramarine-1-flash",
+   "type": "chat",
+   "lines": {
+    "rate_cached_nanousd": 30000000,
+    "rate_cached_nanousd@tier=priority": 37500000,
+    "rate_in_nanousd": 150000000,
+    "rate_in_nanousd@tier=priority": 187500000,
+    "rate_out_nanousd": 500000000,
+    "rate_out_nanousd@tier=priority": 625000000
+   },
+   "source": {
+    "url": "https://docs.fireworks.ai/serverless/pricing",
+    "read_at": "2026-12-29"
+   },
+   "note": "Ultramarine 1 Flash. Standard tier prices are the bare rates (input / cached input / output, USD per 1M tokens). Priority $0.1875 / $0.0375 / $0.625. API id accounts/fireworks/models/ultramarine-1-flash read on https://app.fireworks.ai/models/fireworks/ultramarine-1-flash (Kind: LoRA addon). US-only, Fast, Ultra-fast, and Flex rows are not encoded."
+  },
+  {
+   "provider": "fireworks",
+   "model": "accounts/fireworks/models/ultramarine-1p5-flash",
+   "type": "chat",
+   "lines": {
+    "rate_cached_nanousd": 30000000,
+    "rate_cached_nanousd@tier=priority": 37500000,
+    "rate_in_nanousd": 300000000,
+    "rate_in_nanousd@tier=priority": 375000000,
+    "rate_out_nanousd": 1000000000,
+    "rate_out_nanousd@tier=priority": 1250000000
+   },
+   "source": {
+    "url": "https://docs.fireworks.ai/serverless/pricing",
+    "read_at": "2026-12-29"
+   },
+   "note": "Ultramarine 1.5 Flash. Standard tier prices are the bare rates (input / cached input / output, USD per 1M tokens). Priority $0.375 / $0.0375 / $1.25. API id accounts/fireworks/models/ultramarine-1p5-flash read on https://app.fireworks.ai/models/fireworks/ultramarine-1p5-flash (Kind: LoRA addon). US-only, Fast, Ultra-fast, and Flex rows are not encoded."
+  },
+  {
+   "provider": "fireworks",
+   "model": "fireworks/qwen3-embedding-8b",
+   "type": "embedding",
+   "lines": {
+    "rate_in_nanousd": 100000000,
+    "rate_out_nanousd": 0
+   },
+   "source": {
+    "url": "https://docs.fireworks.ai/guides/querying-embeddings-models",
+    "read_at": "2026-11-06"
+   }
+  },
+  {
+   "provider": "fireworks",
+   "model": "fireworks/qwen3-reranker-8b",
+   "type": "rerank",
+   "lines": {
+    "rate_in_nanousd": 200000000,
+    "rate_out_nanousd": 0
+   },
+   "source": {
+    "url": "https://docs.fireworks.ai/guides/querying-embeddings-models",
+    "read_at": "2026-11-06"
+   }
+  },
+  {
+   "provider": "google",
+   "model": "gemini-2.5-flash-image",
+   "type": "image",
+   "lines": {
+    "rate_in_nanousd": 300000000,
+    "rate_out_nanousd": 30000000000
+   },
+   "source": {
+    "url": "https://aistudio.google.com/docs/pricing",
+    "read_at": "2026-11-16"
+   },
+   "note": "Token-priced image model: rate_out is the image output price (text and thinking output bill lower at Google)."
+  },
+  {
+   "provider": "google",
+   "model": "gemini-2.5-flash-lite",
+   "type": "chat",
+   "context_window": 1048576,
+   "lines": {
+    "rate_cached_nanousd": 10000000,
+    "rate_in_nanousd": 100000000,
+    "rate_out_nanousd": 400000000
+   },
+   "source": {
+    "url": "https://aistudio.google.com/docs/pricing",
+    "read_at": "2026-11-16"
+   },
+   "note": "Audio input bills $0.30."
+  },
+  {
+   "provider": "google",
+   "model": "gemini-2.5-flash-native-audio-preview-12-2025",
+   "type": "chat",
+   "lines": {
+    "rate_in_audio_nanousd": 3000000000,
+    "rate_in_nanousd": 500000000,
+    "rate_in_video_nanousd": 3000000000,
+    "rate_out_audio_nanousd": 12000000000,
+    "rate_out_nanousd": 2000000000
+   },
+   "source": {
+    "url": "https://aistudio.google.com/docs/pricing",
+    "read_at": "2026-12-19"
+   },
+   "note": "Text prices are the bare rates. Audio/video in $3.00 and audio out $12.00 per 1M tokens, now as format 2 modality rates."
+  },
+  {
+   "provider": "google",
+   "model": "gemini-2.5-flash-preview-tts",
+   "type": "tts",
+   "lines": {
+    "rate_in_nanousd": 500000000,
+    "rate_out_nanousd": 10000000000
+   },
+   "source": {
+    "url": "https://aistudio.google.com/docs/pricing",
+    "read_at": "2026-11-16"
+   },
+   "note": "Text in, audio out (25 audio tokens per second)."
+  },
+  {
+   "provider": "google",
+   "model": "gemini-2.5-pro-preview-tts",
+   "type": "tts",
+   "lines": {
+    "rate_in_nanousd": 1000000000,
+    "rate_out_nanousd": 20000000000
+   },
+   "source": {
+    "url": "https://aistudio.google.com/docs/pricing",
+    "read_at": "2026-11-16"
+   },
+   "note": "Text in, audio out (25 audio tokens per second)."
+  },
+  {
+   "provider": "google",
+   "model": "gemini-3-flash-preview",
+   "type": "chat",
+   "context_window": 1048576,
+   "lines": {
+    "rate_cached_nanousd": 50000000,
+    "rate_in_nanousd": 500000000,
+    "rate_out_nanousd": 3000000000
+   },
+   "source": {
+    "url": "https://aistudio.google.com/docs/pricing",
+    "read_at": "2026-11-16"
+   },
+   "note": "Audio input bills $1.00 (not reported apart from text here)."
+  },
+  {
+   "provider": "google",
+   "model": "gemini-3-pro-image",
+   "type": "image",
+   "lines": {
+    "rate_in_nanousd": 2000000000,
+    "rate_out_nanousd": 120000000000
+   },
+   "source": {
+    "url": "https://aistudio.google.com/docs/pricing",
+    "read_at": "2026-11-16"
+   },
+   "note": "Token-priced image model: rate_out is the image output price (text and thinking output bill lower at Google)."
+  },
+  {
+   "provider": "google",
+   "model": "gemini-3.1-flash-image",
+   "type": "image",
+   "lines": {
+    "rate_in_nanousd": 500000000,
+    "rate_out_nanousd": 60000000000
+   },
+   "source": {
+    "url": "https://aistudio.google.com/docs/pricing",
+    "read_at": "2026-11-16"
+   },
+   "note": "Token-priced image model: rate_out is the image output price (text and thinking output bill lower at Google)."
+  },
+  {
+   "provider": "google",
+   "model": "gemini-3.1-flash-lite",
+   "type": "chat",
+   "lines": {
+    "rate_cached_nanousd": 25000000,
+    "rate_in_nanousd": 250000000,
+    "rate_out_nanousd": 1500000000
+   },
+   "source": {
+    "url": "https://aistudio.google.com/docs/pricing",
+    "read_at": "2026-11-16"
+   },
+   "note": "Audio input bills $0.50 (not reported apart from text here)."
+  },
+  {
+   "provider": "google",
+   "model": "gemini-3.1-flash-lite-image",
+   "type": "image",
+   "lines": {
+    "rate_in_nanousd": 250000000,
+    "rate_out_nanousd": 30000000000
+   },
+   "source": {
+    "url": "https://aistudio.google.com/docs/pricing",
+    "read_at": "2026-11-16"
+   },
+   "note": "Token-priced image model: rate_out is the image output price (text and thinking output bill lower at Google)."
+  },
+  {
+   "provider": "google",
+   "model": "gemini-3.1-flash-tts-preview",
+   "type": "tts",
+   "lines": {
+    "rate_in_nanousd": 1000000000,
+    "rate_out_nanousd": 20000000000
+   },
+   "source": {
+    "url": "https://aistudio.google.com/docs/pricing",
+    "read_at": "2026-11-16"
+   },
+   "note": "Text in, audio out (25 audio tokens per second)."
+  },
+  {
+   "provider": "google",
+   "model": "gemini-3.1-pro-preview",
+   "aliases": [
+    "gemini-3.1-pro-preview-customtools"
+   ],
+   "type": "chat",
+   "lines": {
+    "rate_cached_nanousd": 200000000,
+    "rate_cached_nanousd@prompt_over=200000": 400000000,
+    "rate_in_nanousd": 2000000000,
+    "rate_in_nanousd@prompt_over=200000": 4000000000,
+    "rate_out_nanousd": 12000000000,
+    "rate_out_nanousd@prompt_over=200000": 18000000000
+   },
+   "source": {
+    "url": "https://aistudio.google.com/docs/pricing",
+    "read_at": "2026-11-16"
+   }
+  },
+  {
+   "provider": "google",
+   "model": "gemini-3.5-flash-lite",
+   "aliases": [
+    "gemini-2.5-flash"
+   ],
+   "type": "chat",
+   "lines": {
+    "rate_cached_nanousd": 30000000,
+    "rate_in_nanousd": 300000000,
+    "rate_out_nanousd": 2500000000
+   },
+   "source": {
+    "url": "https://aistudio.google.com/docs/pricing",
+    "read_at": "2026-11-16"
+   }
+  },
+  {
+   "provider": "google",
+   "model": "gemini-3.5-transcribe",
+   "type": "stt",
+   "lines": {
+    "rate_in_nanousd": 2000000000,
+    "rate_out_nanousd": 12000000000
+   },
+   "source": {
+    "url": "https://aistudio.google.com/docs/pricing",
+    "read_at": "2026-11-16"
+   },
+   "note": "Audio in (25 tokens per second), text out."
+  },
+  {
+   "provider": "google",
+   "model": "gemini-3.5-transcribe-live",
+   "type": "stt",
+   "lines": {
+    "rate_in_nanousd": 3500000000,
+    "rate_out_nanousd": 21000000000
+   },
+   "source": {
+    "url": "https://aistudio.google.com/docs/pricing",
+    "read_at": "2026-11-19"
+   },
+   "note": "Audio in, text out. Page also states $0.005/min in and $0.004/min out."
+  },
+  {
+   "provider": "google",
+   "model": "gemini-3.6-flash",
+   "type": "chat",
+   "lines": {
+    "rate_cached_nanousd": 150000000,
+    "rate_in_nanousd": 1500000000,
+    "rate_out_nanousd": 7500000000
+   },
+   "source": {
+    "url": "https://aistudio.google.com/docs/pricing",
+    "read_at": "2027-01-01"
+   },
+   "note": "Price from 2027-01-01: $1.50 in / $7.50 out / $0.15 cached."
+  },
+  {
+   "provider": "google",
+   "model": "gemini-3.8-flash",
+   "aliases": [
+    "gemini-2.5-pro"
+   ],
+   "type": "chat",
+   "lines": {
+    "rate_cached_nanousd": 150000000,
+    "rate_in_nanousd": 1500000000,
+    "rate_out_nanousd": 7500000000
+   },
+   "source": {
+    "url": "https://aistudio.google.com/docs/pricing",
+    "read_at": "2027-01-01"
+   },
+   "note": "Price from 2027-01-01: $1.50 in / $7.50 out / $0.15 cached."
+  },
+  {
+   "provider": "google",
+   "model": "gemini-3.8-flash-lite-tts",
+   "type": "tts",
+   "lines": {
+    "rate_in_nanousd": 1000000000,
+    "rate_out_nanousd": 12000000000
+   },
+   "source": {
+    "url": "https://aistudio.google.com/docs/pricing",
+    "read_at": "2027-01-01"
+   },
+   "note": "Price from 2027-01-01: $1.00 in / $12.00 out. Text in, audio out (25 audio tokens per second)."
+  },
+  {
+   "provider": "google",
+   "model": "gemini-3.8-flash-tts",
+   "type": "tts",
+   "lines": {
+    "rate_in_nanousd": 1000000000,
+    "rate_out_nanousd": 18000000000
+   },
+   "source": {
+    "url": "https://aistudio.google.com/docs/pricing",
+    "read_at": "2027-01-01"
+   },
+   "note": "Price from 2027-01-01: $1.00 in / $18.00 out. Text in, audio out (25 audio tokens per second)."
+  },
+  {
+   "provider": "google",
+   "model": "gemini-3.8-live",
+   "type": "chat",
+   "lines": {
+    "rate_in_audio_nanousd": 3000000000,
+    "rate_in_image_nanousd": 1000000000,
+    "rate_in_nanousd": 750000000,
+    "rate_in_video_nanousd": 1000000000,
+    "rate_out_audio_nanousd": 12000000000,
+    "rate_out_nanousd": 4500000000
+   },
+   "source": {
+    "url": "https://aistudio.google.com/docs/pricing",
+    "read_at": "2026-12-19"
+   },
+   "note": "Text prices are the bare rates. Audio in $3.00, audio out $12.00, image/video in $1.00 per 1M tokens, now as format 2 modality rates."
+  },
+  {
+   "provider": "google",
+   "model": "gemini-4-argon",
+   "type": "chat",
+   "lines": {
+    "rate_cached_nanousd": 200000000,
+    "rate_in_nanousd": 4000000000,
+    "rate_out_nanousd": 20000000000
+   },
+   "source": {
+    "url": "https://aistudio.google.com/docs/pricing",
+    "read_at": "2026-12-02"
+   },
+   "note": "Implicit caching only (explicit caching is not supported)."
+  },
+  {
+   "provider": "google",
+   "model": "gemini-4-carbon",
+   "type": "chat",
+   "lines": {
+    "rate_cached_nanousd": 200000000,
+    "rate_in_nanousd": 4000000000,
+    "rate_out_nanousd": 20000000000
+   },
+   "source": {
+    "url": "https://aistudio.google.com/docs/pricing",
+    "read_at": "2026-12-02"
+   },
+   "note": "Implicit caching only (explicit caching is not supported)."
+  },
+  {
+   "provider": "google",
+   "model": "gemini-4-hydrogen",
+   "type": "chat",
+   "lines": {
+    "rate_cached_nanousd": 75000000,
+    "rate_in_nanousd": 1500000000,
+    "rate_out_nanousd": 7500000000
+   },
+   "source": {
+    "url": "https://aistudio.google.com/docs/pricing",
+    "read_at": "2026-11-16"
+   }
+  },
+  {
+   "provider": "google",
+   "model": "gemini-4-live",
+   "type": "chat",
+   "lines": {
+    "rate_in_audio_nanousd": 3000000000,
+    "rate_in_image_nanousd": 1000000000,
+    "rate_in_nanousd": 750000000,
+    "rate_in_video_nanousd": 1000000000,
+    "rate_out_audio_nanousd": 12000000000,
+    "rate_out_nanousd": 4500000000
+   },
+   "source": {
+    "url": "https://aistudio.google.com/docs/pricing",
+    "read_at": "2026-12-19"
+   },
+   "note": "Text prices are the bare rates. Audio in $3.00, audio out $12.00, image/video in $1.00 per 1M tokens, now as format 2 modality rates."
+  },
+  {
+   "provider": "google",
+   "model": "gemini-4-live-translate",
+   "type": "realtime",
+   "lines": {
+    "rate_in_audio_nanousd": 3500000000,
+    "rate_in_nanousd": 3500000000,
+    "rate_out_audio_nanousd": 21000000000,
+    "rate_out_nanousd": 21000000000
+   },
+   "source": {
+    "url": "https://aistudio.google.com/docs/pricing",
+    "read_at": "2026-12-19"
+   },
+   "note": "Real-time speech-to-speech translation. Audio in $3.50 (or $0.0053/min), audio out $21.00 (or $0.0315/min) per 1M tokens, 25 tokens per second of audio. Bare rates carry the audio prices. Format 2 only (type realtime)."
+  },
+  {
+   "provider": "google",
+   "model": "gemini-4-neon",
+   "type": "chat",
+   "lines": {
+    "rate_cached_nanousd": 150000000,
+    "rate_in_nanousd": 3000000000,
+    "rate_out_nanousd": 15000000000
+   },
+   "source": {
+    "url": "https://aistudio.google.com/docs/pricing",
+    "read_at": "2026-11-19"
+   },
+   "note": "Implicit caching only."
+  },
+  {
+   "provider": "google",
+   "model": "gemini-decision-1",
+   "type": "chat",
+   "lines": {
+    "rate_in_nanousd": 100000000,
+    "rate_out_nanousd": 0
+   },
+   "source": {
+    "url": "https://aistudio.google.com/docs/pricing",
+    "read_at": "2026-11-16"
+   },
+   "note": "Decisions API: input only, zero output tokens."
+  },
+  {
+   "provider": "google",
+   "model": "gemini-decision-2",
+   "type": "chat",
+   "lines": {
+    "rate_in_nanousd": 100000000,
+    "rate_out_nanousd": 0
+   },
+   "source": {
+    "url": "https://aistudio.google.com/docs/pricing",
+    "read_at": "2026-12-21"
+   },
+   "note": "Decisions API: input only, zero output tokens."
+  },
+  {
+   "provider": "google",
+   "model": "gemini-embedding-001",
+   "type": "embedding",
+   "lines": {
+    "rate_in_nanousd": 150000000,
+    "rate_out_nanousd": 0
+   },
+   "source": {
+    "url": "https://aistudio.google.com/docs/pricing",
+    "read_at": "2026-11-16"
+   }
+  },
+  {
+   "provider": "google",
+   "model": "gemini-embedding-2",
+   "type": "embedding",
+   "lines": {
+    "rate_in_nanousd": 200000000,
+    "rate_out_nanousd": 0
+   },
+   "source": {
+    "url": "https://aistudio.google.com/docs/pricing",
+    "read_at": "2026-11-16"
+   },
+   "note": "Text input price; image, audio and video input bill higher."
+  },
+  {
+   "provider": "google",
+   "model": "gemini-helium",
+   "type": "chat",
+   "lines": {
+    "rate_cached_nanousd": 75000000,
+    "rate_in_nanousd": 1500000000,
+    "rate_out_nanousd": 7500000000
+   },
+   "source": {
+    "url": "https://aistudio.google.com/docs/pricing",
+    "read_at": "2026-12-21"
+   },
+   "note": "Standard tier. Input $1.50, cached $0.075 (implicit caching only), output $7.50 per 1M tokens. Batch, Flex, and Priority tables not encoded."
+  },
+  {
+   "provider": "google",
+   "model": "gemini-live-1",
+   "type": "chat",
+   "lines": {
+    "rate_cached_audio_nanousd": 150000000,
+    "rate_cached_image_nanousd": 50000000,
+    "rate_cached_nanousd": 37500000,
+    "rate_cached_video_nanousd": 50000000,
+    "rate_in_audio_nanousd": 3000000000,
+    "rate_in_image_nanousd": 1000000000,
+    "rate_in_nanousd": 750000000,
+    "rate_in_video_nanousd": 1000000000,
+    "rate_out_audio_nanousd": 12000000000,
+    "rate_out_nanousd": 4500000000
+   },
+   "source": {
+    "url": "https://aistudio.google.com/docs/pricing",
+    "read_at": "2026-12-19"
+   },
+   "note": "Text prices are the bare rates. Audio in $3.00 (or $0.005/min), audio out $12.00 (or $0.018/min), image/video in $1.00 per 1M tokens, now as format 2 modality rates. Cached: text $0.0375, audio $0.15, image/video $0.05 (implicit caching only)."
+  },
+  {
+   "provider": "google",
+   "model": "gemini-nano-banana-2.1",
+   "type": "image",
+   "lines": {
+    "rate_in_nanousd": 1500000000,
+    "rate_out_nanousd": 30000000000
+   },
+   "source": {
+    "url": "https://aistudio.google.com/docs/pricing",
+    "read_at": "2026-11-16"
+   },
+   "note": "Token-priced image model: rate_out is the image output price (text and thinking output bill lower at Google)."
+  },
+  {
+   "provider": "google",
+   "model": "gemini-nano-banana-3",
+   "type": "image",
+   "lines": {
+    "rate_in_nanousd": 1500000000,
+    "rate_out_nanousd": 30000000000
+   },
+   "source": {
+    "url": "https://aistudio.google.com/docs/pricing",
+    "read_at": "2026-12-09"
+   },
+   "note": "Token-priced image model: rate_out is the image output price (text and thinking output bill lower at Google)."
+  },
+  {
+   "provider": "google",
+   "model": "gemini-omni-1.2-flash",
+   "type": "video",
+   "lines": {
+    "rate_in_nanousd": 1500000000,
+    "rate_out_nanousd": 12000000000
+   },
+   "source": {
+    "url": "https://aistudio.google.com/docs/pricing",
+    "read_at": "2026-11-16"
+   },
+   "note": "rate_out is the video output price (5,792 tokens per second of 720p video, about $0.07 per second)."
+  },
+  {
+   "provider": "google",
+   "model": "gemini-robotics-er-2-preview",
+   "type": "chat",
+   "lines": {
+    "rate_cached_nanousd": 200000000,
+    "rate_in_nanousd": 2000000000,
+    "rate_out_nanousd": 10000000000
+   },
+   "source": {
+    "url": "https://aistudio.google.com/docs/pricing",
+    "read_at": "2027-01-01"
+   },
+   "note": "Price from 2027-01-01: $2.00 in / $10.00 out / $0.20 cached."
+  },
+  {
+   "provider": "google",
+   "model": "gemini-robotics-er-2-streaming-preview",
+   "type": "chat",
+   "lines": {
+    "rate_in_nanousd": 2000000000,
+    "rate_out_nanousd": 10000000000
+   },
+   "source": {
+    "url": "https://aistudio.google.com/docs/pricing",
+    "read_at": "2027-01-01"
+   },
+   "note": "Price from 2027-01-01: $2.00 in / $10.00 out."
+  },
+  {
+   "provider": "google",
+   "model": "gemini-transcribe-1",
+   "type": "stt",
+   "lines": {
+    "rate_in_nanousd": 1250000000,
+    "rate_out_nanousd": 7500000000
+   },
+   "source": {
+    "url": "https://ai.google.dev/gemini-api/docs/pricing",
+    "read_at": "2026-12-11"
+   },
+   "note": "Audio in (25 tokens per second), text out. Page also states $0.0019/min in and $0.0013/min out. Replaces gemini-3.5-transcribe (no shutdown date announced)."
+  },
+  {
+   "provider": "google",
+   "model": "gemini-transcribe-live-1",
+   "type": "stt",
+   "lines": {
+    "rate_in_nanousd": 2500000000,
+    "rate_out_nanousd": 15000000000
+   },
+   "source": {
+    "url": "https://ai.google.dev/gemini-api/docs/pricing",
+    "read_at": "2026-12-11"
+   },
+   "note": "Audio in, text out. Page also states $0.0038/min in and $0.0026/min out. Replaces gemini-3.5-transcribe-live (no shutdown date announced)."
+  },
+  {
+   "provider": "google",
+   "model": "lyria-3-clip-preview",
+   "type": "music",
+   "lines": {
+    "price_item_nanousd@kind=song": 40000000
+   },
+   "source": {
+    "url": "https://aistudio.google.com/docs/pricing",
+    "read_at": "2026-12-19"
+   },
+   "note": "Google music generation, billed per request: Lyria 3 Clip Preview (30s) $0.04 per song. Format 2 only (type music)."
+  },
+  {
+   "provider": "google",
+   "model": "lyria-3-pro-preview",
+   "type": "music",
+   "lines": {
+    "price_item_nanousd@kind=song": 80000000
+   },
+   "source": {
+    "url": "https://aistudio.google.com/docs/pricing",
+    "read_at": "2026-12-19"
+   },
+   "note": "Google music generation, billed per request: Lyria 3 Pro Preview (Full Song) $0.08 per song. Format 2 only (type music)."
+  },
+  {
+   "provider": "google",
+   "model": "lyria-3.5",
+   "type": "music",
+   "lines": {
+    "price_item_nanousd@kind=song": 80000000
+   },
+   "source": {
+    "url": "https://aistudio.google.com/docs/pricing",
+    "read_at": "2026-12-19"
+   },
+   "note": "Google music generation, billed per request: Lyria 3.5 (Full Song) $0.08 per song. Format 2 only (type music)."
+  },
+  {
+   "provider": "google",
+   "model": "lyria-4",
+   "type": "music",
+   "lines": {
+    "price_item_nanousd@kind=song": 100000000
+   },
+   "source": {
+    "url": "https://aistudio.google.com/docs/pricing",
+    "read_at": "2026-12-19"
+   },
+   "note": "Google music generation, billed per request: Lyria 4 (Full Song) $0.10 per song. Format 2 only (type music)."
+  },
+  {
+   "provider": "groq",
+   "model": "canopylabs/orpheus-arabic-saudi",
+   "type": "tts",
+   "lines": {
+    "price_mchar_nanousd": 40000000000
+   },
+   "source": {
+    "url": "https://console.groq.com/docs/text-to-speech/orpheus",
+    "read_at": "2026-11-06"
+   }
+  },
+  {
+   "provider": "groq",
+   "model": "canopylabs/orpheus-v1-english",
+   "type": "tts",
+   "lines": {
+    "price_mchar_nanousd": 22000000000
+   },
+   "source": {
+    "url": "https://console.groq.com/docs/text-to-speech/orpheus",
+    "read_at": "2026-11-06"
+   }
+  },
+  {
+   "provider": "groq",
+   "model": "meta-llama/llama-prompt-guard-2-22m",
+   "type": "moderation",
+   "lines": {
+    "rate_in_nanousd": 30000000,
+    "rate_out_nanousd": 30000000
+   },
+   "source": {
+    "url": "https://console.groq.com/docs/models",
+    "read_at": "2026-11-19"
+   }
+  },
+  {
+   "provider": "groq",
+   "model": "meta-llama/llama-prompt-guard-2-86m",
+   "type": "moderation",
+   "lines": {
+    "rate_in_nanousd": 40000000,
+    "rate_out_nanousd": 40000000
+   },
+   "source": {
+    "url": "https://console.groq.com/docs/models",
+    "read_at": "2026-11-06"
+   }
+  },
+  {
+   "provider": "groq",
+   "model": "openai/gpt-oss-120b",
+   "type": "chat",
+   "lines": {
+    "rate_cached_nanousd": 170000000,
+    "rate_in_nanousd": 330000000,
+    "rate_out_nanousd": 710000000
+   },
+   "source": {
+    "url": "https://console.groq.com/docs/model/openai/gpt-oss-120b",
+    "read_at": "2026-12-01"
+   }
+  },
+  {
+   "provider": "groq",
+   "model": "openai/gpt-oss-20b",
+   "type": "chat",
+   "lines": {
+    "rate_cached_nanousd": 90000000,
+    "rate_in_nanousd": 170000000,
+    "rate_out_nanousd": 360000000
+   },
+   "source": {
+    "url": "https://console.groq.com/docs/model/openai/gpt-oss-20b",
+    "read_at": "2026-12-01"
+   }
+  },
+  {
+   "provider": "groq",
+   "model": "openai/gpt-oss-safeguard-20b",
+   "type": "moderation",
+   "lines": {
+    "rate_cached_nanousd": 90000000,
+    "rate_in_nanousd": 170000000,
+    "rate_out_nanousd": 360000000
+   },
+   "source": {
+    "url": "https://console.groq.com/docs/model/openai/gpt-oss-safeguard-20b",
+    "read_at": "2026-12-01"
+   }
+  },
+  {
+   "provider": "groq",
+   "model": "qwen/qwen3.8-27b",
+   "type": "chat",
+   "lines": {
+    "rate_in_nanousd": 800000000,
+    "rate_out_nanousd": 4000000000
+   },
+   "source": {
+    "url": "https://console.groq.com/docs/model/qwen/qwen3.8-27b",
+    "read_at": "2026-11-06"
+   }
+  },
+  {
+   "provider": "groq",
+   "model": "whisper-large-v3",
+   "type": "stt",
+   "lines": {
+    "price_audio_minute_nanousd": 1850000
+   },
+   "source": {
+    "url": "https://console.groq.com/docs/speech-to-text",
+    "read_at": "2026-11-06"
+   }
+  },
+  {
+   "provider": "mistral",
+   "model": "codestral-2508",
+   "type": "chat",
+   "lines": {
+    "rate_cached_nanousd": 30000000,
+    "rate_in_nanousd": 300000000,
+    "rate_out_nanousd": 900000000
+   },
+   "source": {
+    "url": "https://docs.mistral.ai/inference/pricing",
+    "read_at": "2026-11-06"
+   }
+  },
+  {
+   "provider": "mistral",
+   "model": "codestral-embed-2505",
+   "type": "embedding",
+   "lines": {
+    "rate_cached_nanousd": 15000000,
+    "rate_in_nanousd": 150000000,
+    "rate_out_nanousd": 0
+   },
+   "source": {
+    "url": "https://docs.mistral.ai/inference/pricing",
+    "read_at": "2026-11-19"
+   }
+  },
+  {
+   "provider": "mistral",
+   "model": "ministral-3b-2512",
+   "type": "chat",
+   "lines": {
+    "rate_cached_nanousd": 10000000,
+    "rate_in_nanousd": 100000000,
+    "rate_out_nanousd": 100000000
+   },
+   "source": {
+    "url": "https://docs.mistral.ai/inference/pricing",
+    "read_at": "2026-11-06"
+   }
+  },
+  {
+   "provider": "mistral",
+   "model": "mistral-5-flash",
+   "aliases": [
+    "mistral-5-0-flash"
+   ],
+   "type": "chat",
+   "context_window": 1000000,
+   "lines": {
+    "rate_cached_nanousd": 25000000,
+    "rate_in_nanousd": 210000000,
+    "rate_out_nanousd": 600000000
+   },
+   "source": {
+    "url": "https://docs.mistral.ai/inference/pricing",
+    "read_at": "2026-12-18"
+   },
+   "note": "Mistral 5 Flash, Public Preview on Mistral (released 2026-12-17). Standard prices; regional EU endpoints cost 10% more."
+  },
+  {
+   "provider": "mistral",
+   "model": "mistral-5-nano",
+   "aliases": [
+    "mistral-5-0-nano"
+   ],
+   "type": "chat",
+   "context_window": 1000000,
+   "lines": {
+    "rate_cached_nanousd": 12500000,
+    "rate_in_nanousd": 105000000,
+    "rate_out_nanousd": 300000000
+   },
+   "source": {
+    "url": "https://docs.mistral.ai/inference/pricing",
+    "read_at": "2026-12-18"
+   },
+   "note": "Mistral 5 Nano, Public Preview on Mistral (released 2026-12-17). Standard prices; regional EU endpoints cost 10% more."
+  },
+  {
+   "provider": "mistral",
+   "model": "mistral-embed-2312",
+   "type": "embedding",
+   "lines": {
+    "rate_cached_nanousd": 10000000,
+    "rate_in_nanousd": 100000000,
+    "rate_out_nanousd": 0
+   },
+   "source": {
+    "url": "https://docs.mistral.ai/inference/pricing",
+    "read_at": "2026-11-19"
+   }
+  },
+  {
+   "provider": "mistral",
+   "model": "mistral-large-4",
+   "type": "chat",
+   "lines": {
+    "rate_cached_nanousd": 70000000,
+    "rate_in_nanousd": 700000000,
+    "rate_out_nanousd": 2100000000
+   },
+   "source": {
+    "url": "https://docs.mistral.ai/inference/pricing",
+    "read_at": "2026-11-06"
+   }
+  },
+  {
+   "provider": "mistral",
+   "model": "mistral-moderation-2603",
+   "type": "moderation",
+   "lines": {
+    "rate_in_nanousd": 0,
+    "rate_out_nanousd": 0
+   },
+   "source": {
+    "url": "https://docs.mistral.ai/inference/pricing",
+    "read_at": "2026-11-06"
+   },
+   "note": "Free."
+  },
+  {
+   "provider": "mistral",
+   "model": "mistral-ocr-2512",
+   "type": "chat",
+   "lines": {
+    "price_kpage_nanousd": 2000000000
+   },
+   "source": {
+    "url": "https://docs.mistral.ai/inference/pricing",
+    "read_at": "2026-11-06"
+   },
+   "note": "OCR: $2 per 1,000 pages ($3 with annotations)."
+  },
+  {
+   "provider": "mistral",
+   "model": "mistral-ocr-4-1",
+   "aliases": [
+    "mistral-ocr-latest"
+   ],
+   "type": "chat",
+   "lines": {
+    "price_kpage_nanousd": 4000000000
+   },
+   "source": {
+    "url": "https://docs.mistral.ai/inference/pricing",
+    "read_at": "2026-11-06"
+   },
+   "note": "OCR: $4 per 1,000 pages ($5 with annotations)."
+  },
+  {
+   "provider": "mistral",
+   "model": "mistral-small-2603",
+   "type": "chat",
+   "lines": {
+    "rate_cached_nanousd": 15000000,
+    "rate_in_nanousd": 150000000,
+    "rate_out_nanousd": 600000000
+   },
+   "source": {
+    "url": "https://docs.mistral.ai/inference/pricing",
+    "read_at": "2026-11-06"
+   }
+  },
+  {
+   "provider": "mistral",
+   "model": "voxtral-mini-transcribe-3-0",
+   "type": "stt",
+   "lines": {
+    "price_audio_minute_nanousd": 3500000
+   },
+   "source": {
+    "url": "https://docs.mistral.ai/inference/pricing",
+    "read_at": "2026-11-06"
+   }
+  },
+  {
+   "provider": "mistral",
+   "model": "voxtral-mini-transcribe-3-1",
+   "type": "stt",
+   "lines": {
+    "price_audio_minute_nanousd": 3500000
+   },
+   "source": {
+    "url": "https://docs.mistral.ai/inference/pricing",
+    "read_at": "2026-12-21"
+   }
+  },
+  {
+   "provider": "mistral",
+   "model": "voxtral-mini-transcribe-realtime-3-0",
+   "type": "stt",
+   "lines": {
+    "price_audio_minute_nanousd": 8000000
+   },
+   "source": {
+    "url": "https://docs.mistral.ai/inference/pricing",
+    "read_at": "2026-11-06"
+   }
+  },
+  {
+   "provider": "mistral",
+   "model": "voxtral-mini-transcribe-realtime-3-1",
+   "type": "stt",
+   "lines": {
+    "price_audio_minute_nanousd": 8000000
+   },
+   "source": {
+    "url": "https://docs.mistral.ai/inference/pricing",
+    "read_at": "2026-12-21"
+   }
+  },
+  {
+   "provider": "mistral",
+   "model": "voxtral-mini-tts-3-0",
+   "type": "tts",
+   "lines": {
+    "price_mchar_nanousd": 13000000000
+   },
+   "source": {
+    "url": "https://docs.mistral.ai/inference/pricing",
+    "read_at": "2026-11-06"
+   }
+  },
+  {
+   "provider": "mistral",
+   "model": "voxtral-mini-tts-3-1",
+   "type": "tts",
+   "lines": {
+    "price_mchar_nanousd": 13000000000
+   },
+   "source": {
+    "url": "https://docs.mistral.ai/inference/pricing",
+    "read_at": "2026-12-21"
+   }
+  },
+  {
+   "provider": "mistral",
+   "model": "voxtral-small-transcribe-3-0",
+   "type": "stt",
+   "lines": {
+    "price_audio_minute_nanousd": 4000000
+   },
+   "source": {
+    "url": "https://docs.mistral.ai/inference/pricing",
+    "read_at": "2026-11-06"
+   }
+  },
+  {
+   "provider": "mistral",
+   "model": "voxtral-small-transcribe-3-1",
+   "type": "stt",
+   "lines": {
+    "price_audio_minute_nanousd": 4000000
+   },
+   "source": {
+    "url": "https://docs.mistral.ai/inference/pricing",
+    "read_at": "2026-12-21"
+   }
+  },
+  {
+   "provider": "mistral",
+   "model": "zai-glm-5-4",
+   "type": "chat",
+   "lines": {
+    "rate_cached_nanousd": 180000000,
+    "rate_in_nanousd": 1400000000,
+    "rate_out_nanousd": 4400000000
+   },
+   "source": {
+    "url": "https://docs.mistral.ai/inference/pricing",
+    "read_at": "2026-12-17"
+   },
+   "note": "Third-party Z.ai model served by Mistral. Standard (global) prices; regional EU endpoints cost 10% more."
+  },
+  {
+   "provider": "moonshot",
+   "model": "kimi-k2.6",
+   "type": "chat",
+   "lines": {
+    "rate_cached_nanousd": 160000000,
+    "rate_in_nanousd": 950000000,
+    "rate_out_nanousd": 4000000000
+   },
+   "source": {
+    "url": "https://platform.kimi.ai/docs/pricing/chat",
+    "read_at": "2026-11-06"
+   },
+   "note": "Legacy; retiring end of December 2026."
+  },
+  {
+   "provider": "moonshot",
+   "model": "kimi-k2.7-code",
+   "type": "chat",
+   "lines": {
+    "rate_cached_nanousd": 190000000,
+    "rate_in_nanousd": 950000000,
+    "rate_out_nanousd": 4000000000
+   },
+   "source": {
+    "url": "https://platform.kimi.ai/docs/pricing/chat",
+    "read_at": "2026-11-19"
+   },
+   "note": "Legacy; retiring end of December 2026."
+  },
+  {
+   "provider": "moonshot",
+   "model": "kimi-k2.7-code-highspeed",
+   "type": "chat",
+   "lines": {
+    "rate_cached_nanousd": 380000000,
+    "rate_in_nanousd": 1900000000,
+    "rate_out_nanousd": 8000000000
+   },
+   "source": {
+    "url": "https://platform.kimi.ai/docs/pricing/chat",
+    "read_at": "2026-11-19"
+   },
+   "note": "Legacy; retiring end of December 2026."
+  },
+  {
+   "provider": "moonshot",
+   "model": "kimi-k3",
+   "type": "chat",
+   "lines": {
+    "rate_cache_write_1h_nanousd": 6000000000,
+    "rate_cache_write_5m_nanousd": 3000000000,
+    "rate_cached_nanousd": 300000000,
+    "rate_in_nanousd": 3000000000,
+    "rate_out_nanousd": 15000000000
+   },
+   "source": {
+    "url": "https://platform.kimi.ai/docs/pricing/chat",
+    "read_at": "2026-11-06"
+   }
+  },
+  {
+   "provider": "moonshot",
+   "model": "kimi-k3.1-pro",
+   "type": "chat",
+   "lines": {
+    "rate_cache_write_1h_nanousd": 4000000000,
+    "rate_cache_write_5m_nanousd": 2000000000,
+    "rate_cached_nanousd": 200000000,
+    "rate_in_nanousd": 2000000000,
+    "rate_out_nanousd": 10000000000
+   },
+   "source": {
+    "url": "https://platform.kimi.ai/docs/pricing/chat",
+    "read_at": "2026-11-06"
+   }
+  },
+  {
+   "provider": "moonshot",
+   "model": "kimi-k3.1-pro-highspeed",
+   "type": "chat",
+   "lines": {
+    "rate_cache_write_1h_nanousd": 8000000000,
+    "rate_cache_write_5m_nanousd": 4000000000,
+    "rate_cached_nanousd": 200000000,
+    "rate_in_nanousd": 4000000000,
+    "rate_out_nanousd": 20000000000
+   },
+   "source": {
+    "url": "https://platform.kimi.ai/docs/pricing/chat",
+    "read_at": "2026-11-06"
+   }
+  },
+  {
+   "provider": "moonshot",
+   "model": "kimi-k3.2-flash",
+   "type": "chat",
+   "lines": {
+    "rate_cache_write_1h_nanousd": 600000000,
+    "rate_cache_write_5m_nanousd": 300000000,
+    "rate_cached_nanousd": 6000000,
+    "rate_in_nanousd": 300000000,
+    "rate_out_nanousd": 1200000000
+   },
+   "source": {
+    "url": "https://platform.kimi.ai/docs/pricing/chat",
+    "read_at": "2026-12-30"
+   }
+  },
+  {
+   "provider": "openai",
+   "model": "chat-latest",
+   "type": "chat",
+   "lines": {
+    "rate_cached_nanousd": 500000000,
+    "rate_in_nanousd": 5000000000,
+    "rate_out_nanousd": 30000000000
+   },
+   "source": {
+    "url": "https://developers.openai.com/api/docs/pricing",
+    "read_at": "2026-11-16"
+   }
+  },
+  {
+   "provider": "openai",
+   "model": "gpt-4.1",
+   "aliases": [
+    "gpt-4.1-2025-04-14"
+   ],
+   "type": "chat",
+   "context_window": 1047576,
+   "lines": {
+    "rate_cached_nanousd": 500000000,
+    "rate_in_nanousd": 2000000000,
+    "rate_out_nanousd": 8000000000
+   },
+   "source": {
+    "url": "https://developers.openai.com/api/docs/pricing",
+    "read_at": "2026-11-16"
+   }
+  },
+  {
+   "provider": "openai",
+   "model": "gpt-4.1-mini",
+   "aliases": [
+    "gpt-4.1-mini-2025-04-14"
+   ],
+   "type": "chat",
+   "context_window": 1047576,
+   "lines": {
+    "rate_cached_nanousd": 100000000,
+    "rate_in_nanousd": 400000000,
+    "rate_out_nanousd": 1600000000
+   },
+   "source": {
+    "url": "https://developers.openai.com/api/docs/pricing",
+    "read_at": "2026-11-16"
+   }
+  },
+  {
+   "provider": "openai",
+   "model": "gpt-4o",
+   "aliases": [
+    "gpt-4o-2024-08-06",
+    "gpt-4o-2024-11-20"
+   ],
+   "type": "chat",
+   "context_window": 128000,
+   "lines": {
+    "rate_cached_nanousd": 1250000000,
+    "rate_in_nanousd": 2500000000,
+    "rate_out_nanousd": 10000000000
+   },
+   "source": {
+    "url": "https://developers.openai.com/api/docs/pricing",
+    "read_at": "2026-11-16"
+   }
+  },
+  {
+   "provider": "openai",
+   "model": "gpt-4o-mini",
+   "aliases": [
+    "gpt-4o-mini-2024-07-18"
+   ],
+   "type": "chat",
+   "context_window": 128000,
+   "lines": {
+    "rate_cached_nanousd": 75000000,
+    "rate_in_nanousd": 150000000,
+    "rate_out_nanousd": 600000000
+   },
+   "source": {
+    "url": "https://developers.openai.com/api/docs/pricing",
+    "read_at": "2026-11-16"
+   }
+  },
+  {
+   "provider": "openai",
+   "model": "gpt-4o-mini-transcribe",
+   "aliases": [
+    "gpt-4o-mini-transcribe-2025-03-20",
+    "gpt-4o-mini-transcribe-2025-12-15"
+   ],
+   "type": "stt",
+   "lines": {
+    "price_audio_minute_nanousd": 3000000,
+    "rate_in_audio_nanousd": 3000000000,
+    "rate_in_nanousd": 1250000000,
+    "rate_out_nanousd": 5000000000
+   },
+   "source": {
+    "url": "https://developers.openai.com/api/docs/pricing",
+    "read_at": "2026-12-19"
+   },
+   "note": "Token prices bill when OpenAI reports tokens; the per-minute line is OpenAI's estimated cost, used when only the duration is known. Bare input rate is text input; audio input is the format 2 audio modality rate."
+  },
+  {
+   "provider": "openai",
+   "model": "gpt-4o-mini-tts",
+   "aliases": [
+    "gpt-4o-mini-tts-2025-03-20",
+    "gpt-4o-mini-tts-2025-12-15"
+   ],
+   "type": "tts",
+   "lines": {
+    "rate_in_nanousd": 600000000,
+    "rate_out_audio_nanousd": 12000000000,
+    "rate_out_nanousd": 12000000000
+   },
+   "source": {
+    "url": "https://developers.openai.com/api/docs/pricing",
+    "read_at": "2026-12-19"
+   },
+   "note": "Billed per token (text in, audio out); the speech endpoint reports no tokens, so requests stay measured but unpriced until a per-character line is set. Audio output $12.00 is the format 2 audio modality rate; the bare output rate is unchanged."
+  },
+  {
+   "provider": "openai",
+   "model": "gpt-4o-transcribe",
+   "type": "stt",
+   "lines": {
+    "price_audio_minute_nanousd": 6000000,
+    "rate_in_audio_nanousd": 6000000000,
+    "rate_in_nanousd": 2500000000,
+    "rate_out_nanousd": 10000000000
+   },
+   "source": {
+    "url": "https://developers.openai.com/api/docs/pricing",
+    "read_at": "2026-12-19"
+   },
+   "note": "Token prices bill when OpenAI reports tokens; the per-minute line is OpenAI's estimated cost, used when only the duration is known. Bare input rate is text input; audio input is the format 2 audio modality rate."
+  },
+  {
+   "provider": "openai",
+   "model": "gpt-4o-transcribe-diarize",
+   "type": "stt",
+   "lines": {
+    "price_audio_minute_nanousd": 6000000,
+    "rate_in_audio_nanousd": 6000000000,
+    "rate_in_nanousd": 2500000000,
+    "rate_out_nanousd": 10000000000
+   },
+   "source": {
+    "url": "https://developers.openai.com/api/docs/pricing",
+    "read_at": "2026-12-19"
+   },
+   "note": "Token prices bill when OpenAI reports tokens; the per-minute line is OpenAI's estimated cost, used when only the duration is known. Bare input rate is text input; audio input is the format 2 audio modality rate."
+  },
+  {
+   "provider": "openai",
+   "model": "gpt-5-search-api",
+   "type": "chat",
+   "lines": {
+    "rate_cached_nanousd": 125000000,
+    "rate_in_nanousd": 1250000000,
+    "rate_out_nanousd": 10000000000
+   },
+   "source": {
+    "url": "https://developers.openai.com/api/docs/pricing",
+    "read_at": "2026-11-16"
+   }
+  },
+  {
+   "provider": "openai",
+   "model": "gpt-5.1",
+   "aliases": [
+    "gpt-5.1-2025-11-13"
+   ],
+   "type": "chat",
+   "lines": {
+    "rate_cached_nanousd": 125000000,
+    "rate_in_nanousd": 1250000000,
+    "rate_out_nanousd": 10000000000
+   },
+   "source": {
+    "url": "https://developers.openai.com/api/docs/pricing",
+    "read_at": "2026-11-16"
+   }
+  },
+  {
+   "provider": "openai",
+   "model": "gpt-5.2",
+   "aliases": [
+    "gpt-5.2-2025-12-11"
+   ],
+   "type": "chat",
+   "lines": {
+    "rate_cached_nanousd": 175000000,
+    "rate_in_nanousd": 1750000000,
+    "rate_out_nanousd": 14000000000
+   },
+   "source": {
+    "url": "https://developers.openai.com/api/docs/pricing",
+    "read_at": "2026-11-16"
+   }
+  },
+  {
+   "provider": "openai",
+   "model": "gpt-5.2-pro",
+   "aliases": [
+    "gpt-5.2-pro-2025-12-11"
+   ],
+   "type": "chat",
+   "lines": {
+    "rate_in_nanousd": 21000000000,
+    "rate_out_nanousd": 168000000000
+   },
+   "source": {
+    "url": "https://developers.openai.com/api/docs/pricing",
+    "read_at": "2026-11-16"
+   }
+  },
+  {
+   "provider": "openai",
+   "model": "gpt-5.3-codex",
+   "type": "chat",
+   "lines": {
+    "rate_cached_nanousd": 175000000,
+    "rate_in_nanousd": 1750000000,
+    "rate_out_nanousd": 14000000000
+   },
+   "source": {
+    "url": "https://developers.openai.com/api/docs/pricing",
+    "read_at": "2026-11-16"
+   }
+  },
+  {
+   "provider": "openai",
+   "model": "gpt-5.4",
+   "aliases": [
+    "gpt-5.4-2026-03-05"
+   ],
+   "type": "chat",
+   "lines": {
+    "rate_cached_nanousd": 250000000,
+    "rate_cached_nanousd@prompt_over=272000": 500000000,
+    "rate_in_nanousd": 2500000000,
+    "rate_in_nanousd@prompt_over=272000": 5000000000,
+    "rate_out_nanousd": 15000000000,
+    "rate_out_nanousd@prompt_over=272000": 22500000000
+   },
+   "source": {
+    "url": "https://developers.openai.com/api/docs/pricing",
+    "read_at": "2026-11-16"
+   },
+   "note": "Cache writes (30m/12h) are billed by OpenAI but not reported separately on Chat Completions; they bill as input here."
+  },
+  {
+   "provider": "openai",
+   "model": "gpt-5.4-mini",
+   "aliases": [
+    "gpt-5.4-mini-2026-03-17"
+   ],
+   "type": "chat",
+   "lines": {
+    "rate_cached_nanousd": 75000000,
+    "rate_in_nanousd": 750000000,
+    "rate_out_nanousd": 4500000000
+   },
+   "source": {
+    "url": "https://developers.openai.com/api/docs/pricing",
+    "read_at": "2026-11-16"
+   }
+  },
+  {
+   "provider": "openai",
+   "model": "gpt-5.4-nano",
+   "aliases": [
+    "gpt-5.4-nano-2026-03-17"
+   ],
+   "type": "chat",
+   "lines": {
+    "rate_cached_nanousd": 20000000,
+    "rate_in_nanousd": 200000000,
+    "rate_out_nanousd": 1250000000
+   },
+   "source": {
+    "url": "https://developers.openai.com/api/docs/pricing",
+    "read_at": "2026-11-16"
+   }
+  },
+  {
+   "provider": "openai",
+   "model": "gpt-5.4-pro",
+   "aliases": [
+    "gpt-5.4-pro-2026-03-05"
+   ],
+   "type": "chat",
+   "lines": {
+    "rate_in_nanousd": 30000000000,
+    "rate_in_nanousd@prompt_over=272000": 60000000000,
+    "rate_out_nanousd": 180000000000,
+    "rate_out_nanousd@prompt_over=272000": 270000000000
+   },
+   "source": {
+    "url": "https://developers.openai.com/api/docs/pricing",
+    "read_at": "2026-11-16"
+   }
+  },
+  {
+   "provider": "openai",
+   "model": "gpt-5.5",
+   "aliases": [
+    "gpt-5.5-2026-04-23"
+   ],
+   "type": "chat",
+   "lines": {
+    "rate_cached_nanousd": 500000000,
+    "rate_cached_nanousd@prompt_over=272000": 1000000000,
+    "rate_in_nanousd": 5000000000,
+    "rate_in_nanousd@prompt_over=272000": 10000000000,
+    "rate_out_nanousd": 30000000000,
+    "rate_out_nanousd@prompt_over=272000": 45000000000
+   },
+   "source": {
+    "url": "https://developers.openai.com/api/docs/pricing",
+    "read_at": "2026-11-16"
+   },
+   "note": "Cache writes (30m/12h) are billed by OpenAI but not reported separately on Chat Completions; they bill as input here."
+  },
+  {
+   "provider": "openai",
+   "model": "gpt-5.5-cyber-preview",
+   "type": "chat",
+   "lines": {
+    "rate_cached_nanousd": 1250000000,
+    "rate_in_nanousd": 12500000000,
+    "rate_out_nanousd": 75000000000
+   },
+   "source": {
+    "url": "https://developers.openai.com/api/docs/pricing",
+    "read_at": "2026-11-19"
+   },
+   "note": "OpenAI Trusted Access model (Daybreak); access-restricted. Page shows no long-context price (\"-\")."
+  },
+  {
+   "provider": "openai",
+   "model": "gpt-5.5-pro",
+   "aliases": [
+    "gpt-5.5-pro-2026-04-23"
+   ],
+   "type": "chat",
+   "lines": {
+    "rate_in_nanousd": 30000000000,
+    "rate_in_nanousd@prompt_over=272000": 60000000000,
+    "rate_out_nanousd": 180000000000,
+    "rate_out_nanousd@prompt_over=272000": 270000000000
+   },
+   "source": {
+    "url": "https://developers.openai.com/api/docs/pricing",
+    "read_at": "2026-11-16"
+   }
+  },
+  {
+   "provider": "openai",
+   "model": "gpt-5.6-cyber",
+   "type": "chat",
+   "lines": {
+    "rate_cached_nanousd": 1250000000,
+    "rate_in_nanousd": 12500000000,
+    "rate_out_nanousd": 75000000000
+   },
+   "source": {
+    "url": "https://developers.openai.com/api/docs/pricing",
+    "read_at": "2026-11-19"
+   },
+   "note": "OpenAI Trusted Access model (Daybreak); access-restricted. Page shows no long-context price (\"-\"). Cache writes (30m/12h) are billed by OpenAI but not reported separately on Chat Completions; they bill as input here."
+  },
+  {
+   "provider": "openai",
+   "model": "gpt-5.6-luna",
+   "type": "chat",
+   "lines": {
+    "rate_cached_nanousd": 20000000,
+    "rate_cached_nanousd@prompt_over=272000": 40000000,
+    "rate_in_nanousd": 200000000,
+    "rate_in_nanousd@prompt_over=272000": 400000000,
+    "rate_out_nanousd": 1200000000,
+    "rate_out_nanousd@prompt_over=272000": 1800000000
+   },
+   "source": {
+    "url": "https://developers.openai.com/api/docs/pricing",
+    "read_at": "2026-11-16"
+   },
+   "note": "Cache writes (30m/12h) are billed by OpenAI but not reported separately on Chat Completions; they bill as input here."
+  },
+  {
+   "provider": "openai",
+   "model": "gpt-5.6-sol",
+   "type": "chat",
+   "lines": {
+    "rate_cached_nanousd": 500000000,
+    "rate_cached_nanousd@prompt_over=272000": 1000000000,
+    "rate_in_nanousd": 5000000000,
+    "rate_in_nanousd@prompt_over=272000": 10000000000,
+    "rate_out_nanousd": 30000000000,
+    "rate_out_nanousd@prompt_over=272000": 45000000000
+   },
+   "source": {
+    "url": "https://developers.openai.com/api/docs/pricing",
+    "read_at": "2026-12-01"
+   },
+   "note": "Cache writes (30m/12h) are billed by OpenAI but not reported separately on Chat Completions; they bill as input here."
+  },
+  {
+   "provider": "openai",
+   "model": "gpt-5.6-terra",
+   "type": "chat",
+   "lines": {
+    "rate_cached_nanousd": 200000000,
+    "rate_cached_nanousd@prompt_over=272000": 400000000,
+    "rate_in_nanousd": 2000000000,
+    "rate_in_nanousd@prompt_over=272000": 4000000000,
+    "rate_out_nanousd": 12000000000,
+    "rate_out_nanousd@prompt_over=272000": 18000000000
+   },
+   "source": {
+    "url": "https://developers.openai.com/api/docs/pricing",
+    "read_at": "2026-11-16"
+   },
+   "note": "Cache writes (30m/12h) are billed by OpenAI but not reported separately on Chat Completions; they bill as input here."
+  },
+  {
+   "provider": "openai",
+   "model": "gpt-6-astra",
+   "type": "chat",
+   "lines": {
+    "rate_cached_nanousd": 1000000000,
+    "rate_cached_nanousd@prompt_over=272000": 2000000000,
+    "rate_in_nanousd": 10000000000,
+    "rate_in_nanousd@prompt_over=272000": 20000000000,
+    "rate_out_nanousd": 50000000000,
+    "rate_out_nanousd@prompt_over=272000": 75000000000
+   },
+   "source": {
+    "url": "https://developers.openai.com/api/docs/pricing",
+    "read_at": "2026-11-16"
+   },
+   "note": "Cache writes (30m/12h) are billed by OpenAI but not reported separately on Chat Completions; they bill as input here."
+  },
+  {
+   "provider": "openai",
+   "model": "gpt-6-astra-healthcare",
+   "type": "chat",
+   "lines": {
+    "rate_cached_nanousd": 1000000000,
+    "rate_cached_nanousd@prompt_over=272000": 2000000000,
+    "rate_in_nanousd": 10000000000,
+    "rate_in_nanousd@prompt_over=272000": 20000000000,
+    "rate_out_nanousd": 50000000000,
+    "rate_out_nanousd@prompt_over=272000": 75000000000
+   },
+   "source": {
+    "url": "https://developers.openai.com/api/docs/pricing",
+    "read_at": "2026-11-25"
+   },
+   "note": "Promotional pricing, available at least through December 31, 2026 (per OpenAI)."
+  },
+  {
+   "provider": "openai",
+   "model": "gpt-6-astra-law",
+   "type": "chat",
+   "lines": {
+    "rate_cached_nanousd": 1000000000,
+    "rate_cached_nanousd@prompt_over=272000": 2000000000,
+    "rate_in_nanousd": 10000000000,
+    "rate_in_nanousd@prompt_over=272000": 20000000000,
+    "rate_out_nanousd": 50000000000,
+    "rate_out_nanousd@prompt_over=272000": 75000000000
+   },
+   "source": {
+    "url": "https://developers.openai.com/api/docs/pricing",
+    "read_at": "2026-11-19"
+   }
+  },
+  {
+   "provider": "openai",
+   "model": "gpt-6-cyber",
+   "type": "chat",
+   "lines": {
+    "rate_cached_nanousd": 2000000000,
+    "rate_cached_nanousd@prompt_over=272000": 4000000000,
+    "rate_in_nanousd": 20000000000,
+    "rate_in_nanousd@prompt_over=272000": 40000000000,
+    "rate_out_nanousd": 100000000000,
+    "rate_out_nanousd@prompt_over=272000": 150000000000
+   },
+   "source": {
+    "url": "https://developers.openai.com/api/docs/pricing",
+    "read_at": "2026-11-19"
+   },
+   "note": "OpenAI Trusted Access model (Daybreak); access-restricted. Cache writes (30m/12h) are billed by OpenAI but not reported separately on Chat Completions; they bill as input here."
+  },
+  {
+   "provider": "openai",
+   "model": "gpt-6-luna",
+   "type": "chat",
+   "lines": {
+    "rate_cached_nanousd": 10000000,
+    "rate_cached_nanousd@prompt_over=272000": 20000000,
+    "rate_in_nanousd": 100000000,
+    "rate_in_nanousd@prompt_over=272000": 200000000,
+    "rate_out_nanousd": 500000000,
+    "rate_out_nanousd@prompt_over=272000": 750000000
+   },
+   "source": {
+    "url": "https://developers.openai.com/api/docs/pricing",
+    "read_at": "2026-11-16"
+   },
+   "note": "Cache writes (30m/12h) are billed by OpenAI but not reported separately on Chat Completions; they bill as input here."
+  },
+  {
+   "provider": "openai",
+   "model": "gpt-6-luna-healthcare",
+   "type": "chat",
+   "lines": {
+    "rate_cached_nanousd": 10000000,
+    "rate_cached_nanousd@prompt_over=272000": 20000000,
+    "rate_in_nanousd": 100000000,
+    "rate_in_nanousd@prompt_over=272000": 200000000,
+    "rate_out_nanousd": 500000000,
+    "rate_out_nanousd@prompt_over=272000": 750000000
+   },
+   "source": {
+    "url": "https://developers.openai.com/api/docs/pricing",
+    "read_at": "2026-12-14"
+   },
+   "note": "Promotional pricing, available at least through December 31, 2026 (per OpenAI). Cache writes (30m/12h) are billed by OpenAI but not reported separately on Chat Completions; they bill as input here."
+  },
+  {
+   "provider": "openai",
+   "model": "gpt-6-rosalind",
+   "type": "chat",
+   "lines": {
+    "rate_cached_nanousd": 1000000000,
+    "rate_cached_nanousd@prompt_over=272000": 2000000000,
+    "rate_in_nanousd": 10000000000,
+    "rate_in_nanousd@prompt_over=272000": 20000000000,
+    "rate_out_nanousd": 50000000000,
+    "rate_out_nanousd@prompt_over=272000": 75000000000
+   },
+   "source": {
+    "url": "https://developers.openai.com/api/docs/pricing",
+    "read_at": "2026-11-19"
+   },
+   "note": "OpenAI Trusted Access model (Rosalind); access-restricted. Promotional pricing, available at least through December 31, 2026 (per OpenAI). Cache writes (30m/12h) are billed by OpenAI but not reported separately on Chat Completions; they bill as input here."
+  },
+  {
+   "provider": "openai",
+   "model": "gpt-6-sol",
+   "type": "chat",
+   "lines": {
+    "rate_cached_nanousd": 200000000,
+    "rate_cached_nanousd@prompt_over=272000": 400000000,
+    "rate_in_nanousd": 2000000000,
+    "rate_in_nanousd@prompt_over=272000": 4000000000,
+    "rate_out_nanousd": 10000000000,
+    "rate_out_nanousd@prompt_over=272000": 15000000000
+   },
+   "source": {
+    "url": "https://developers.openai.com/api/docs/pricing",
+    "read_at": "2026-11-16"
+   },
+   "note": "Cache writes (30m/12h) are billed by OpenAI but not reported separately on Chat Completions; they bill as input here."
+  },
+  {
+   "provider": "openai",
+   "model": "gpt-6.1-sol",
+   "type": "chat",
+   "lines": {
+    "rate_cached_nanousd": 100000000,
+    "rate_cached_nanousd@prompt_over=272000": 200000000,
+    "rate_in_nanousd": 2000000000,
+    "rate_in_nanousd@prompt_over=272000": 4000000000,
+    "rate_out_nanousd": 10000000000,
+    "rate_out_nanousd@prompt_over=272000": 15000000000
+   },
+   "source": {
+    "url": "https://developers.openai.com/api/docs/pricing",
+    "read_at": "2026-11-16"
+   },
+   "note": "Cache writes (30m/12h) are billed by OpenAI but not reported separately on Chat Completions; they bill as input here."
+  },
+  {
+   "provider": "openai",
+   "model": "gpt-6.1-sol-healthcare",
+   "type": "chat",
+   "lines": {
+    "rate_cached_nanousd": 100000000,
+    "rate_cached_nanousd@prompt_over=272000": 200000000,
+    "rate_in_nanousd": 2000000000,
+    "rate_in_nanousd@prompt_over=272000": 4000000000,
+    "rate_out_nanousd": 10000000000,
+    "rate_out_nanousd@prompt_over=272000": 15000000000
+   },
+   "source": {
+    "url": "https://developers.openai.com/api/docs/pricing",
+    "read_at": "2026-11-25"
+   },
+   "note": "Promotional pricing, available at least through December 31, 2026 (per OpenAI)."
+  },
+  {
+   "provider": "openai",
+   "model": "gpt-6.1-terra",
+   "type": "chat",
+   "lines": {
+    "rate_cached_nanousd": 50000000,
+    "rate_cached_nanousd@prompt_over=272000": 100000000,
+    "rate_in_nanousd": 1000000000,
+    "rate_in_nanousd@prompt_over=272000": 2000000000,
+    "rate_out_nanousd": 5000000000,
+    "rate_out_nanousd@prompt_over=272000": 7500000000
+   },
+   "source": {
+    "url": "https://developers.openai.com/api/docs/pricing",
+    "read_at": "2026-11-16"
+   },
+   "note": "Cache writes (30m/12h) are billed by OpenAI but not reported separately on Chat Completions; they bill as input here."
+  },
+  {
+   "provider": "openai",
+   "model": "gpt-6.1-terra-healthcare",
+   "type": "chat",
+   "lines": {
+    "rate_cached_nanousd": 50000000,
+    "rate_cached_nanousd@prompt_over=272000": 100000000,
+    "rate_in_nanousd": 1000000000,
+    "rate_in_nanousd@prompt_over=272000": 2000000000,
+    "rate_out_nanousd": 5000000000,
+    "rate_out_nanousd@prompt_over=272000": 7500000000
+   },
+   "source": {
+    "url": "https://developers.openai.com/api/docs/pricing",
+    "read_at": "2026-12-14"
+   },
+   "note": "Promotional pricing, available at least through December 31, 2026 (per OpenAI). Cache writes (30m/12h) are billed by OpenAI but not reported separately on Chat Completions; they bill as input here."
+  },
+  {
+   "provider": "openai",
+   "model": "gpt-6.2-astra",
+   "type": "chat",
+   "lines": {
+    "rate_cached_nanousd": 400000000,
+    "rate_cached_nanousd@prompt_over=272000": 800000000,
+    "rate_in_nanousd": 8000000000,
+    "rate_in_nanousd@prompt_over=272000": 16000000000,
+    "rate_out_nanousd": 40000000000,
+    "rate_out_nanousd@prompt_over=272000": 60000000000
+   },
+   "source": {
+    "url": "https://developers.openai.com/api/docs/pricing",
+    "read_at": "2026-11-19"
+   },
+   "note": "Cache writes (30m/12h) are billed by OpenAI but not reported separately on Chat Completions; they bill as input here."
+  },
+  {
+   "provider": "openai",
+   "model": "gpt-6.2-astra-healthcare",
+   "type": "chat",
+   "lines": {
+    "rate_cached_nanousd": 400000000,
+    "rate_cached_nanousd@prompt_over=272000": 800000000,
+    "rate_in_nanousd": 8000000000,
+    "rate_in_nanousd@prompt_over=272000": 16000000000,
+    "rate_out_nanousd": 40000000000,
+    "rate_out_nanousd@prompt_over=272000": 60000000000
+   },
+   "source": {
+    "url": "https://developers.openai.com/api/docs/pricing",
+    "read_at": "2026-11-25"
+   },
+   "note": "Promotional pricing, available at least through December 31, 2026 (per OpenAI). Cache writes (30m/12h) are billed by OpenAI but not reported separately on Chat Completions; they bill as input here."
+  },
+  {
+   "provider": "openai",
+   "model": "gpt-6.2-astra-law",
+   "type": "chat",
+   "lines": {
+    "rate_cached_nanousd": 400000000,
+    "rate_cached_nanousd@prompt_over=272000": 800000000,
+    "rate_in_nanousd": 8000000000,
+    "rate_in_nanousd@prompt_over=272000": 16000000000,
+    "rate_out_nanousd": 40000000000,
+    "rate_out_nanousd@prompt_over=272000": 60000000000
+   },
+   "source": {
+    "url": "https://developers.openai.com/api/docs/pricing",
+    "read_at": "2026-11-19"
+   },
+   "note": "Promotional pricing, available at least through December 31, 2026 (per OpenAI). Cache writes (30m/12h) are billed by OpenAI but not reported separately on Chat Completions; they bill as input here."
+  },
+  {
+   "provider": "openai",
+   "model": "gpt-6.2-cyber",
+   "type": "chat",
+   "lines": {
+    "rate_cached_nanousd": 2000000000,
+    "rate_cached_nanousd@prompt_over=272000": 4000000000,
+    "rate_in_nanousd": 40000000000,
+    "rate_in_nanousd@prompt_over=272000": 80000000000,
+    "rate_out_nanousd": 200000000000,
+    "rate_out_nanousd@prompt_over=272000": 300000000000
+   },
+   "source": {
+    "url": "https://developers.openai.com/api/docs/pricing",
+    "read_at": "2026-12-22"
+   },
+   "note": "OpenAI Trusted Access model (Daybreak); access-restricted. Short context: input $40, cached $2, output $200 per 1M tokens. Long context (above 272,000 input tokens): input $80, cached $4, output $300. Cache writes (30m/12h) are billed by OpenAI but not reported separately on Chat Completions; they bill as input here."
+  },
+  {
+   "provider": "openai",
+   "model": "gpt-6.2-sol",
+   "type": "chat",
+   "lines": {
+    "rate_cached_nanousd": 100000000,
+    "rate_cached_nanousd@prompt_over=272000": 200000000,
+    "rate_in_nanousd": 2000000000,
+    "rate_in_nanousd@prompt_over=272000": 4000000000,
+    "rate_out_nanousd": 10000000000,
+    "rate_out_nanousd@prompt_over=272000": 15000000000
+   },
+   "source": {
+    "url": "https://developers.openai.com/api/docs/pricing",
+    "read_at": "2026-11-19"
+   },
+   "note": "Cache writes (30m/12h) are billed by OpenAI but not reported separately on Chat Completions; they bill as input here."
+  },
+  {
+   "provider": "openai",
+   "model": "gpt-6.2-sol-healthcare",
+   "type": "chat",
+   "lines": {
+    "rate_cached_nanousd": 100000000,
+    "rate_cached_nanousd@prompt_over=272000": 200000000,
+    "rate_in_nanousd": 2000000000,
+    "rate_in_nanousd@prompt_over=272000": 4000000000,
+    "rate_out_nanousd": 10000000000,
+    "rate_out_nanousd@prompt_over=272000": 15000000000
+   },
+   "source": {
+    "url": "https://developers.openai.com/api/docs/pricing",
+    "read_at": "2026-11-25"
+   },
+   "note": "Promotional pricing, available at least through December 31, 2026 (per OpenAI). Cache writes (30m/12h) are billed by OpenAI but not reported separately on Chat Completions; they bill as input here."
+  },
+  {
+   "provider": "openai",
+   "model": "gpt-6.3-astra",
+   "type": "chat",
+   "lines": {
+    "rate_cached_nanousd": 400000000,
+    "rate_cached_nanousd@prompt_over=272000": 800000000,
+    "rate_in_nanousd": 8000000000,
+    "rate_in_nanousd@prompt_over=272000": 16000000000,
+    "rate_out_nanousd": 40000000000,
+    "rate_out_nanousd@prompt_over=272000": 60000000000
+   },
+   "source": {
+    "url": "https://developers.openai.com/api/docs/pricing",
+    "read_at": "2026-12-14"
+   },
+   "note": "Cache writes (30m/12h) are billed by OpenAI but not reported separately on Chat Completions; they bill as input here."
+  },
+  {
+   "provider": "openai",
+   "model": "gpt-6.3-astra-healthcare",
+   "type": "chat",
+   "lines": {
+    "rate_cached_nanousd": 400000000,
+    "rate_cached_nanousd@prompt_over=272000": 800000000,
+    "rate_in_nanousd": 8000000000,
+    "rate_in_nanousd@prompt_over=272000": 16000000000,
+    "rate_out_nanousd": 40000000000,
+    "rate_out_nanousd@prompt_over=272000": 60000000000
+   },
+   "source": {
+    "url": "https://developers.openai.com/api/docs/pricing",
+    "read_at": "2026-12-14"
+   },
+   "note": "Promotional pricing, available at least through December 31, 2026 (per OpenAI). Cache writes (30m/12h) are billed by OpenAI but not reported separately on Chat Completions; they bill as input here."
+  },
+  {
+   "provider": "openai",
+   "model": "gpt-6.3-astra-law",
+   "type": "chat",
+   "lines": {
+    "rate_cached_nanousd": 400000000,
+    "rate_cached_nanousd@prompt_over=272000": 800000000,
+    "rate_in_nanousd": 8000000000,
+    "rate_in_nanousd@prompt_over=272000": 16000000000,
+    "rate_out_nanousd": 40000000000,
+    "rate_out_nanousd@prompt_over=272000": 60000000000
+   },
+   "source": {
+    "url": "https://developers.openai.com/api/docs/pricing",
+    "read_at": "2026-12-22"
+   },
+   "note": "Promotional pricing, available through March 31, 2027 (per OpenAI). Short context: input $8, cached $0.40, output $40 per 1M tokens. Long context (above 272,000 input tokens): input $16, cached $0.80, output $60. Cache writes (30m/12h) are billed by OpenAI but not reported separately on Chat Completions; they bill as input here."
+  },
+  {
+   "provider": "openai",
+   "model": "gpt-audio",
+   "aliases": [
+    "gpt-audio-2025-08-28"
+   ],
+   "type": "chat",
+   "lines": {
+    "rate_in_audio_nanousd": 32000000000,
+    "rate_in_nanousd": 2500000000,
+    "rate_out_audio_nanousd": 64000000000,
+    "rate_out_nanousd": 10000000000
+   },
+   "source": {
+    "url": "https://developers.openai.com/api/docs/pricing",
+    "read_at": "2026-12-19"
+   },
+   "note": "Text token prices are the bare rates. Audio $32.00 in / $64.00 out per 1M tokens, now as format 2 modality rates."
+  },
+  {
+   "provider": "openai",
+   "model": "gpt-audio-1.5",
+   "type": "chat",
+   "lines": {
+    "rate_in_audio_nanousd": 32000000000,
+    "rate_in_nanousd": 2500000000,
+    "rate_out_audio_nanousd": 64000000000,
+    "rate_out_nanousd": 10000000000
+   },
+   "source": {
+    "url": "https://developers.openai.com/api/docs/pricing",
+    "read_at": "2026-12-19"
+   },
+   "note": "Text token prices are the bare rates. Audio $32.00 in / $64.00 out per 1M tokens, now as format 2 modality rates."
+  },
+  {
+   "provider": "openai",
+   "model": "gpt-audio-mini",
+   "aliases": [
+    "gpt-audio-mini-2025-12-15"
+   ],
+   "type": "chat",
+   "lines": {
+    "rate_in_audio_nanousd": 10000000000,
+    "rate_in_nanousd": 600000000,
+    "rate_out_audio_nanousd": 20000000000,
+    "rate_out_nanousd": 2400000000
+   },
+   "source": {
+    "url": "https://developers.openai.com/api/docs/pricing",
+    "read_at": "2026-12-19"
+   },
+   "note": "Text token prices are the bare rates. Audio $10.00 in / $20.00 out per 1M tokens, now as format 2 modality rates."
+  },
+  {
+   "provider": "openai",
+   "model": "gpt-image-2",
+   "aliases": [
+    "gpt-image-2-2026-04-21"
+   ],
+   "type": "image",
+   "lines": {
+    "rate_cached_nanousd": 1250000000,
+    "rate_in_nanousd": 5000000000,
+    "rate_out_nanousd": 30000000000
+   },
+   "source": {
+    "url": "https://developers.openai.com/api/docs/pricing",
+    "read_at": "2026-11-16"
+   },
+   "note": "Token-priced image model: rate_in is the text input price, rate_out the image output price and rate_cached the text cached-input price. Image inputs (edits) bill at the text input rate here, below OpenAI's image input price."
+  },
+  {
+   "provider": "openai",
+   "model": "gpt-image-2.5-flare",
+   "aliases": [
+    "gpt-image-2.5-flare-2026-09-08"
+   ],
+   "type": "image",
+   "lines": {
+    "rate_cached_nanousd": 1250000000,
+    "rate_in_nanousd": 5000000000,
+    "rate_out_nanousd": 30000000000
+   },
+   "source": {
+    "url": "https://developers.openai.com/api/docs/pricing",
+    "read_at": "2026-11-16"
+   },
+   "note": "Token-priced image model: rate_in is the text input price, rate_out the image output price and rate_cached the text cached-input price. Image inputs (edits) bill at the text input rate here, below OpenAI's image input price."
+  },
+  {
+   "provider": "openai",
+   "model": "gpt-image-2.5-sunburst",
+   "aliases": [
+    "gpt-image-2.5-sunburst-2026-09-08"
+   ],
+   "type": "image",
+   "lines": {
+    "rate_cached_nanousd": 1250000000,
+    "rate_in_nanousd": 5000000000,
+    "rate_out_nanousd": 30000000000
+   },
+   "source": {
+    "url": "https://developers.openai.com/api/docs/pricing",
+    "read_at": "2026-11-16"
+   },
+   "note": "Token-priced image model: rate_in is the text input price, rate_out the image output price and rate_cached the text cached-input price. Image inputs (edits) bill at the text input rate here, below OpenAI's image input price."
+  },
+  {
+   "provider": "openai",
+   "model": "gpt-image-2.6-flare",
+   "type": "image",
+   "lines": {
+    "rate_cached_nanousd": 1250000000,
+    "rate_in_nanousd": 5000000000,
+    "rate_out_nanousd": 30000000000
+   },
+   "source": {
+    "url": "https://developers.openai.com/api/docs/pricing",
+    "read_at": "2026-11-16"
+   },
+   "note": "Token-priced image model: rate_in is the text input price, rate_out the image output price and rate_cached the text cached-input price. Image inputs (edits) bill at the text input rate here, below OpenAI's image input price."
+  },
+  {
+   "provider": "openai",
+   "model": "gpt-image-2.6-sunburst",
+   "type": "image",
+   "lines": {
+    "rate_cached_nanousd": 1250000000,
+    "rate_in_nanousd": 5000000000,
+    "rate_out_nanousd": 30000000000
+   },
+   "source": {
+    "url": "https://developers.openai.com/api/docs/pricing",
+    "read_at": "2026-11-16"
+   },
+   "note": "Token-priced image model: rate_in is the text input price, rate_out the image output price and rate_cached the text cached-input price. Image inputs (edits) bill at the text input rate here, below OpenAI's image input price."
+  },
+  {
+   "provider": "openai",
+   "model": "gpt-live-transcribe",
+   "type": "stt",
+   "lines": {
+    "price_audio_minute_nanousd": 17000000
+   },
+   "source": {
+    "url": "https://developers.openai.com/api/docs/pricing",
+    "read_at": "2026-11-16"
+   }
+  },
+  {
+   "provider": "openai",
+   "model": "gpt-realtime",
+   "type": "chat",
+   "lines": {
+    "rate_cached_audio_nanousd": 400000000,
+    "rate_cached_image_nanousd": 500000000,
+    "rate_cached_nanousd": 400000000,
+    "rate_in_audio_nanousd": 32000000000,
+    "rate_in_image_nanousd": 5000000000,
+    "rate_in_nanousd": 4000000000,
+    "rate_out_audio_nanousd": 64000000000,
+    "rate_out_nanousd": 16000000000
+   },
+   "source": {
+    "url": "https://developers.openai.com/api/docs/pricing",
+    "read_at": "2026-12-19"
+   },
+   "note": "Text token prices are the bare rates. Audio $32.00 in / $64.00 out / $0.40 cached and image input $5.00 / $0.50 cached per 1M tokens, now as format 2 modality rates."
+  },
+  {
+   "provider": "openai",
+   "model": "gpt-realtime-1.5",
+   "type": "chat",
+   "lines": {
+    "rate_cached_audio_nanousd": 400000000,
+    "rate_cached_image_nanousd": 500000000,
+    "rate_cached_nanousd": 400000000,
+    "rate_in_audio_nanousd": 32000000000,
+    "rate_in_image_nanousd": 5000000000,
+    "rate_in_nanousd": 4000000000,
+    "rate_out_audio_nanousd": 64000000000,
+    "rate_out_nanousd": 16000000000
+   },
+   "source": {
+    "url": "https://developers.openai.com/api/docs/pricing",
+    "read_at": "2026-12-19"
+   },
+   "note": "Text token prices are the bare rates. Audio $32.00 in / $64.00 out / $0.40 cached and image input $5.00 / $0.50 cached per 1M tokens, now as format 2 modality rates."
+  },
+  {
+   "provider": "openai",
+   "model": "gpt-realtime-2",
+   "type": "chat",
+   "lines": {
+    "rate_cached_audio_nanousd": 400000000,
+    "rate_cached_image_nanousd": 500000000,
+    "rate_cached_nanousd": 400000000,
+    "rate_in_audio_nanousd": 32000000000,
+    "rate_in_image_nanousd": 5000000000,
+    "rate_in_nanousd": 4000000000,
+    "rate_out_audio_nanousd": 64000000000,
+    "rate_out_nanousd": 24000000000
+   },
+   "source": {
+    "url": "https://developers.openai.com/api/docs/pricing",
+    "read_at": "2026-12-19"
+   },
+   "note": "Text token prices are the bare rates. Audio $32.00 in / $64.00 out / $0.40 cached and image input $5.00 / $0.50 cached per 1M tokens, now as format 2 modality rates."
+  },
+  {
+   "provider": "openai",
+   "model": "gpt-realtime-2.1",
+   "type": "chat",
+   "lines": {
+    "rate_cached_audio_nanousd": 400000000,
+    "rate_cached_image_nanousd": 500000000,
+    "rate_cached_nanousd": 400000000,
+    "rate_in_audio_nanousd": 32000000000,
+    "rate_in_image_nanousd": 5000000000,
+    "rate_in_nanousd": 4000000000,
+    "rate_out_audio_nanousd": 64000000000,
+    "rate_out_nanousd": 24000000000
+   },
+   "source": {
+    "url": "https://developers.openai.com/api/docs/pricing",
+    "read_at": "2026-12-19"
+   },
+   "note": "Text token prices are the bare rates. Audio $32.00 in / $64.00 out / $0.40 cached and image input $5.00 / $0.50 cached per 1M tokens, now as format 2 modality rates."
+  },
+  {
+   "provider": "openai",
+   "model": "gpt-realtime-2.1-mini",
+   "type": "chat",
+   "lines": {
+    "rate_cached_audio_nanousd": 300000000,
+    "rate_cached_image_nanousd": 80000000,
+    "rate_cached_nanousd": 60000000,
+    "rate_in_audio_nanousd": 10000000000,
+    "rate_in_image_nanousd": 800000000,
+    "rate_in_nanousd": 600000000,
+    "rate_out_audio_nanousd": 20000000000,
+    "rate_out_nanousd": 2400000000
+   },
+   "source": {
+    "url": "https://developers.openai.com/api/docs/pricing",
+    "read_at": "2026-12-19"
+   },
+   "note": "Text token prices are the bare rates. Audio $10.00 in / $20.00 out / $0.30 cached and image input $0.80 / $0.08 cached per 1M tokens, now as format 2 modality rates."
+  },
+  {
+   "provider": "openai",
+   "model": "gpt-realtime-mini",
+   "type": "chat",
+   "lines": {
+    "rate_cached_audio_nanousd": 300000000,
+    "rate_cached_image_nanousd": 80000000,
+    "rate_cached_nanousd": 60000000,
+    "rate_in_audio_nanousd": 10000000000,
+    "rate_in_image_nanousd": 800000000,
+    "rate_in_nanousd": 600000000,
+    "rate_out_audio_nanousd": 20000000000,
+    "rate_out_nanousd": 2400000000
+   },
+   "source": {
+    "url": "https://developers.openai.com/api/docs/pricing",
+    "read_at": "2026-12-19"
+   },
+   "note": "Text token prices are the bare rates. Audio $10.00 in / $20.00 out / $0.30 cached and image input $0.80 / $0.08 cached per 1M tokens, now as format 2 modality rates."
+  },
+  {
+   "provider": "openai",
+   "model": "gpt-realtime-translate",
+   "type": "stt",
+   "lines": {
+    "price_audio_minute_nanousd": 34000000
+   },
+   "source": {
+    "url": "https://developers.openai.com/api/docs/pricing",
+    "read_at": "2026-11-16"
+   }
+  },
+  {
+   "provider": "openai",
+   "model": "gpt-realtime-whisper",
+   "type": "stt",
+   "lines": {
+    "price_audio_minute_nanousd": 17000000
+   },
+   "source": {
+    "url": "https://developers.openai.com/api/docs/pricing",
+    "read_at": "2026-11-16"
+   }
+  },
+  {
+   "provider": "openai",
+   "model": "gpt-rosalind-discovery",
+   "type": "chat",
+   "lines": {
+    "rate_cached_nanousd": 500000000,
+    "rate_in_nanousd": 5000000000,
+    "rate_out_nanousd": 25000000000
+   },
+   "source": {
+    "url": "https://developers.openai.com/api/docs/pricing",
+    "read_at": "2026-11-19"
+   },
+   "note": "OpenAI Trusted Access model (Rosalind); access-restricted. Page shows no long-context price (\"-\")."
+  },
+  {
+   "provider": "openai",
+   "model": "gpt-rosalind-research",
+   "type": "chat",
+   "lines": {
+    "rate_cached_nanousd": 500000000,
+    "rate_in_nanousd": 5000000000,
+    "rate_out_nanousd": 25000000000
+   },
+   "source": {
+    "url": "https://developers.openai.com/api/docs/pricing",
+    "read_at": "2026-11-19"
+   },
+   "note": "OpenAI Trusted Access model (Rosalind); access-restricted. Page shows no long-context price (\"-\")."
+  },
+  {
+   "provider": "openai",
+   "model": "gpt-transcribe",
+   "type": "stt",
+   "lines": {
+    "price_audio_minute_nanousd": 4500000
+   },
+   "source": {
+    "url": "https://developers.openai.com/api/docs/pricing",
+    "read_at": "2026-11-16"
+   }
+  },
+  {
+   "provider": "openai",
+   "model": "omni-moderation-latest",
+   "aliases": [
+    "omni-moderation-2024-09-26"
+   ],
+   "type": "moderation",
+   "lines": {
+    "rate_in_nanousd": 0,
+    "rate_out_nanousd": 0
+   },
+   "source": {
+    "url": "https://developers.openai.com/api/docs/pricing",
+    "read_at": "2026-11-16"
+   },
+   "note": "Free."
+  },
+  {
+   "provider": "openai",
+   "model": "text-embedding-3-large",
+   "type": "embedding",
+   "context_window": 8191,
+   "lines": {
+    "rate_in_nanousd": 130000000,
+    "rate_out_nanousd": 0
+   },
+   "source": {
+    "url": "https://developers.openai.com/api/docs/pricing",
+    "read_at": "2026-11-16"
+   }
+  },
+  {
+   "provider": "openai",
+   "model": "text-embedding-3-small",
+   "type": "embedding",
+   "context_window": 8191,
+   "lines": {
+    "rate_in_nanousd": 20000000,
+    "rate_out_nanousd": 0
+   },
+   "source": {
+    "url": "https://developers.openai.com/api/docs/pricing",
+    "read_at": "2026-11-16"
+   }
+  },
+  {
+   "provider": "openai",
+   "model": "text-embedding-ada-002",
+   "type": "embedding",
+   "context_window": 8191,
+   "lines": {
+    "rate_in_nanousd": 100000000,
+    "rate_out_nanousd": 0
+   },
+   "source": {
+    "url": "https://developers.openai.com/api/docs/pricing",
+    "read_at": "2026-11-16"
+   }
+  },
+  {
+   "provider": "openai",
+   "model": "tts-1",
+   "aliases": [
+    "tts-1-1106"
+   ],
+   "type": "tts",
+   "lines": {
+    "price_mchar_nanousd": 15000000000
+   },
+   "source": {
+    "url": "https://developers.openai.com/api/docs/pricing",
+    "read_at": "2026-11-16"
+   }
+  },
+  {
+   "provider": "openai",
+   "model": "tts-1-hd",
+   "aliases": [
+    "tts-1-hd-1106"
+   ],
+   "type": "tts",
+   "lines": {
+    "price_mchar_nanousd": 30000000000
+   },
+   "source": {
+    "url": "https://developers.openai.com/api/docs/pricing",
+    "read_at": "2026-11-16"
+   }
+  },
+  {
+   "provider": "openai",
+   "model": "whisper-1",
+   "type": "stt",
+   "lines": {
+    "price_audio_minute_nanousd": 6000000
+   },
+   "source": {
+    "url": "https://developers.openai.com/api/docs/pricing",
+    "read_at": "2026-11-16"
+   }
+  },
+  {
+   "provider": "together",
+   "model": "MiniMaxAI/MiniMax-M3.1-Flash",
+   "type": "chat",
+   "lines": {
+    "rate_cached_nanousd": 15000000,
+    "rate_in_nanousd": 150000000,
+    "rate_out_nanousd": 600000000
+   },
+   "source": {
+    "url": "https://docs.together.ai/docs/serverless/models",
+    "read_at": "2026-11-19"
+   }
+  },
+  {
+   "provider": "together",
+   "model": "Prism-ML/Ternary-Bonsai-27B",
+   "type": "chat",
+   "lines": {
+    "rate_in_nanousd": 0,
+    "rate_out_nanousd": 0
+   },
+   "source": {
+    "url": "https://docs.together.ai/docs/serverless/models",
+    "read_at": "2026-11-19"
+   },
+   "note": "Listed as Free."
+  },
+  {
+   "provider": "together",
+   "model": "Qwen/Qwen3-TTS-12Hz-1.7B",
+   "type": "tts",
+   "lines": {
+    "price_mchar_nanousd": 20000000000
+   },
+   "source": {
+    "url": "https://docs.together.ai/docs/serverless/models",
+    "read_at": "2026-11-19"
+   }
+  },
+  {
+   "provider": "together",
+   "model": "Qwen/Qwen3.5-9B",
+   "type": "chat",
+   "lines": {
+    "rate_in_nanousd": 170000000,
+    "rate_out_nanousd": 250000000
+   },
+   "source": {
+    "url": "https://docs.together.ai/docs/serverless/models",
+    "read_at": "2026-11-06"
+   }
+  },
+  {
+   "provider": "together",
+   "model": "Qwen/Qwen3.6-Plus",
+   "type": "chat",
+   "lines": {
+    "rate_in_nanousd": 500000000,
+    "rate_out_nanousd": 3000000000
+   },
+   "source": {
+    "url": "https://docs.together.ai/docs/serverless/models",
+    "read_at": "2026-11-19"
+   }
+  },
+  {
+   "provider": "together",
+   "model": "Qwen/Qwen3.7-Max",
+   "type": "chat",
+   "lines": {
+    "rate_cached_nanousd": 500000000,
+    "rate_in_nanousd": 2500000000,
+    "rate_out_nanousd": 7500000000
+   },
+   "source": {
+    "url": "https://docs.together.ai/docs/serverless/models",
+    "read_at": "2026-11-19"
+   }
+  },
+  {
+   "provider": "together",
+   "model": "Qwen/Qwen3.7-Plus",
+   "type": "chat",
+   "lines": {
+    "rate_in_nanousd": 320000000,
+    "rate_out_nanousd": 1280000000
+   },
+   "source": {
+    "url": "https://docs.together.ai/docs/serverless/models",
+    "read_at": "2026-11-19"
+   }
+  },
+  {
+   "provider": "together",
+   "model": "Qwen/Qwen3.8-Flash",
+   "type": "chat",
+   "lines": {
+    "rate_in_nanousd": 150000000,
+    "rate_out_nanousd": 470000000
+   },
+   "source": {
+    "url": "https://docs.together.ai/docs/serverless/models",
+    "read_at": "2026-11-19"
+   }
+  },
+  {
+   "provider": "together",
+   "model": "Qwen/Qwen4-Max",
+   "type": "chat",
+   "context_window": 1000000,
+   "lines": {
+    "rate_cached_nanousd": 75000000,
+    "rate_in_nanousd": 1500000000,
+    "rate_out_nanousd": 4500000000
+   },
+   "source": {
+    "url": "https://docs.together.ai/docs/serverless/models",
+    "read_at": "2026-11-27"
+   }
+  },
+  {
+   "provider": "together",
+   "model": "cartesia/sonic",
+   "type": "tts",
+   "lines": {
+    "price_mchar_nanousd": 65000000000
+   },
+   "source": {
+    "url": "https://docs.together.ai/docs/serverless/models",
+    "read_at": "2026-11-19"
+   }
+  },
+  {
+   "provider": "together",
+   "model": "cartesia/sonic-2",
+   "type": "tts",
+   "lines": {
+    "price_mchar_nanousd": 65000000000
+   },
+   "source": {
+    "url": "https://docs.together.ai/docs/serverless/models",
+    "read_at": "2026-11-19"
+   }
+  },
+  {
+   "provider": "together",
+   "model": "cartesia/sonic-3",
+   "type": "tts",
+   "lines": {
+    "price_mchar_nanousd": 65000000000
+   },
+   "source": {
+    "url": "https://docs.together.ai/docs/serverless/models",
+    "read_at": "2026-11-06"
+   }
+  },
+  {
+   "provider": "together",
+   "model": "deepseek-ai/DeepSeek-V4.1-Flash",
+   "type": "chat",
+   "lines": {
+    "rate_cached_nanousd": 6000000,
+    "rate_in_nanousd": 300000000,
+    "rate_out_nanousd": 1200000000
+   },
+   "source": {
+    "url": "https://docs.together.ai/docs/serverless/models",
+    "read_at": "2026-11-06"
+   }
+  },
+  {
+   "provider": "together",
+   "model": "deepseek-ai/DeepSeek-V4.1-Flash-1017",
+   "type": "chat",
+   "lines": {
+    "rate_cached_nanousd": 6000000,
+    "rate_in_nanousd": 300000000,
+    "rate_out_nanousd": 1200000000
+   },
+   "source": {
+    "url": "https://docs.together.ai/docs/serverless/models",
+    "read_at": "2026-11-19"
+   }
+  },
+  {
+   "provider": "together",
+   "model": "deepseek-ai/DeepSeek-V4.1-Flash-1017-fast",
+   "type": "chat",
+   "lines": {
+    "rate_cached_nanousd": 12000000,
+    "rate_in_nanousd": 600000000,
+    "rate_out_nanousd": 2400000000
+   },
+   "source": {
+    "url": "https://docs.together.ai/docs/serverless/models",
+    "read_at": "2026-11-24"
+   }
+  },
+  {
+   "provider": "together",
+   "model": "deepseek-ai/DeepSeek-V4.1-Flash-1017-spot",
+   "type": "chat",
+   "lines": {
+    "rate_cached_nanousd": 4000000,
+    "rate_in_nanousd": 200000000,
+    "rate_out_nanousd": 800000000
+   },
+   "source": {
+    "url": "https://docs.together.ai/docs/serverless/models",
+    "read_at": "2026-12-19"
+   },
+   "note": "Spot variant with its own API model string."
+  },
+  {
+   "provider": "together",
+   "model": "deepseek-ai/DeepSeek-V4.1-Flash-1214",
+   "type": "chat",
+   "lines": {
+    "rate_cached_nanousd": 4800000,
+    "rate_in_nanousd": 240000000,
+    "rate_out_nanousd": 960000000
+   },
+   "source": {
+    "url": "https://docs.together.ai/docs/serverless/models",
+    "read_at": "2026-12-16"
+   }
+  },
+  {
+   "provider": "together",
+   "model": "deepseek-ai/DeepSeek-V4.1-Flash-1214-fast",
+   "type": "chat",
+   "lines": {
+    "rate_cached_nanousd": 9600000,
+    "rate_in_nanousd": 480000000,
+    "rate_out_nanousd": 1920000000
+   },
+   "source": {
+    "url": "https://docs.together.ai/docs/serverless/models",
+    "read_at": "2026-12-18"
+   }
+  },
+  {
+   "provider": "together",
+   "model": "deepseek-ai/DeepSeek-V4.1-Flash-1214-spot",
+   "type": "chat",
+   "lines": {
+    "rate_cached_nanousd": 1500000,
+    "rate_in_nanousd": 75000000,
+    "rate_out_nanousd": 300000000
+   },
+   "source": {
+    "url": "https://docs.together.ai/docs/serverless/models",
+    "read_at": "2026-12-31"
+   },
+   "note": "Spot variant with its own API model string. Input $0.075 / cached input $0.0015 / output $0.30 per 1M tokens."
+  },
+  {
+   "provider": "together",
+   "model": "elorian-labs/glimpse-1.0",
+   "type": "chat",
+   "lines": {
+    "rate_cached_nanousd": 60000000,
+    "rate_in_nanousd": 600000000,
+    "rate_out_nanousd": 3000000000
+   },
+   "source": {
+    "url": "https://docs.together.ai/docs/serverless/models",
+    "read_at": "2026-11-19"
+   }
+  },
+  {
+   "provider": "together",
+   "model": "hexgrad/Kokoro-82M",
+   "type": "tts",
+   "lines": {
+    "price_mchar_nanousd": 4000000000
+   },
+   "source": {
+    "url": "https://docs.together.ai/docs/serverless/models",
+    "read_at": "2026-11-06"
+   }
+  },
+  {
+   "provider": "together",
+   "model": "meta-models/Muse-Glimmer-30B",
+   "type": "chat",
+   "lines": {
+    "rate_cached_nanousd": 40000000,
+    "rate_in_nanousd": 350000000,
+    "rate_out_nanousd": 1500000000
+   },
+   "source": {
+    "url": "https://docs.together.ai/docs/serverless/models",
+    "read_at": "2026-11-19"
+   }
+  },
+  {
+   "provider": "together",
+   "model": "meta-models/Muse-Spark-Open-816B-A42B",
+   "type": "chat",
+   "lines": {
+    "rate_cached_nanousd": 150000000,
+    "rate_in_nanousd": 1250000000,
+    "rate_out_nanousd": 4250000000
+   },
+   "source": {
+    "url": "https://docs.together.ai/docs/serverless/models",
+    "read_at": "2026-11-19"
+   }
+  },
+  {
+   "provider": "together",
+   "model": "moonshotai/Kimi-K3",
+   "type": "chat",
+   "lines": {
+    "rate_cached_nanousd": 300000000,
+    "rate_in_nanousd": 3000000000,
+    "rate_out_nanousd": 15000000000
+   },
+   "source": {
+    "url": "https://docs.together.ai/docs/serverless/models",
+    "read_at": "2026-11-06"
+   }
+  },
+  {
+   "provider": "together",
+   "model": "moonshotai/Kimi-K3.1-Pro",
+   "type": "chat",
+   "lines": {
+    "rate_cached_nanousd": 200000000,
+    "rate_in_nanousd": 2000000000,
+    "rate_out_nanousd": 10000000000
+   },
+   "source": {
+    "url": "https://docs.together.ai/docs/serverless/models",
+    "read_at": "2026-11-19"
+   }
+  },
+  {
+   "provider": "together",
+   "model": "nvidia/NVIDIA-Nemotron-3.5-Super-VL",
+   "type": "chat",
+   "lines": {
+    "rate_cached_nanousd": 20000000,
+    "rate_in_nanousd": 150000000,
+    "rate_out_nanousd": 500000000
+   },
+   "source": {
+    "url": "https://docs.together.ai/docs/serverless/models",
+    "read_at": "2026-11-19"
+   }
+  },
+  {
+   "provider": "together",
+   "model": "nvidia/nemotron-3-asr-streaming-0.6b",
+   "type": "stt",
+   "lines": {
+    "price_audio_minute_nanousd": 4500000
+   },
+   "source": {
+    "url": "https://docs.together.ai/docs/serverless/models",
+    "read_at": "2026-11-23"
+   },
+   "note": "Realtime only (Together lists this model as \"$0.0045 per audio min (realtime only)\")."
+  },
+  {
+   "provider": "together",
+   "model": "nvidia/nemotron-3.5-asr-streaming-0.6b",
+   "type": "stt",
+   "lines": {
+    "price_audio_minute_nanousd": 4500000
+   },
+   "source": {
+    "url": "https://docs.together.ai/docs/serverless/models",
+    "read_at": "2026-11-23"
+   },
+   "note": "Realtime only (Together lists this model as \"$0.0045 per audio min (realtime only)\")."
+  },
+  {
+   "provider": "together",
+   "model": "nvidia/parakeet-tdt-0.6b-v3",
+   "type": "stt",
+   "lines": {
+    "price_audio_minute_nanousd": 1500000
+   },
+   "source": {
+    "url": "https://docs.together.ai/docs/serverless/models",
+    "read_at": "2026-11-19"
+   }
+  },
+  {
+   "provider": "together",
+   "model": "openai/whisper-large-v3",
+   "type": "stt",
+   "lines": {
+    "price_audio_minute_nanousd": 1500000
+   },
+   "source": {
+    "url": "https://docs.together.ai/docs/serverless/models",
+    "read_at": "2026-11-06"
+   }
+  },
+  {
+   "provider": "together",
+   "model": "reflection/Beam-1.0-501B-A23B",
+   "type": "chat",
+   "lines": {
+    "rate_cached_nanousd": 40000000,
+    "rate_in_nanousd": 400000000,
+    "rate_out_nanousd": 1200000000
+   },
+   "source": {
+    "url": "https://docs.together.ai/docs/serverless/models",
+    "read_at": "2026-11-19"
+   }
+  },
+  {
+   "provider": "together",
+   "model": "ricursive-ai/Ripple-65B-Preview",
+   "type": "chat",
+   "lines": {
+    "rate_cached_nanousd": 20000000,
+    "rate_in_nanousd": 200000000,
+    "rate_out_nanousd": 600000000
+   },
+   "source": {
+    "url": "https://docs.together.ai/docs/serverless/models",
+    "read_at": "2026-11-19"
+   }
+  },
+  {
+   "provider": "together",
+   "model": "stepfun-ai/Step-5",
+   "type": "chat",
+   "lines": {
+    "rate_cached_nanousd": 100000000,
+    "rate_in_nanousd": 1000000000,
+    "rate_out_nanousd": 2700000000
+   },
+   "source": {
+    "url": "https://docs.together.ai/docs/serverless/models",
+    "read_at": "2026-12-04"
+   }
+  },
+  {
+   "provider": "together",
+   "model": "tencent/Hy4",
+   "type": "chat",
+   "context_window": 1048576,
+   "lines": {
+    "rate_cached_nanousd": 42000000,
+    "rate_in_nanousd": 834000000,
+    "rate_out_nanousd": 2501000000
+   },
+   "source": {
+    "url": "https://docs.together.ai/docs/serverless/models",
+    "read_at": "2026-11-20"
+   }
+  },
+  {
+   "provider": "together",
+   "model": "thinkingmachines/Inkling-2-Small",
+   "type": "chat",
+   "lines": {
+    "rate_cached_nanousd": 30000000,
+    "rate_in_nanousd": 300000000,
+    "rate_out_nanousd": 1000000000
+   },
+   "source": {
+    "url": "https://docs.together.ai/docs/serverless/models",
+    "read_at": "2026-11-19"
+   }
+  },
+  {
+   "provider": "together",
+   "model": "zai-org/GLM-5.2",
+   "type": "chat",
+   "lines": {
+    "rate_cached_nanousd": 260000000,
+    "rate_in_nanousd": 1400000000,
+    "rate_out_nanousd": 4400000000
+   },
+   "source": {
+    "url": "https://docs.together.ai/docs/serverless/models",
+    "read_at": "2026-11-19"
+   }
+  },
+  {
+   "provider": "together",
+   "model": "zai-org/GLM-5.3",
+   "type": "chat",
+   "lines": {
+    "rate_cached_nanousd": 234000000,
+    "rate_in_nanousd": 1260000000,
+    "rate_out_nanousd": 3960000000
+   },
+   "source": {
+    "url": "https://docs.together.ai/docs/serverless/models",
+    "read_at": "2026-12-11"
+   }
+  },
+  {
+   "provider": "together",
+   "model": "zai-org/GLM-5.3-Flash",
+   "type": "chat",
+   "lines": {
+    "rate_cached_nanousd": 30000000,
+    "rate_in_nanousd": 150000000,
+    "rate_out_nanousd": 500000000
+   },
+   "source": {
+    "url": "https://docs.together.ai/docs/serverless/models",
+    "read_at": "2026-11-19"
+   }
+  },
+  {
+   "provider": "xai",
+   "model": "grok-4.20-0309-non-reasoning",
+   "type": "chat",
+   "context_window": 1000000,
+   "lines": {
+    "rate_cached_nanousd": 200000000,
+    "rate_cached_nanousd@prompt_over=199999": 400000000,
+    "rate_in_nanousd": 1250000000,
+    "rate_in_nanousd@prompt_over=199999": 2500000000,
+    "rate_out_nanousd": 2500000000,
+    "rate_out_nanousd@prompt_over=199999": 5000000000
+   },
+   "source": {
+    "url": "https://docs.x.ai/developers/pricing",
+    "read_at": "2026-11-16"
+   },
+   "note": "Long-context prices apply once the prompt reaches 200,000 tokens."
+  },
+  {
+   "provider": "xai",
+   "model": "grok-4.20-0309-reasoning",
+   "type": "chat",
+   "context_window": 1000000,
+   "lines": {
+    "rate_cached_nanousd": 200000000,
+    "rate_cached_nanousd@prompt_over=199999": 400000000,
+    "rate_in_nanousd": 1250000000,
+    "rate_in_nanousd@prompt_over=199999": 2500000000,
+    "rate_out_nanousd": 2500000000,
+    "rate_out_nanousd@prompt_over=199999": 5000000000
+   },
+   "source": {
+    "url": "https://docs.x.ai/developers/pricing",
+    "read_at": "2026-11-16"
+   },
+   "note": "Long-context prices apply once the prompt reaches 200,000 tokens."
+  },
+  {
+   "provider": "xai",
+   "model": "grok-4.20-multi-agent-0309",
+   "type": "chat",
+   "context_window": 1000000,
+   "lines": {
+    "rate_cached_nanousd": 200000000,
+    "rate_cached_nanousd@prompt_over=199999": 400000000,
+    "rate_in_nanousd": 1250000000,
+    "rate_in_nanousd@prompt_over=199999": 2500000000,
+    "rate_out_nanousd": 2500000000,
+    "rate_out_nanousd@prompt_over=199999": 5000000000
+   },
+   "source": {
+    "url": "https://docs.x.ai/developers/pricing",
+    "read_at": "2026-11-16"
+   },
+   "note": "Long-context prices apply once the prompt reaches 200,000 tokens."
+  },
+  {
+   "provider": "xai",
+   "model": "grok-4.3",
+   "type": "chat",
+   "context_window": 1000000,
+   "lines": {
+    "rate_cached_nanousd": 200000000,
+    "rate_cached_nanousd@prompt_over=199999": 400000000,
+    "rate_in_nanousd": 1250000000,
+    "rate_in_nanousd@prompt_over=199999": 2500000000,
+    "rate_out_nanousd": 2500000000,
+    "rate_out_nanousd@prompt_over=199999": 5000000000
+   },
+   "source": {
+    "url": "https://docs.x.ai/developers/pricing",
+    "read_at": "2026-11-16"
+   },
+   "note": "Long-context prices apply once the prompt reaches 200,000 tokens."
+  },
+  {
+   "provider": "xai",
+   "model": "grok-4.5",
+   "type": "chat",
+   "context_window": 500000,
+   "lines": {
+    "rate_cached_nanousd": 300000000,
+    "rate_cached_nanousd@prompt_over=199999": 600000000,
+    "rate_in_nanousd": 2000000000,
+    "rate_in_nanousd@prompt_over=199999": 4000000000,
+    "rate_out_nanousd": 6000000000,
+    "rate_out_nanousd@prompt_over=199999": 12000000000
+   },
+   "source": {
+    "url": "https://docs.x.ai/developers/pricing",
+    "read_at": "2026-11-16"
+   },
+   "note": "Long-context prices apply once the prompt reaches 200,000 tokens."
+  },
+  {
+   "provider": "xai",
+   "model": "grok-4.6",
+   "type": "chat",
+   "context_window": 500000,
+   "lines": {
+    "rate_cached_nanousd": 500000000,
+    "rate_cached_nanousd@prompt_over=199999": 1000000000,
+    "rate_in_nanousd": 2000000000,
+    "rate_in_nanousd@prompt_over=199999": 4000000000,
+    "rate_out_nanousd": 6000000000,
+    "rate_out_nanousd@prompt_over=199999": 12000000000
+   },
+   "source": {
+    "url": "https://docs.x.ai/developers/pricing",
+    "read_at": "2026-11-16"
+   },
+   "note": "Long-context prices apply once the prompt reaches 200,000 tokens."
+  },
+  {
+   "provider": "xai",
+   "model": "grok-4.7",
+   "type": "chat",
+   "context_window": 500000,
+   "lines": {
+    "rate_cached_nanousd": 500000000,
+    "rate_cached_nanousd@prompt_over=199999": 1000000000,
+    "rate_in_nanousd": 2000000000,
+    "rate_in_nanousd@prompt_over=199999": 4000000000,
+    "rate_out_nanousd": 6000000000,
+    "rate_out_nanousd@prompt_over=199999": 12000000000
+   },
+   "source": {
+    "url": "https://docs.x.ai/developers/pricing",
+    "read_at": "2026-11-16"
+   },
+   "note": "Long-context prices apply once the prompt reaches 200,000 tokens."
+  },
+  {
+   "provider": "xai",
+   "model": "grok-imagine-image",
+   "type": "image",
+   "lines": {
+    "price_image_nanousd": 20000000
+   },
+   "source": {
+    "url": "https://docs.x.ai/developers/pricing",
+    "read_at": "2026-11-16"
+   },
+   "note": "1K and 2K output cost the same. Image inputs add $0.002 per image."
+  },
+  {
+   "provider": "xai",
+   "model": "grok-imagine-image-2.0",
+   "type": "image",
+   "lines": {
+    "price_image_nanousd@quality=low,resolution=1.5k": 50000000,
+    "price_image_nanousd@quality=low,resolution=1k": 40000000,
+    "price_image_nanousd@quality=low,resolution=2k": 60000000,
+    "price_image_nanousd@quality=medium,resolution=1.5k": 70000000,
+    "price_image_nanousd@quality=medium,resolution=1k": 60000000,
+    "price_image_nanousd@quality=medium,resolution=2k": 80000000
+   },
+   "source": {
+    "url": "https://docs.x.ai/developers/pricing",
+    "read_at": "2026-11-16"
+   },
+   "note": "Image inputs (edits) add $0.01 per image."
+  },
+  {
+   "provider": "xai",
+   "model": "grok-imagine-video",
+   "type": "video",
+   "lines": {
+    "price_video_second_nanousd@resolution=480p": 50000000,
+    "price_video_second_nanousd@resolution=720p": 70000000
+   },
+   "source": {
+    "url": "https://docs.x.ai/developers/pricing",
+    "read_at": "2026-11-16"
+   },
+   "note": "Per second of output by resolution. Image inputs add $0.01 per image."
+  },
+  {
+   "provider": "xai",
+   "model": "grok-imagine-video-1.5",
+   "type": "video",
+   "lines": {
+    "price_video_second_nanousd@resolution=1080p": 250000000,
+    "price_video_second_nanousd@resolution=480p": 80000000,
+    "price_video_second_nanousd@resolution=720p": 140000000
+   },
+   "source": {
+    "url": "https://docs.x.ai/developers/pricing",
+    "read_at": "2026-11-16"
+   },
+   "note": "Per second of output by resolution. Image inputs add $0.01 per image."
+  },
+  {
+   "provider": "xai",
+   "model": "grok-imagine-video-1.5-lite",
+   "type": "video",
+   "lines": {
+    "price_video_second_nanousd@resolution=1080p": 140000000,
+    "price_video_second_nanousd@resolution=480p": 20000000,
+    "price_video_second_nanousd@resolution=720p": 30000000
+   },
+   "source": {
+    "url": "https://docs.x.ai/developers/pricing",
+    "read_at": "2026-11-16"
+   },
+   "note": "Per second of output by resolution. Image inputs add $0.01 per image."
+  }
+ ],
+ "defaults": [
+  {
+   "provider": "google",
+   "type": "embedding",
+   "lines": {
+    "rate_in_nanousd": 200000000,
+    "rate_out_nanousd": 0
+   },
+   "source": {
+    "url": "https://aistudio.google.com/docs/pricing",
+    "read_at": "2026-11-16"
+   },
+   "note": "Priced as gemini-embedding-2 text input, Google's current embedding model."
+  },
+  {
+   "provider": "mistral",
+   "type": "moderation",
+   "lines": {
+    "rate_in_nanousd": 0,
+    "rate_out_nanousd": 0
+   },
+   "source": {
+    "url": "https://docs.mistral.ai/inference/pricing",
+    "read_at": "2026-11-06"
+   },
+   "note": "Mistral moderation is free."
+  },
+  {
+   "provider": "openai",
+   "type": "embedding",
+   "lines": {
+    "rate_in_nanousd": 20000000,
+    "rate_out_nanousd": 0
+   },
+   "source": {
+    "url": "https://developers.openai.com/api/docs/pricing",
+    "read_at": "2026-11-16"
+   },
+   "note": "Priced as text-embedding-3-small, OpenAI's current general embedding price."
+  },
+  {
+   "provider": "openai",
+   "type": "moderation",
+   "lines": {
+    "rate_in_nanousd": 0,
+    "rate_out_nanousd": 0
+   },
+   "source": {
+    "url": "https://developers.openai.com/api/docs/pricing",
+    "read_at": "2026-11-16"
+   },
+   "note": "OpenAI moderation models are free."
+  },
+  {
+   "provider": "openai",
+   "type": "stt",
+   "lines": {
+    "price_audio_minute_nanousd": 4500000
+   },
+   "source": {
+    "url": "https://developers.openai.com/api/docs/pricing",
+    "read_at": "2026-11-16"
+   },
+   "note": "Priced as gpt-transcribe, OpenAI's current transcription model."
+  },
+  {
+   "provider": "xai",
+   "type": "tts",
+   "lines": {
+    "price_mchar_nanousd": 15000000000
+   },
+   "source": {
+    "url": "https://docs.x.ai/developers/pricing",
+    "read_at": "2026-11-16"
+   },
+   "note": "xAI Text to Speech: $15.00 per 1M characters."
+  }
+ ]
+}

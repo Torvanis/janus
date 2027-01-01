@@ -18,6 +18,36 @@
     },
     {
       "provider": "moonshot",
+      "model": "kimi-k2.7-code",
+      "type": "chat",
+      "lines": {
+        "rate_cached_nanousd": 190000000,
+        "rate_in_nanousd": 950000000,
+        "rate_out_nanousd": 4000000000
+      },
+      "source": {
+        "url": "https://platform.kimi.ai/docs/pricing/chat",
+        "read_at": "2026-11-19"
+      },
+      "note": "Legacy; retiring end of December 2026."
+    },
+    {
+      "provider": "moonshot",
+      "model": "kimi-k2.7-code-highspeed",
+      "type": "chat",
+      "lines": {
+        "rate_cached_nanousd": 380000000,
+        "rate_in_nanousd": 1900000000,
+        "rate_out_nanousd": 8000000000
+      },
+      "source": {
+        "url": "https://platform.kimi.ai/docs/pricing/chat",
+        "read_at": "2026-11-19"
+      },
+      "note": "Legacy; retiring end of December 2026."
+    },
+    {
+      "provider": "moonshot",
       "model": "kimi-k3",
       "type": "chat",
       "lines": {
@@ -62,6 +92,22 @@
       "source": {
         "url": "https://platform.kimi.ai/docs/pricing/chat",
         "read_at": "2026-11-06"
+      }
+    },
+    {
+      "provider": "moonshot",
+      "model": "kimi-k3.2-flash",
+      "type": "chat",
+      "lines": {
+        "rate_cache_write_1h_nanousd": 600000000,
+        "rate_cache_write_5m_nanousd": 300000000,
+        "rate_cached_nanousd": 6000000,
+        "rate_in_nanousd": 300000000,
+        "rate_out_nanousd": 1200000000
+      },
+      "source": {
+        "url": "https://platform.kimi.ai/docs/pricing/chat",
+        "read_at": "2026-12-30"
       }
     }
   ]

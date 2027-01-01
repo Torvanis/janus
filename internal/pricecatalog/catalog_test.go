@@ -83,8 +83,8 @@ func TestEmbeddedCatalogVerifiesWithBuiltInKey(t *testing.T) {
 	}
 }
 
-// The bundled catalog is exactly what the source directory builds: nobody
-// hand-edits catalog.json without its sources (and a re-sign).
+// catalog.json is exactly what the source directory builds, and the same
+// version as the bundled format 2 file: nobody edits one without the other.
 func TestEmbeddedCatalogMatchesSources(t *testing.T) {
 	b, err := pricecatalog.Bundled()
 	if err != nil {

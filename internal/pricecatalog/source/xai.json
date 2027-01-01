@@ -136,25 +136,6 @@
     },
     {
       "provider": "xai",
-      "model": "grok-build-0.1",
-      "type": "chat",
-      "context_window": 256000,
-      "lines": {
-        "rate_in_nanousd": 1000000000,
-        "rate_out_nanousd": 2000000000,
-        "rate_cached_nanousd": 200000000,
-        "rate_in_nanousd@prompt_over=199999": 2000000000,
-        "rate_out_nanousd@prompt_over=199999": 4000000000,
-        "rate_cached_nanousd@prompt_over=199999": 400000000
-      },
-      "source": {
-        "url": "https://docs.x.ai/developers/pricing",
-        "read_at": "2026-11-16"
-      },
-      "note": "Long-context prices apply once the prompt reaches 200,000 tokens."
-    },
-    {
-      "provider": "xai",
       "model": "grok-imagine-image",
       "type": "image",
       "lines": {
