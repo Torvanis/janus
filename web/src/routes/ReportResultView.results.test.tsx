@@ -341,7 +341,8 @@ const file = (over: Partial<ReportExport>): ReportExport => ({
 const downloads = () => screen.getByRole('region', { name: 'Downloads' });
 
 it('creates a file, checks on it every 2 s and then offers the download', async () => {
-  vi.useFakeTimers();
+  // The year is shown only when it is not this one, so the day is fixed.
+  vi.useFakeTimers({ now: new Date('2026-11-24T12:00:00Z') });
   let state: ReportExport[] = [];
   routes = (path) => (path.endsWith('/exports') ? { exports: state, formats: ['pdf', 'xlsx', 'csv', 'json'] } : undefined);
   post.mockImplementation(() => {
