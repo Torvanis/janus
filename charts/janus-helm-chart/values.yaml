@@ -6,7 +6,7 @@ fullnameOverride: ""
 image:
   repository: ghcr.io/torvanis/janus
   tag: "2027.1.1"
-  digest: sha256:3dba2169d7f3fef9ba657985f92c3be762be269aa1cadddd1c11fd107bb824b5
+  digest: sha256:30d4dab4558ad6e3157196bba4f99ce1ee9f7d0242eb629277422b5d32d1a0d8
   pullPolicy: IfNotPresent
 imagePullSecrets: []
 # Loopback evaluation by default. Set an HTTPS origin before remote exposure.
