@@ -119,6 +119,7 @@ func wavReader(r io.Reader) (io.Reader, error) {
 func toCallRate(r io.Reader, rate, channels, bits int, float bool) (io.Reader, error) {
 	ok := bits == 16 || bits == 24 || bits == 32 || (bits == 8 && !float)
 	if rate < 4000 || rate > 192000 || channels < 1 || channels > 8 || !ok || (float && bits != 32) {
+		//lint:ignore ST1005 the text starts with the product name
 		return nil, fmt.Errorf("Janus cannot play this sound in a call (%d Hz, %d channels, %d bits)", rate, channels, bits) //nolint:staticcheck // shown to people
 	}
 	if rate == Rate && channels == 1 && bits == 16 && !float {

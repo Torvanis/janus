@@ -104,6 +104,7 @@ func (d *Dispatcher) deliver(job delivery) {
 	}()
 	for attempt := 1; ; attempt++ {
 		if ctx.Err() != nil {
+			//lint:ignore ST1005 the text starts with the product name
 			d.gaveUp(job, errors.New("Janus stopped before it could be delivered"))
 			return
 		}

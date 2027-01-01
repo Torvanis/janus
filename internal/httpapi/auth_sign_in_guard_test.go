@@ -12,10 +12,10 @@ import (
 	"testing"
 	"time"
 
-	"github.com/torvanis/janus/internal/auth"
-	"github.com/torvanis/janus/internal/store"
 	"github.com/pquerna/otp"
 	"github.com/pquerna/otp/totp"
+	"github.com/torvanis/janus/internal/auth"
+	"github.com/torvanis/janus/internal/store"
 )
 
 // Every password set or checked costs seconds under the race detector, so
