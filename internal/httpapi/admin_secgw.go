@@ -7,6 +7,7 @@ import (
 	"errors"
 	"io"
 	"net/http"
+	"slices"
 	"strconv"
 	"strings"
 	"time"
@@ -136,7 +137,7 @@ func (s *Server) handleCreateSecgwPolicy(w http.ResponseWriter, r *http.Request)
 		writeSecgwError(w, r, err)
 		return
 	}
-	if err := s.requireEnforceLicensed(&p); err != nil {
+	if err := s.requireEnforceLicensed(&p, nil); err != nil {
 		WriteError(w, r, err)
 		return
 	}
@@ -184,7 +185,7 @@ func (s *Server) handleUpdateSecgwPolicy(w http.ResponseWriter, r *http.Request)
 		// and start keeping flagged messages nobody asked to keep.
 		p.Capture.PromptInjectionBodies = existing.Capture.PromptInjectionBodies
 	}
-	if err := s.requireEnforceLicensed(&p); err != nil {
+	if err := s.requireEnforceLicensed(&p, existing); err != nil {
 		WriteError(w, r, err)
 		return
 	}
@@ -231,7 +232,7 @@ func secgwPolicyAudit(p *store.SecgwPolicy) map[string]any {
 	// capture_flagged_messages is the effective setting (an absent stored
 	// value means on): turning the keeping of flagged prompts and replies on
 	// or off is a change the audit trail must show.
-	return map[string]any{"name": p.Name, "enabled": p.Enabled, "mandatory": p.Mandatory, "checks": kinds, "synthetic_refusal": p.SyntheticRefusal,
+	return map[string]any{"name": p.Name, "enabled": p.Enabled, "mandatory": p.Mandatory, "checks": kinds, "synthetic_refusal": p.SyntheticRefusal, "refuse_voice": p.RefuseVoice,
 		"capture_flagged_messages": p.Capture.PromptInjectionBodiesEnabled()}
 }
 
@@ -824,12 +825,22 @@ func writeSecgwError(w http.ResponseWriter, r *http.Request, err error) {
 // requireEnforceLicensed: Community guardrails are observe-only. A policy
 // with any check in redact or block mode needs guardrails_enforce. Policies
 // that already enforce keep working after a downgrade (configured things
-// keep running); only saving a new or changed one is refused.
-func (s *Server) requireEnforceLicensed(p *store.SecgwPolicy) error {
+// keep running), and can be edited as long as no check newly redacts or
+// blocks (before is the stored policy, nil for a new one).
+func (s *Server) requireEnforceLicensed(p, before *store.SecgwPolicy) error {
+	enforces := func(c store.SecgwCheck) bool {
+		return c.Mode == store.SecgwModeRedact || c.Mode == store.SecgwModeBlock
+	}
 	for _, c := range p.Checks {
-		if c.Mode == store.SecgwModeRedact || c.Mode == store.SecgwModeBlock {
-			return s.requireFeature("guardrails_enforce")
+		if !enforces(c) {
+			continue
 		}
+		if before != nil && slices.ContainsFunc(before.Checks, func(b store.SecgwCheck) bool {
+			return b.Kind == c.Kind && enforces(b) && (!p.Enabled || before.Enabled) && (!c.Enabled || b.Enabled)
+		}) {
+			continue
+		}
+		return s.requireFeature("guardrails_enforce")
 	}
 	return nil
 }

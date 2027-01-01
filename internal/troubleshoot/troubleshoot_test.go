@@ -211,6 +211,21 @@ func TestRedactHeaders(t *testing.T) {
 	}
 }
 
+// Captures are downloaded and handed on: whatever the request log masks as a
+// credential is masked in them too. Rate-limit counters are not credentials.
+func TestCapturesMaskWhatTheRequestLogMasks(t *testing.T) {
+	for _, n := range []string{"Authorization", "X-Api-Key", "X-Amz-Security-Token", "Set-Cookie", "Cf-Access-Jwt-Assertion", "Cf-Access-Token", "Cf-Access-Client-Secret", "X-Auth-Token", "X-Forwarded-Access-Token", "X-Goog-Iap-Jwt-Assertion"} {
+		if got := RedactHeaders(http.Header{n: {"FAKE-VALUE"}})[n]; got != "[redacted]" {
+			t.Errorf("%s is stored in a capture as %q", n, got)
+		}
+	}
+	for _, n := range []string{"X-Ratelimit-Remaining-Tokens", "Anthropic-Ratelimit-Tokens-Remaining", "Content-Type"} {
+		if got := RedactHeaders(http.Header{n: {"42"}})[n]; got != "42" {
+			t.Errorf("%s = %q, want its value", n, got)
+		}
+	}
+}
+
 type fakeCipher struct{}
 
 func (fakeCipher) Encrypt(p string) (string, error) { return "enc:" + p, nil }

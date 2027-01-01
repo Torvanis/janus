@@ -4,7 +4,7 @@
  * range each, and what Save sends. Every edition: no license is mocked.
  */
 import { afterEach, describe, expect, it, vi } from 'vitest';
-import { cleanup, render, screen, waitFor, within } from '@testing-library/react';
+import { act, cleanup, render, screen, waitFor, within } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import { MemoryRouter } from 'react-router-dom';
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
@@ -12,7 +12,7 @@ import { api } from '../../lib/api';
 import type { ChildBuiltinText, FamilyDoc } from '../../lib/types';
 import { ToastProvider } from '../../components/ui';
 import { familyVerdict } from '../../lib/familyHealth';
-import { ChildSafetyPage } from './ChildSafety';
+import { CHILD_SAFETY_KEY, ChildSafetyPage, childSearchNote } from './ChildSafety';
 
 vi.mock('../../lib/api', async (importOriginal) => {
   const actual = await importOriginal<typeof import('../../lib/api')>();
@@ -106,7 +106,7 @@ function mount(d: FamilyDoc) {
     throw new Error(`unexpected GET ${path}`);
   });
   const qc = new QueryClient({ defaultOptions: { queries: { retry: false } } });
-  return render(
+  render(
     <QueryClientProvider client={qc}>
       <ToastProvider>
         <MemoryRouter>
@@ -115,6 +115,7 @@ function mount(d: FamilyDoc) {
       </ToastProvider>
     </QueryClientProvider>,
   );
+  return { client: qc };
 }
 
 afterEach(() => {
@@ -223,6 +224,89 @@ describe('Child Safety page', () => {
     expect(Object.keys(strict.categories).sort()).toEqual([...SLUGS].sort());
   });
 
+  const withOwnRange = () => {
+    const d = doc();
+    d.family.profiles.push({ id: 'cs_own', name: 'Our own', builtin: false, categories: {}, blocked_models: [] });
+    d.family.assignments = [
+      { scope_type: 'user', scope_id: 'kid-1', profile_id: 'cs_own', name: 'Kid One' },
+      { scope_type: 'team', scope_id: 'team-1', profile_id: 'cs_own', name: 'Class B' },
+      { scope_type: 'user', scope_id: 'kid-2', profile_id: 'cs_teens', name: 'Kid Two' },
+    ];
+    return d;
+  };
+
+  it('asks where the children go before it deletes their age range, the strictest range preselected', async () => {
+    const user = userEvent.setup();
+    mocked.put.mockResolvedValue(doc() as never);
+    mount(withOwnRange());
+    await screen.findByTestId('family-verdict');
+    await user.selectOptions(screen.getByLabelText('Age range to add them to'), 'cs_own');
+    await user.click(screen.getByRole('tab', { name: 'Our own' }));
+    await user.click(screen.getByRole('button', { name: 'Delete range' }));
+    const dialog = screen.getByRole('dialog', { name: 'Delete the age range Our own?' });
+    const names = within(within(dialog).getByRole('list', { name: 'Children in this range' })).getAllByRole('listitem');
+    expect(names.map((n) => n.textContent)).toEqual(['Kid One', 'Class B (group)']);
+    const to = within(dialog).getByLabelText('Move them to') as HTMLSelectElement;
+    expect(to.value).toBe('cs_little');
+    expect([...to.options].map((o) => o.value)).toEqual(['cs_little', 'cs_kids', 'cs_teens']);
+
+    // Cancel changes nothing.
+    await user.click(within(dialog).getByRole('button', { name: 'Cancel' }));
+    expect(screen.queryByRole('dialog')).toBeNull();
+    expect((screen.getByLabelText('Age range for Kid One') as HTMLSelectElement).value).toBe('cs_own');
+
+    await user.click(screen.getByRole('button', { name: 'Delete range' }));
+    await user.selectOptions(screen.getByLabelText('Move them to'), 'cs_kids');
+    await user.click(screen.getByRole('button', { name: 'Move and delete' }));
+    expect(screen.queryByRole('tab', { name: 'Our own' })).toBeNull();
+    expect((screen.getByLabelText('Age range for Kid One') as HTMLSelectElement).value).toBe('cs_kids');
+    // The box to add children no longer holds the deleted range.
+    expect((screen.getByLabelText('Age range to add them to') as HTMLSelectElement).value).toBe('cs_kids');
+
+    await user.click(screen.getAllByRole('button', { name: 'Save' })[0]!);
+    await waitFor(() => expect(mocked.put).toHaveBeenCalled());
+    const [, body] = mocked.put.mock.calls[0] as [string, FamilyDoc['family']];
+    expect(body.profiles.map((p) => p.id)).toEqual(['cs_little', 'cs_kids', 'cs_teens']);
+    expect(body.assignments.map((a) => [a.scope_id, a.profile_id])).toEqual([
+      ['kid-1', 'cs_kids'],
+      ['team-1', 'cs_kids'],
+      ['kid-2', 'cs_teens'],
+    ]);
+  });
+
+  it('adds the next child to a range that exists after the picked one was deleted', async () => {
+    const user = userEvent.setup();
+    mocked.put.mockResolvedValue(doc() as never);
+    mount(doc());
+    await screen.findByTestId('family-verdict');
+    await user.click(screen.getByRole('button', { name: 'Copy to a new range' }));
+    await user.selectOptions(screen.getByLabelText('Age range to add them to'), 'Kids (9-12) (copy)');
+    // Nobody is in it, so it goes without a question.
+    await user.click(screen.getByRole('button', { name: 'Delete range' }));
+    expect(screen.queryByRole('dialog')).toBeNull();
+    await user.click(screen.getByRole('button', { name: 'Remove Kid One' }));
+    await user.type(screen.getByLabelText('Children to add'), 'Kid');
+    await user.click(await screen.findByRole('option', { name: /Kid One/ }));
+    await user.click(screen.getByRole('button', { name: 'Add' }));
+    await user.click(screen.getAllByRole('button', { name: 'Save' })[0]!);
+    await waitFor(() => expect(mocked.put).toHaveBeenCalled());
+    const [, body] = mocked.put.mock.calls[0] as [string, FamilyDoc['family']];
+    expect(body.assignments).toEqual([{ scope_type: 'user', scope_id: 'kid-1', profile_id: 'cs_kids' }]);
+  });
+
+  it('names a child whose removal is not saved yet when their age range is deleted', async () => {
+    const user = userEvent.setup();
+    mount(withOwnRange());
+    await screen.findByTestId('family-verdict');
+    await user.click(screen.getByRole('button', { name: 'Remove Kid One' }));
+    await user.click(screen.getByRole('button', { name: 'Remove Class B' }));
+    await user.click(screen.getByRole('tab', { name: 'Our own' }));
+    await user.click(screen.getByRole('button', { name: 'Delete range' }));
+    expect(screen.getByRole('list', { name: 'Children in this range' }).textContent).toContain('Kid One removed from the list');
+    await user.click(screen.getByRole('button', { name: 'Move and delete' }));
+    expect((screen.getByLabelText('Age range for Kid One') as HTMLSelectElement).value).toBe('cs_little');
+  });
+
   it('shows blocked models by name and saves their ids, so a rename keeps the block', async () => {
     const user = userEvent.setup();
     const d = doc();
@@ -246,7 +330,7 @@ describe('Child Safety page', () => {
     mocked.put.mockResolvedValue(doc() as never);
     mount(doc());
     await screen.findByTestId('family-verdict');
-    for (const label of ['Make pictures', 'Make videos', 'Make music', 'Turn speech into text']) {
+    for (const label of ['Make pictures', 'Make videos', 'Make music', 'Turn speech into text', 'Talk in live voice calls']) {
       expect((screen.getByRole('checkbox', { name: label }) as HTMLInputElement).checked).toBe(false);
     }
     await user.click(screen.getByRole('checkbox', { name: 'Make pictures' }));
@@ -259,12 +343,121 @@ describe('Child Safety page', () => {
       video: false,
       music: false,
       transcription: true,
+      voice: false,
+      provider_search: false,
     });
     expect(body.profiles.find((p) => p.id === 'cs_teens')!.media).toEqual({
       image: false,
       video: false,
       music: false,
       transcription: false,
+      voice: false,
+      provider_search: false,
     });
+  });
+
+  it('says next to the voice switch what a child may hear, and saves it', async () => {
+    const user = userEvent.setup();
+    mocked.put.mockResolvedValue(doc() as never);
+    mount(doc());
+    await screen.findByTestId('family-verdict');
+    const voice = screen.getByRole('checkbox', { name: 'Talk in live voice calls' }) as HTMLInputElement;
+    expect(voice.checked).toBe(false);
+    expect(voice.closest('label')!.textContent).toContain(
+      'Live speech is checked as it is spoken, so a child may hear part of a sentence before the call is cut.',
+    );
+    await user.click(voice);
+    await user.click(screen.getAllByRole('button', { name: 'Save' })[0]!);
+    await waitFor(() => expect(mocked.put).toHaveBeenCalled());
+    const [, body] = mocked.put.mock.calls[0] as [string, FamilyDoc['family']];
+    expect(body.profiles.find((p) => p.id === 'cs_kids')!.media!.voice).toBe(true);
+    expect(body.profiles.find((p) => p.id === 'cs_teens')!.media!.voice).toBe(false);
+  });
+
+  it('has a web search switch per age range: off, in ranges saved before it too, and saved for that range only', async () => {
+    const user = userEvent.setup();
+    const d = doc({ web_search: { on: true, provider: true, janus: true } });
+    d.family.profiles[2]!.media = { image: true, video: false, music: false, transcription: false, voice: true } as never;
+    mocked.put.mockResolvedValue(d as never);
+    mount(d);
+    await screen.findByTestId('family-verdict');
+    const search = () =>
+      screen.getByRole('checkbox', { name: "Let the model's provider search the web and X, and open pages" }) as HTMLInputElement;
+    expect(search().checked).toBe(false);
+    expect(search().closest('label')!.textContent).toContain('Janus cannot check what they find there');
+    expect(search().closest('label')!.textContent).toContain('There is no X search');
+    expect(screen.queryByRole('link', { name: 'Open Chat tools' })).toBeNull();
+    await user.click(search());
+    expect(search().checked).toBe(true);
+    await user.click(screen.getByRole('tab', { name: 'Teens (13-17)' }));
+    expect(search().checked).toBe(false);
+    await user.click(screen.getAllByRole('button', { name: 'Save' })[0]!);
+    await waitFor(() => expect(mocked.put).toHaveBeenCalled());
+    const [, body] = mocked.put.mock.calls[0] as [string, FamilyDoc['family']];
+    expect(body.profiles.map((p) => p.media!.provider_search)).toEqual([false, true, false]);
+  });
+
+  it('says next to it when children in the range have no web search', async () => {
+    const user = userEvent.setup();
+    mount(doc({ web_search: { on: true, provider: true, janus: false } }));
+    await screen.findByTestId('family-verdict');
+    expect(screen.getByText(/children in this range have no web search in Chat/)).toBeTruthy();
+    expect(screen.getByRole('link', { name: 'Open Chat tools' }).getAttribute('href')).toBe('/admin/chat/tools');
+    await user.click(screen.getByRole('checkbox', { name: "Let the model's provider search the web and X, and open pages" }));
+    expect(screen.queryByText(/have no web search in Chat/)).toBeNull();
+  });
+
+  it.each([
+    [false, { on: true, provider: true, janus: true }, /^$/],
+    [true, { on: true, provider: true, janus: false }, /^$/],
+    [false, { on: true, provider: false, janus: false }, /^Janus's web search is not set up/],
+    [true, { on: true, provider: false, janus: true }, /turned off for everyone in Chat, so this switch changes nothing now\.$/],
+    [true, { on: true, provider: false, janus: false }, /changes nothing now\. Janus's web search is not set up/],
+    [true, { on: false, provider: true, janus: true }, /^Web search is turned off for everyone/],
+    [
+      true,
+      { on: false, provider: true, janus: true, others: true },
+      /this switch only decides about X search and opening pages now\.$/,
+    ],
+    [
+      true,
+      { on: true, provider: false, janus: true, others: true },
+      /X search and page reader are turned off for everyone in Chat, so this switch changes nothing now\.$/,
+    ],
+    [
+      true,
+      { on: false, provider: false, janus: true, others: true },
+      /^Web search is turned off for everyone in Chat, so this switch changes nothing now\.$/,
+    ],
+    [false, { on: true, provider: true, janus: true, others: true }, /^$/],
+    [true, undefined, /^$/],
+  ])('allowed %s with %o: the note fits', (allowed, search, note) => {
+    expect(childSearchNote(allowed, search)).toMatch(note);
+  });
+});
+
+describe('unsaved changes', () => {
+  // The document also carries the latest withheld messages, and it is fetched
+  // again whenever the tab gets focus.
+  it('survive a refetch that only brings new events, and give way to new settings', async () => {
+    const { client } = mount(doc());
+    const toggle = (await screen.findByLabelText('Child Safety on')) as HTMLInputElement;
+    await userEvent.click(toggle);
+    expect(toggle.checked).toBe(false);
+    const serve = (next: FamilyDoc) => {
+      const others = mocked.get.getMockImplementation()!;
+      mocked.get.mockImplementation((async (path: string) =>
+        path === '/api/v1/admin/child-safety' ? next : others(path)) as never);
+      return act(() => client.refetchQueries({ queryKey: CHILD_SAFETY_KEY }));
+    };
+    const state = () => screen.getByTestId('family-verdict').getAttribute('data-state');
+    expect(state()).toBe('not_protecting');
+    await serve(doc({ status: { state: 'protecting', reasons: [], covered_users: 2 } }));
+    // The new document is on screen, and the change is still there.
+    await waitFor(() => expect(state()).toBe('protecting'));
+    expect(toggle.checked).toBe(false);
+    const saved = doc();
+    await serve({ ...saved, family: { ...saved.family, ask: 'separately' } });
+    await waitFor(() => expect(toggle.checked).toBe(true));
   });
 });

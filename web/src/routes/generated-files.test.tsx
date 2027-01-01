@@ -109,4 +109,23 @@ describe('MediaStorageCard', () => {
       }),
     );
   });
+
+  it.each([300 * 1024 ** 2, 5 * 1024 ** 2])('keeps a limit of %d bytes exactly when another setting changes', async (cap) => {
+    const doc = { ...adminDoc, setting: { ...adminDoc.setting, owner_cap_bytes: cap } };
+    mocked.get.mockResolvedValue(doc);
+    mocked.put.mockResolvedValue(doc);
+    wrap(<MediaStorageCard />);
+    const days = await screen.findByLabelText('Keep for (days)', { selector: 'input' });
+    const limit = screen.getByLabelText('Limit per person (GB)', { selector: 'input' }) as HTMLInputElement;
+    expect(Number(limit.value)).toBeGreaterThan(0);
+    await userEvent.clear(days);
+    await userEvent.type(days, '30');
+    await userEvent.click(screen.getByRole('button', { name: 'Save' }));
+    await waitFor(() =>
+      expect(mocked.put).toHaveBeenCalledWith(
+        '/api/v1/admin/media',
+        expect.objectContaining({ retention_days: 30, owner_cap_bytes: cap }),
+      ),
+    );
+  });
 });

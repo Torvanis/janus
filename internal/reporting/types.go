@@ -275,7 +275,7 @@ type Catalog struct {
 }
 
 const dimensionIDs = "user team group model upstream requested_model modality model_family provider hosting client_app billing_source project cost_center service_token status error endpoint day week month"
-const metricIDs = "requests tokens_in tokens_out tokens_cached cost_usd errors success_rate latency_p50_ms latency_p95_ms ttfb_p95_ms cache_hit_rate active_users quota_denials security_blocks fallbacks estimated_requests unpriced_requests"
+const metricIDs = "requests tokens_in tokens_out tokens_cached cost_usd errors success_rate latency_p50_ms latency_p95_ms ttfb_p95_ms cache_hit_rate active_users quota_denials security_blocks fallbacks estimated_requests unpriced_requests classifier_runs classifier_cost_usd"
 const baseFamilyIDs = "executive usage adoption portfolio quotas reliability efficiency integrations governance data_quality"
 const familyIDs = baseFamilyIDs + " " + opsFamilyIDs
 const templateIDs = familyIDs + " team_usage"
@@ -292,7 +292,7 @@ func label(id string) string {
 	labels := map[string]string{
 		"team_usage": "Team usage",
 		"executive":  "Executive overview", "usage": "Usage and cost allocation", "adoption": "Adoption and engagement", "portfolio": "Model portfolio", "quotas": "Quotas and budgets", "reliability": "Reliability and performance", "efficiency": "Efficiency and optimization", "integrations": "Applications and integrations", "governance": "Governance and security", "data_quality": "Data quality and reconciliation",
-		"tokens_in": "Input tokens", "tokens_out": "Output tokens", "tokens_cached": "Cached input tokens", "cost_usd": "Recorded cost (USD)", "latency_p50_ms": "Median latency", "latency_p95_ms": "95th-percentile latency", "ttfb_p95_ms": "95th-percentile time to first byte", "requested_model": "Requested model or alias", "client_app": "Application", "billing_source": "Paid by (organization or personal plan)", "service_token": "Service credential", "modality": "Request modality", "unpriced_requests": "Requests with incomplete pricing", "estimated_requests": "Requests with estimated usage",
+		"tokens_in": "Input tokens", "tokens_out": "Output tokens", "tokens_cached": "Cached input tokens", "cost_usd": "Recorded cost (USD)", "latency_p50_ms": "Median latency", "latency_p95_ms": "95th-percentile latency", "ttfb_p95_ms": "95th-percentile time to first byte", "requested_model": "Requested model or alias", "client_app": "Application", "billing_source": "Paid by (organization or personal plan)", "service_token": "Service credential", "modality": "Request modality", "unpriced_requests": "Requests with incomplete pricing", "estimated_requests": "Requests with estimated usage", "classifier_runs": "Classifier runs", "classifier_cost_usd": "Cost of classifier runs (USD)",
 	}
 	if text, ok := labels[id]; ok {
 		return text
@@ -327,7 +327,7 @@ func label(id string) string {
 }
 func metricUnit(id string) string {
 	switch {
-	case id == "cost_usd":
+	case id == "cost_usd", id == "classifier_cost_usd":
 		return "USD"
 	case strings.HasSuffix(id, "_ms"):
 		return "ms"
@@ -406,7 +406,7 @@ func RedactCosts(r Result) Result {
 	redact := func(id string, cols []Column, rows []Row) ([]Column, []Row, func(map[string]*float64) map[string]*float64) {
 		metrics := ""
 		for _, k := range strings.Fields(metricIDs) {
-			if k != "cost_usd" {
+			if k != "cost_usd" && k != "classifier_cost_usd" {
 				metrics += " " + k
 			}
 		}
@@ -787,8 +787,13 @@ func exactWindowOK(d Definition) error {
 		if err != nil {
 			return err
 		}
+		// Seven calendar days last an hour longer in the week the clocks go
+		// back.
 		if e.Sub(s) > ExactMaxWindow {
-			return long
+			loc, err := time.LoadLocation(d.Timezone)
+			if err != nil || e.After(s.In(loc).AddDate(0, 0, 7)) {
+				return long
+			}
 		}
 		return nil
 	}

@@ -1,9 +1,9 @@
 # Janus Edge Helm chart
 
-Chart **2026.12.3**, application **2026.12.3**. From 2026.11.2 the chart is
+Chart **2027.1.1**, application **2027.1.1**. From 2026.11.2 the chart is
 versioned with Janus (`YEAR.MONTH.RELEASE_NUMBER`; earlier charts were
 `0.1.x`/`0.2.x`). The default public gateway
-image is pinned to the multiarchitecture digest of `ghcr.io/torvanis/janus:2026.12.3`.
+image is pinned to the multiarchitecture digest of `ghcr.io/torvanis/janus:2027.1.1`.
 A nonempty `image.digest` takes precedence over `image.tag`; clear the digest
 explicitly when selecting a different tag.
 
@@ -34,7 +34,7 @@ is installed. `nodes: 0` keys are unlimited.
 
 The Janus FIPS edition image is `ghcr.io/torvanis/janus:<version>-fips`
 (Business; PostgreSQL only). Select it with
-`--set image.tag=2026.12.3-fips --set image.digest=`, or set `image.digest` to
+`--set image.tag=2027.1.1-fips --set image.digest=`, or set `image.digest` to
 that image's digest. Its offline archives are
 `janus-fips-container-image-<version>-linux-<arch>.tar`.
 
@@ -47,11 +47,11 @@ can reach your private registry, push it there, and set `image.repository`
 (and clear `image.digest`, or set it to the digest your registry reports):
 
 ```bash
-podman load -i janus-container-image-2026.12.3-linux-amd64.tar   # or: docker load -i …
-podman tag ghcr.io/torvanis/janus:2026.12.3 registry.example.internal/janus:2026.12.3
-podman push registry.example.internal/janus:2026.12.3
-helm upgrade --install janus ./janus-helm-chart-2026.12.3.tgz --namespace janus \
-  --set image.repository=registry.example.internal/janus --set image.tag=2026.12.3 \
+podman load -i janus-container-image-2027.1.1-linux-amd64.tar   # or: docker load -i …
+podman tag ghcr.io/torvanis/janus:2027.1.1 registry.example.internal/janus:2027.1.1
+podman push registry.example.internal/janus:2027.1.1
+helm upgrade --install janus ./janus-helm-chart-2027.1.1.tgz --namespace janus \
+  --set image.repository=registry.example.internal/janus --set image.tag=2027.1.1 \
   --set image.digest= …
 ```
 
@@ -71,23 +71,23 @@ inside kind), pods stay in `ImagePullBackOff`.
 Preload the image and select it by tag instead:
 
 ```bash
-podman pull ghcr.io/torvanis/janus:2026.12.3       # or: docker pull …
-kind load docker-image ghcr.io/torvanis/janus:2026.12.3 --name <cluster>
-# podman: podman save ghcr.io/torvanis/janus:2026.12.3 -o janus.tar && kind load image-archive janus.tar --name <cluster>
-# or use the release's janus-container-image-2026.12.3-linux-<arch>.tar: kind load image-archive <file> --name <cluster>
+podman pull ghcr.io/torvanis/janus:2027.1.1       # or: docker pull …
+kind load docker-image ghcr.io/torvanis/janus:2027.1.1 --name <cluster>
+# podman: podman save ghcr.io/torvanis/janus:2027.1.1 -o janus.tar && kind load image-archive janus.tar --name <cluster>
+# or use the release's janus-container-image-2027.1.1-linux-<arch>.tar: kind load image-archive <file> --name <cluster>
 ```
 
 ```yaml
 # values-kind.yaml (evaluation only)
 image:
   repository: ghcr.io/torvanis/janus
-  tag: "2026.12.3"
+  tag: "2027.1.1"
   digest: ""              # select by tag: no registry lookup needed
   pullPolicy: Never       # or IfNotPresent: use the preloaded image, never pull
 ```
 
 ```bash
-helm upgrade --install janus ./janus-helm-chart-2026.12.3.tgz --namespace janus --create-namespace \
+helm upgrade --install janus ./janus-helm-chart-2027.1.1.tgz --namespace janus --create-namespace \
   -f values-kind.yaml …   # plus the Secrets from "First installation" below
 ```
 
@@ -161,8 +161,8 @@ replace an existing encryption key to make a startup error disappear.
 
 Gateway startup may initially retry while PostgreSQL initializes; the gateway
 checks its database and runs migrations at startup. Probes use `/healthz` and
-`/readyz`, with a five-minute startup allowance and 45-second termination grace
-(`terminationGracePeriodSeconds`). Readiness probes `/readyz` every 10 s with a
+`/readyz`, with a 30-minute startup allowance (`startupProbe`) and 45-second
+termination grace (`terminationGracePeriodSeconds`). Readiness probes `/readyz` every 10 s with a
 5 s timeout and marks a pod unready after 3 failures; `/readyz` fails (503)
 only when the database is unreachable or the pod is draining for shutdown. An
 identity-provider outage does not fail readiness, because the IdP is shared by
@@ -203,6 +203,15 @@ from the URL. No certificate issuer is installed. List the proxies in front of
 Janus (usually the ingress-controller pods) in `trustedProxies` so client IPs are
 read from `X-Forwarded-For`; do not trust every source. Existing installs that set
 `JANUS_TRUSTED_PROXIES` through `extraEnv` keep working; set one or the other.
+**List every proxy between the caller and Janus**, a CDN or an external load
+balancer included. Janus reads the header from the right and takes the first
+address that is not in the list as the caller. If one proxy is missing, everyone
+appears as that proxy and shares its sign-in limit.
+
+Voice calls use WebSockets on the same port: a proxy must pass the upgrade and
+the `Origin` header, and must not close a connection that is open for the length
+of a call. Calls in Chat also need an `https://` `publicURL`.
+
 Set ingress-controller-specific streaming timeouts/body limits in
 `ingress.annotations` for your workload. Prometheus `/metrics` is served only on
 its own port (`metrics.port`, default 9464; the Service port named `metrics`),
@@ -308,8 +317,9 @@ installs render exactly as before):
 | `shutdown.delaySeconds` | unset | `JANUS_SHUTDOWN_DELAY`: on SIGTERM the gateway answers `/readyz` with 503 and keeps serving this long, so endpoints and the ingress stop routing to it before its port closes. Preferred over a preStop sleep (the example uses 10 and no preStop). Gateway default 0 |
 | `shutdown.graceSeconds` | unset | `JANUS_SHUTDOWN_GRACE`: how long in-flight requests and streams may run after the listener closes. Gateway default 30 |
 | `database.connectTimeoutSeconds` | unset | `JANUS_DB_CONNECT_TIMEOUT`: bound on each new PostgreSQL connection attempt (bundled or external). Gateway default 5 |
-| `terminationGracePeriodSeconds` | `45` | Must exceed `lifecycle.preStopSleepSeconds` + `shutdown.delaySeconds` + `shutdown.graceSeconds` (30 when unset) + 5 s for the usage writers (render fails otherwise) |
-| `trustedProxies` | `[]` | `JANUS_TRUSTED_PROXIES` (comma-joined IPs/CIDRs) |
+| `terminationGracePeriodSeconds` | `45` | Must exceed `lifecycle.preStopSleepSeconds` + `shutdown.delaySeconds` + `shutdown.graceSeconds` (30 when unset) + 8 s: 5 for the usage writers and 3 for queued alerts and forwarded audit records (render fails otherwise; 5 s up to chart 2026.12.3) |
+| `startupProbe.periodSeconds`, `.failureThreshold` | `5`, `360` | How long a new version may change the database before Kubernetes restarts the pod: 30 minutes |
+| `trustedProxies` | `[]` | `JANUS_TRUSTED_PROXIES` (comma-joined IPs/CIDRs): every proxy between the caller and Janus |
 
 Unset `shutdown.*` and `database.connectTimeoutSeconds` values are left out of
 the rendered manifest, so existing installs render byte for byte as before.
@@ -392,6 +402,11 @@ is not a multiwriter guard. There is no autoscaler in this chart.
   password inside an initialized PostgreSQL PVC. Coordinate SQL password
   rotation, Secret changes, and pod restarts separately. External Secret value
   changes do not automatically roll Janus: restart deliberately after changes.
+- A new version can change a large database for minutes before it answers. The
+  startup probe allows 30 minutes (`startupProbe`). With a request log of many
+  millions of rows, also give `helm upgrade --wait` a longer `--timeout` than its
+  default of 5 minutes. A pod that is restarted in between goes on with the step
+  it was at. Single-replica upgrades are down for that time.
 - Do not switch database modes or PostgreSQL major versions with a casual Helm
   upgrade. Back up first; rehearse migrations/restores. Helm rollback does not
   reverse application schema migrations. Disabling bundled PostgreSQL stops
@@ -413,7 +428,7 @@ See `values.yaml` and `values.schema.json` for the complete interface.
 | `license.existingSecret`, `license.key` | License file mounted read-only (optional: the key can be installed in the UI). A key is required; the chart supplies none |
 | `resources`, `postgresql.resources` | Separate gateway/database sizing |
 | `nodeSelector`, `tolerations`, `affinity` | Gateway scheduling; these do not configure PostgreSQL scheduling |
-| `podDisruptionBudget`, `topologySpread`, `topologySpreadConstraints`, `lifecycle.preStopSleepSeconds`, `shutdown.delaySeconds`, `shutdown.graceSeconds`, `terminationGracePeriodSeconds` | Gateway HA settings; see [High availability with CloudNativePG](#high-availability-with-cloudnativepg) |
+| `podDisruptionBudget`, `topologySpread`, `topologySpreadConstraints`, `lifecycle.preStopSleepSeconds`, `shutdown.delaySeconds`, `shutdown.graceSeconds`, `terminationGracePeriodSeconds`, `startupProbe` | Gateway HA and startup settings; see [High availability with CloudNativePG](#high-availability-with-cloudnativepg) |
 | `database.connectTimeoutSeconds` | PostgreSQL connect timeout (`JANUS_DB_CONNECT_TIMEOUT`); unset keeps the gateway default |
 | `trustedProxies` | Reverse-proxy IPs/CIDRs trusted for `X-Forwarded-For` (`JANUS_TRUSTED_PROXIES`) |
 | `podAnnotations` | Gateway pod annotations; change a rollout annotation to restart after Secret changes |
@@ -430,6 +445,14 @@ OIDC can also be configured through the administrator UI after local bootstrap.
 The chart neither issues licenses nor bypasses feature gates. Additional gateway
 replicas require the appropriate license; Community defaults to one node. See
 the repository's LICENSE and COMMERCIAL-TERMS.md for authoritative terms.
+
+## Voice calls on people's own ChatGPT plans (experimental)
+
+Off until an administrator turns it on (guide: `/docs/guides/voice` in the app).
+For these calls each Janus pod is a WebRTC peer of OpenAI's media servers: an
+egress policy has to allow TCP 443 to the internet, not only to named hosts, and
+can allow UDP 3478. Nothing connects to Janus from outside, so the Service and
+the Ingress stay as they are.
 
 ## Validation and packaging
 

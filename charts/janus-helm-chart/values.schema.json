@@ -435,6 +435,21 @@
       "type": "integer",
       "minimum": 1
     },
+    "startupProbe": {
+      "description": "A new version may change the database for periodSeconds x failureThreshold before the pod is restarted",
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "periodSeconds": {
+          "type": "integer",
+          "minimum": 1
+        },
+        "failureThreshold": {
+          "type": "integer",
+          "minimum": 1
+        }
+      }
+    },
     "trustedProxies": {
       "type": "array",
       "uniqueItems": true,

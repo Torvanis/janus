@@ -4,6 +4,7 @@ import (
 	"errors"
 	"net/http"
 	"strings"
+	"unicode/utf8"
 
 	"github.com/go-chi/chi/v5"
 
@@ -93,7 +94,7 @@ func chatMemoryText(v string) (string, *APIError) {
 	if v == "" {
 		return "", ErrInvalidRequest("Write what to remember.").WithParam("content")
 	}
-	if len(v) > store.ChatMaxMemoryChars {
+	if utf8.RuneCountInString(v) > store.ChatMaxMemoryChars {
 		return "", ErrInvalidRequest("A memory can be at most 500 characters.").WithParam("content")
 	}
 	return v, nil

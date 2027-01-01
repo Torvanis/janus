@@ -61,6 +61,9 @@ type Metrics struct {
 	ManagedModelFallbacks *prometheus.CounterVec
 	ActiveUsers           prometheus.Gauge
 	ConcurrentRequests    prometheus.Gauge
+	VoiceCallsActive      prometheus.Gauge
+	VoiceCallsStarted     *prometheus.CounterVec
+	VoiceCallsEnded       *prometheus.CounterVec
 	StreamsActive         prometheus.Gauge
 	DiscoveryRuns         *prometheus.CounterVec
 	PurgeDeletedRows      *prometheus.CounterVec
@@ -162,6 +165,9 @@ func New(version, sha string) *Metrics {
 		"Mid-stream hard-kill quota checks that failed on storage errors; the stream continues (fail-open).")
 	m.ActiveUsers = gauge("janus_active_users", "Distinct users seen in the last 15 minutes.")
 	m.ConcurrentRequests = gauge("janus_concurrent_requests", "In-flight requests.")
+	m.VoiceCallsActive = gauge("janus_voice_calls_active", "Real-time voice calls in progress on this replica.")
+	m.VoiceCallsStarted = counter("janus_voice_calls_started_total", "Real-time voice calls connected to a provider.", "model")
+	m.VoiceCallsEnded = counter("janus_voice_calls_ended_total", "Real-time voice calls ended, by reason.", "reason")
 	m.StreamsActive = gauge("janus_streams_active", "In-flight streaming responses.")
 	m.ClassificationsTotal = counter("janus_classifications_total", "Prompt classifications by outcome (ok, error, timeout, dropped) and mode (async, inline).", "status", "mode")
 	m.ClassificationLatency = histogram("janus_classification_latency_seconds", "Time one prompt classification took at the classifier, excluding queue wait.", latencyBuckets, "mode", "protocol")
@@ -195,6 +201,7 @@ func (m *Metrics) initZeroSeries() {
 	policyCodes := []string{
 		"policy.quota_exceeded", "policy.user_disabled", "policy.model_not_granted",
 		"policy.endpoint_blocked", "policy.token_invalid", "policy.rate_limit",
+		"policy.voice_limit", "policy.voice_event_refused",
 		"upstream.unavailable", "upstream.rate_limit", "upstream.stream_interrupted", "invalid_request_error", "server_error",
 	}
 	for _, code := range policyCodes {
@@ -244,8 +251,26 @@ func (m *Metrics) Registry() *prometheus.Registry { return m.registry }
 
 // ObserveGateway records one completed HTTP request.
 func (m *Metrics) ObserveGateway(endpoint, modality, upstream, method string, status int, d time.Duration) {
-	m.RequestsTotal.WithLabelValues(method, strconv.Itoa(status), endpoint, modality, upstream).Inc()
+	m.CountGateway(endpoint, modality, upstream, method, status)
 	m.GatewayLatency.WithLabelValues(endpoint, modality).Observe(d.Seconds())
+}
+
+// CountGateway counts a request without a latency: a voice call lasts as long
+// as people talk, which says nothing about how fast the gateway is.
+func (m *Metrics) CountGateway(endpoint, modality, upstream, method string, status int) {
+	m.RequestsTotal.WithLabelValues(methodLabel(method), strconv.Itoa(status), endpoint, modality, upstream).Inc()
+}
+
+// methodLabel keeps the method label to the known HTTP methods. The method is
+// whatever the caller wrote, and callers without a valid key are counted too:
+// an invented name must not become a time series that is kept forever.
+func methodLabel(method string) string {
+	switch method {
+	case http.MethodGet, http.MethodHead, http.MethodPost, http.MethodPut, http.MethodPatch,
+		http.MethodDelete, http.MethodOptions, http.MethodConnect, http.MethodTrace:
+		return method
+	}
+	return "other"
 }
 
 // StatusClass buckets a status code for low-cardinality labels. A request

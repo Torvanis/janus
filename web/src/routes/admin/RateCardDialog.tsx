@@ -77,7 +77,9 @@ export function RateCardDialog({ model, onClose, onSaved }: RateCardDialogProps)
   const [rateWrite1h, setRateWrite1h] = useState('0');
   const [touched, setTouched] = useState(false);
 
-  // Reset the form whenever a different model is opened.
+  // Reset the form whenever a model is opened. Closing forgets the last one, so
+  // the same model opened again shows its current rates, not the old draft.
+  if (!model && initialised !== null) setInitialised(null);
   if (model && initialised !== model.id) {
     setInitialised(model.id);
     setRateIn(String(usdFromNano(model.rate_in_nanousd)));

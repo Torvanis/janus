@@ -39,15 +39,22 @@ func totpUsable(algorithm string) bool {
 
 // validateTOTP checks code for secret with the enrollment's own algorithm:
 // 6 digits, 30-second period, one step of clock skew either way (the same
-// window as totp.Validate). It never touches SHA-1 in the FIPS edition.
-func validateTOTP(code, secret, algorithm string) bool {
+// window as totp.Validate). It never touches SHA-1 in the FIPS edition. step
+// is the 30-second step the code belongs to (Store.UseTOTPStep).
+func validateTOTP(code, secret, algorithm string) (step int64, ok bool) {
 	if !totpUsable(algorithm) {
-		return false
+		return 0, false
 	}
-	ok, err := totp.ValidateCustom(code, secret, time.Now().UTC(), totp.ValidateOpts{
-		Period: 30, Skew: 1, Digits: otp.DigitsSix, Algorithm: otpAlgorithm(algorithm),
-	})
-	return err == nil && ok
+	const period = 30
+	now := time.Now().UTC()
+	for _, skew := range []int64{0, -1, 1} {
+		at := now.Add(time.Duration(skew*period) * time.Second)
+		ok, err := totp.ValidateCustom(code, secret, at, totp.ValidateOpts{Period: period, Digits: otp.DigitsSix, Algorithm: otpAlgorithm(algorithm)})
+		if err == nil && ok {
+			return at.Unix() / period, true
+		}
+	}
+	return 0, false
 }
 
 // generateTOTPKey creates a new enrollment key for this edition.

@@ -365,7 +365,7 @@ func teamHTTPError(w http.ResponseWriter, r *http.Request, err error) {
 		WriteError(w, r, err)
 		return
 	}
-	WriteJSON(w, status, map[string]any{"error": map[string]string{"code": "team_action_failed", "message": err.Error()}})
+	WriteJSON(w, status, errorBody(w, status, "team_action_failed", err.Error(), nil))
 }
 func teamManager(role string) bool { return role == "admin" || role == "leader" || role == "moderator" }
 func (s *Server) handleTeamsBrowse(w http.ResponseWriter, r *http.Request) {

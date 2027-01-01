@@ -29,14 +29,15 @@ func TestReportingPreviousTotalsCoverEveryComparedMetric(t *testing.T) {
 			ps, pe := start.Add(-end.Sub(start)), start
 
 			// Direct computation: the documented definitions, in SQL over
-			// the raw table, independent of the report engine.
+			// the raw table, independent of the report engine. Janus's own classifier runs
+			// (janus-...) have a cost and tokens but are no requests.
 			var requests, errs, complete, success, users int64
 			var costNano, in, out, cached float64
-			if err := s.queryRow(ctx, `SELECT COUNT(*),
- COUNT(CASE WHEN http_status >= 400 AND http_status <> 499 THEN 1 END),
- COUNT(CASE WHEN http_status > 0 AND http_status <> 499 THEN 1 END),
- COUNT(CASE WHEN http_status > 0 AND http_status <> 499 AND http_status < 400 THEN 1 END),
- COUNT(DISTINCT CASE WHEN user_id <> '' THEN user_id END),
+			if err := s.queryRow(ctx, `SELECT COUNT(CASE WHEN client_app NOT LIKE 'janus-%' THEN 1 END),
+ COUNT(CASE WHEN client_app NOT LIKE 'janus-%' AND http_status >= 400 AND http_status <> 499 THEN 1 END),
+ COUNT(CASE WHEN client_app NOT LIKE 'janus-%' AND http_status > 0 AND http_status <> 499 THEN 1 END),
+ COUNT(CASE WHEN client_app NOT LIKE 'janus-%' AND http_status > 0 AND http_status <> 499 AND http_status < 400 THEN 1 END),
+ COUNT(DISTINCT CASE WHEN client_app NOT LIKE 'janus-%' AND user_id <> '' THEN user_id END),
  CAST(COALESCE(SUM(cost_nanousd), 0) AS DOUBLE PRECISION), CAST(COALESCE(SUM(tokens_in), 0) AS DOUBLE PRECISION),
  CAST(COALESCE(SUM(tokens_out), 0) AS DOUBLE PRECISION), CAST(COALESCE(SUM(tokens_cached), 0) AS DOUBLE PRECISION)
  FROM usage_event WHERE created_at >= ? AND created_at < ?`, FormatTime(ps), FormatTime(pe)).

@@ -3,6 +3,7 @@ package adapter
 import (
 	"encoding/json"
 	"net/url"
+	"slices"
 	"strings"
 )
 
@@ -92,11 +93,17 @@ func HostedToolSupport(baseURL string) map[string]bool {
 	return nil
 }
 
+var xaiHostedTools = map[string]bool{"web_search": true, "x_search": true, "code_execution": true}
+
 // HostedToolHosts is which provider API hosts run which hosted tools,
 // keyed by host name.
 var HostedToolHosts = map[string]map[string]bool{
-	"api.x.ai":       {"web_search": true, "x_search": true, "code_execution": true},
-	"api.openai.com": {"web_search": true, "code_execution": true},
+	"api.x.ai": xaiHostedTools,
+	// xAI's documentation names these addresses since 2026-12: the global
+	// one and the one that stays in the United States.
+	"api.grok.com":    xaiHostedTools,
+	"us.api.grok.com": xaiHostedTools,
+	"api.openai.com":  {"web_search": true, "code_execution": true},
 	// The ChatGPT plan backend (Codex) runs web search only.
 	"chatgpt.com": {"web_search": true},
 }
@@ -148,6 +155,12 @@ func hostedCallKind(itemType string) string {
 		return strings.TrimSuffix(itemType, "_call")
 	}
 	return ""
+}
+
+// urlCitation is one citation in OpenAI's form. The positions count the
+// characters of the reply's text; both are 0 when the provider gives none.
+func urlCitation(url, title string, start, end int) map[string]any {
+	return map[string]any{"type": "url_citation", "url_citation": map[string]any{"url": url, "title": title, "start_index": start, "end_index": end}}
 }
 
 func activityDelta(kind, status string, a *searchAction) map[string]any {
@@ -210,4 +223,54 @@ func codeActivity(d map[string]any, code string, outputs []struct {
 		}
 		act["output"] = o
 	}
+}
+
+// SearchProvider is the name people know a provider's web search by: whose
+// search ran, for the line Chat shows under an answer.
+func SearchProvider(adapterType, baseURL string) string {
+	switch adapterType {
+	case "anthropic":
+		return "Claude"
+	case "gemini":
+		return "Google"
+	}
+	host := ""
+	if u, err := url.Parse(strings.TrimSpace(baseURL)); err == nil {
+		host = strings.ToLower(u.Hostname())
+	}
+	switch {
+	case slices.Contains(xaiHosts, host):
+		return "Grok"
+	case host == "api.openai.com":
+		return "OpenAI"
+	case host == "chatgpt.com", strings.HasSuffix(host, ".chatgpt.com"):
+		return "ChatGPT"
+	}
+	return "the provider"
+}
+
+// SearchOpensPages reports a provider whose web search also opens the pages
+// it finds, so the model needs no page reader beside it (xAI, OpenAI).
+func SearchOpensPages(adapterType, baseURL string) bool {
+	return adapterType != "anthropic" && adapterType != "gemini" && HostedToolSupport(baseURL)["web_search"]
+}
+
+// WebSearchFeeNano is what a provider publishes as its price for one hosted
+// web search, in nano-USD (read on 2026-12-29: OpenAI $10 and xAI $5 per
+// 1,000), used when the response quotes no cost and the model has no price
+// line for searches. ok is false when Janus knows no price. Anthropic's and
+// Google's fees come with their usage (Usage.ToolFeeNano).
+func WebSearchFeeNano(baseURL string) (fee int64, ok bool) {
+	u, err := url.Parse(strings.TrimSpace(baseURL))
+	if err != nil {
+		return 0, false
+	}
+	host := strings.ToLower(u.Hostname())
+	switch {
+	case slices.Contains(xaiHosts, host):
+		return 5_000_000, true
+	case host == "api.openai.com":
+		return 10_000_000, true
+	}
+	return 0, false
 }

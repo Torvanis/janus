@@ -8,6 +8,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"maps"
 	"net/http"
 	"strconv"
 	"strings"
@@ -48,6 +49,9 @@ type jobDetail struct {
 	// VideoSafety is the video check a Janus media job is judged by when
 	// it finishes (video_safety.go); nil = none applied.
 	VideoSafety *videoCheck `json:"video_safety,omitempty"`
+	// RunsOnRequest puts the cost of that check on this caller: the setting
+	// when the job was started (classifier_cost.go).
+	RunsOnRequest bool `json:"runs_on_request,omitempty"`
 }
 
 func jobDetailFor(event *store.UsageEvent) jobDetail {
@@ -463,8 +467,98 @@ func (s *Server) jobEvent(ctx context.Context, job *store.ObjectJob, detail jobD
 	return event
 }
 
-// batchUsageEvents reads a finished batch's output and sums what each model
-// used: one usage event per model, priced at the batch rate.
+// batchSum adds up what one model used in a batch.
+type batchSum struct {
+	event       *store.UsageEvent
+	usage       adapter.Usage
+	rates       usage.Rates // token rates at the batch discount
+	searchRates usage.Rates // hosted searches are not discounted in a batch
+	requests    int
+	// quoted counts the results that carried a quoted cost; their sum is
+	// the batch's cost only when every result quoted one.
+	quoted    int
+	quoteNano int64
+	// cardNano is Janus's own price: every result priced on its own, as its
+	// provider bills it, then added up. A long-prompt threshold, a service
+	// tier and the audio or image part belong to one request; none of them
+	// can be read off the batch's token totals.
+	cardNano int64
+	detail   store.BillingDetail
+	detailed bool // some result has more to say than its token totals
+	// perRequest is the price per request of all results, beside cardNano.
+	perRequest     int64
+	perRequestLine string
+}
+
+// add takes in the usage one result line reports.
+func (b *batchSum) add(used adapter.Usage) {
+	b.requests++
+	b.usage.Reported = true
+	b.usage.TokensIn += used.TokensIn
+	b.usage.TokensOut += used.TokensOut
+	b.usage.TokensCached += used.TokensCached
+	b.usage.TokensCacheWrite5m += used.TokensCacheWrite5m
+	b.usage.TokensCacheWrite1h += used.TokensCacheWrite1h
+	if used.CostReported {
+		b.quoted++
+		b.quoteNano += used.CostNano
+	}
+	used.Reported = true
+	line := &store.UsageEvent{
+		TokensIn: used.TokensIn, TokensOut: used.TokensOut, TokensCached: used.TokensCached,
+		TokensCacheWrite5m: used.TokensCacheWrite5m, TokensCacheWrite1h: used.TokensCacheWrite1h,
+		BillingConditions: billingConditions(b.event.BillingConditions, used.BillingConditions), BillingConditionSources: b.event.BillingConditionSources,
+	}
+	counts := tokenCounts(line, used)
+	nano, charges := usage.TokenPriceDetail(counts, b.rates)
+	searches, searchNano, searchLine := searchCost(used, b.searchRates, line.BillingConditions, b.event.SearchFeeNano)
+	b.cardNano += nano + searchNano
+	if request, key, ok := b.rates.RequestPrice(1, line.BillingConditions); ok {
+		b.perRequest, b.perRequestLine = b.perRequest+request, key
+	}
+	b.addDetail(billingDetail(line, used, counts, charges, searches, searchNano, searchLine), charges)
+}
+
+// addDetail merges one result's billing detail: the same part at the same
+// rate becomes one row. Conditions are kept only while every result agrees
+// on them; the rows name the price line that applied either way.
+func (b *batchSum) addDetail(d *store.BillingDetail, charges []usage.TokenCharge) {
+	var conds, sources map[string]string
+	if d != nil {
+		b.detailed = true
+		conds, sources = d.Conditions, d.ConditionSources
+		b.detail.Searches += d.Searches
+		b.detail.SearchCostNano += d.SearchCostNano
+		if b.detail.SearchLine == "" {
+			b.detail.SearchLine = d.SearchLine
+		}
+	}
+	if b.requests == 1 {
+		b.detail.Conditions, b.detail.ConditionSources = maps.Clone(conds), maps.Clone(sources)
+	} else {
+		for k, v := range b.detail.Conditions {
+			if conds[k] != v {
+				delete(b.detail.Conditions, k)
+				delete(b.detail.ConditionSources, k)
+			}
+		}
+	}
+next:
+	for _, c := range charges {
+		for i := range b.detail.Tokens {
+			t := &b.detail.Tokens[i]
+			if t.Modality == c.Modality && t.Kind == c.Kind && t.RateNano == c.RateNano && t.Line == c.Line {
+				t.Tokens += c.Tokens
+				continue next
+			}
+		}
+		b.detail.Tokens = append(b.detail.Tokens, c)
+	}
+}
+
+// batchUsageEvents reads a finished batch's output and adds up what each
+// model used: one usage event per model, priced result by result at the batch
+// rate.
 func (s *Server) batchUsageEvents(ctx context.Context, job *store.ObjectJob, detail jobDetail, serving *store.Model, outputFileID string) ([]*store.UsageEvent, error) {
 	resp, err := s.upstreamCall(ctx, serving, "/v1/files/"+outputFileID+"/content")
 	if err != nil {
@@ -478,15 +572,37 @@ func (s *Server) batchUsageEvents(ctx context.Context, job *store.ObjectJob, det
 	if err != nil {
 		return nil, err
 	}
-	type sum struct {
-		usage    adapter.Usage
-		requests int
-		// quoted counts the results that carried a quoted cost; their sum
-		// is the batch's cost only when every result quoted one.
-		quoted    int
-		quoteNano int64
+	sums := map[string]*batchSum{}
+	var order []*batchSum
+	modelFor := func(name string) *store.Model {
+		if model, merr := s.Store.ModelByUpstreamAndName(ctx, job.UpstreamID, name); merr == nil {
+			return model
+		}
+		return serving
 	}
-	sums := map[string]*sum{}
+	sumFor := func(name string) *batchSum {
+		if entry := sums[name]; entry != nil {
+			return entry
+		}
+		model := modelFor(name)
+		full := s.modelRates(ctx, model)
+		entry := &batchSum{event: s.jobEvent(ctx, job, detail, model, "/v1/batches", len(order)), rates: full.Scaled(batchPriceFactor), searchRates: full}
+		stampReportingCost(entry.event, entry.rates, s.cachedRateCard(ctx, model.ID).OK, s.Config.LocalOnly)
+		sums[name], order = entry, append(order, entry)
+		return entry
+	}
+	// An answer without usage (a moderation) is billed only by a price per
+	// request.
+	byRequest := map[string]bool{}
+	perRequest := func(name string) bool {
+		priced, known := byRequest[name]
+		if !known {
+			nano, _, _ := s.modelRates(ctx, modelFor(name)).RequestPrice(1, nil)
+			priced = nano > 0
+			byRequest[name] = priced
+		}
+		return priced
+	}
 	reader := bufio.NewReaderSize(resp.Body, 64<<10)
 	for {
 		line, rerr := reader.ReadBytes('\n')
@@ -503,23 +619,9 @@ func (s *Server) batchUsageEvents(ctx context.Context, job *store.ObjectJob, det
 				}
 				_ = json.Unmarshal(out.Response.Body, &served)
 				name := requestedBatchModel(served.Model, detail.Models)
-				if used, ok := providerAdapter.ExtractUsage(out.Response.Body); ok {
-					entry := sums[name]
-					if entry == nil {
-						entry = &sum{}
-						sums[name] = entry
-					}
-					entry.requests++
-					entry.usage.Reported = true
-					entry.usage.TokensIn += used.TokensIn
-					entry.usage.TokensOut += used.TokensOut
-					entry.usage.TokensCached += used.TokensCached
-					entry.usage.TokensCacheWrite5m += used.TokensCacheWrite5m
-					entry.usage.TokensCacheWrite1h += used.TokensCacheWrite1h
-					if used.CostReported {
-						entry.quoted++
-						entry.quoteNano += used.CostNano
-					}
+				used, ok := providerAdapter.ExtractUsage(out.Response.Body)
+				if ok || out.Response.StatusCode/100 == 2 && perRequest(name) {
+					sumFor(name).add(used)
 				}
 			}
 		}
@@ -531,26 +633,10 @@ func (s *Server) batchUsageEvents(ctx context.Context, job *store.ObjectJob, det
 		}
 	}
 	var events []*store.UsageEvent
-	n := 0
-	for name, entry := range sums {
-		model, merr := s.Store.ModelByUpstreamAndName(ctx, job.UpstreamID, name)
-		if merr != nil {
-			model = serving
-		}
-		event := s.jobEvent(ctx, job, detail, model, "/v1/batches", n)
-		n++
-		rates := usage.Rates{
-			InNano: model.RateInNano, OutNano: model.RateOutNano, CachedNano: model.RateCachedNano,
-			CacheWrite5mNano: model.RateCacheWrite5mNano, CacheWrite1hNano: model.RateCacheWrite1hNano,
-			Lines: model.PriceLines(),
-		}
-		card := s.cachedRateCard(ctx, model.ID)
-		if card.OK {
-			rates = card.rates()
-		}
-		rates = rates.Scaled(batchPriceFactor)
-		stampReportingCost(event, rates, card.OK, s.Config.LocalOnly)
-		if entry.quoted > 0 && entry.quoted == entry.requests {
+	for _, entry := range order {
+		event := entry.event
+		quoted := entry.quoted > 0 && entry.quoted == entry.requests
+		if quoted {
 			// Every result quoted what it cost (xAI batch results carry
 			// cost_in_usd_ticks, the batch discount applied): their sum is
 			// the cost, not the rate card at the batch factor. A batch where
@@ -558,7 +644,26 @@ func (s *Server) batchUsageEvents(ctx context.Context, job *store.ObjectJob, det
 			// no result is counted twice or missed.
 			entry.usage.CostNano, entry.usage.CostReported = entry.quoteNano, true
 		}
-		s.applyUsageMetered(event, entry.usage, rates, -1)
+		s.applyUsageMetered(event, entry.usage, entry.rates, -1)
+		if !s.Config.LocalOnly {
+			// The totals above are for display; the money is the sum of the
+			// results priced one by one.
+			if quoted {
+				estimate := entry.cardNano + entry.perRequest
+				event.EstimatedCostNano = &estimate
+				entry.detail.Tokens = nil
+			} else {
+				event.CostNano = entry.cardNano
+			}
+			event.BillingDetail = nil
+			if entry.detailed {
+				event.BillingDetail = &entry.detail
+			}
+			if !quoted {
+				noteRequestPrice(event, int64(entry.requests), entry.perRequest, entry.perRequestLine)
+			}
+		}
+		settleReportingCost(event, s.Config.LocalOnly)
 		events = append(events, event)
 	}
 	return events, nil

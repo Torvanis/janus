@@ -82,6 +82,12 @@ func TestTeamAffinityQuotaReadsAuthoritativeEvents(t *testing.T) {
 	if _, n, err := s.ChangeTokenTeam(ctx, token.ID, user.ID, b.ID, true); err != nil || n != 1 {
 		t.Fatalf("move=%d %v", n, err)
 	}
+	// The replica that moved the history shows it at once, another one when
+	// its kept counters are counterTTL old.
+	engines[0].ForgetCounters()
+	for _, c := range engines[1].logs {
+		c.entry.loadedAt = c.entry.loadedAt.Add(-counterTTL)
+	}
 	assert(true)
 	// Record observes the already-inserted row and must not add it a second time.
 	for _, e := range engines {

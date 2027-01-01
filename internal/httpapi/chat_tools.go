@@ -62,39 +62,31 @@ func (s *Server) chatModelTools(ctx context.Context, model string) map[string]bo
 		}
 		return nil
 	}
-	resolved, err := s.Store.ResolveModelForRequest(ctx, model)
+	resolved, err := s.cachedResolveModel(ctx, model)
 	if err != nil || resolved.Model == nil || resolved.Managed != nil {
 		// Managed models route across members; their providers differ.
+		// (Web search is settled when the member is known: chatSearchers.)
 		return nil
 	}
 	up, err := s.cachedUpstreamByID(ctx, resolved.Model.UpstreamID)
 	if err != nil || up == nil {
 		return nil
 	}
-	runs := adapter.HostedToolsFor(up.AdapterType, up.BaseURL)
-	if up.AdapterType == "gemini" {
-		runs = geminiToolsGate(resolved.Model.Name, runs)
-	}
-	if up.AdapterType == "anthropic" {
-		// Claude's search/fetch/code tools: Claude 4.5 and newer.
-		if n := strings.ToLower(resolved.Model.Name); strings.Contains(n, "claude-3") || strings.Contains(n, "claude-2") {
-			return nil
-		}
-	}
-	return runs
+	return hostedToolsOf(up.AdapterType, up.BaseURL, resolved.Model.Name)
 }
 
 // chatToolsFor is the tools a run sends: what the model's provider runs,
 // minus what the admin turned off for everyone and the person turned off
-// for all their chats (userOff), in catalog order.
-func (s *Server) chatToolsFor(ctx context.Context, userOff []string, model string) []string {
+// for all their chats (userOff), in catalog order. provider says whether
+// the provider's own web search may be used (chatProviderSearch).
+func (s *Server) chatToolsFor(ctx context.Context, userOff []string, provider bool, model string) []string {
 	adminOff := s.chatAdmin(ctx).ToolsOff
-	return s.chatToolsWith(ctx, model, func(id string) bool { return slices.Contains(adminOff, id) || slices.Contains(userOff, id) })
+	return s.chatToolsWith(ctx, model, provider, func(id string) bool { return slices.Contains(adminOff, id) || slices.Contains(userOff, id) })
 }
 
 // chatToolsWith is what the model's provider runs (and Janus runs for it)
 // minus what off says, in catalog order.
-func (s *Server) chatToolsWith(ctx context.Context, model string, off func(string) bool) []string {
+func (s *Server) chatToolsWith(ctx context.Context, model string, provider bool, off func(string) bool) []string {
 	runs := map[string]bool{}
 	for t := range s.chatModelTools(ctx, model) {
 		runs[t] = true
@@ -102,10 +94,12 @@ func (s *Server) chatToolsWith(ctx context.Context, model string, off func(strin
 	// Any chat model may call create_image (Janus runs it); a model that
 	// takes no function tools just answers without it.
 	runs[store.ChatToolImage] = true
-	// A model whose provider runs no search gets Janus-run search when the
-	// administrator set it up (off by default).
-	if !runs[store.ChatToolWebSearch] && s.chatAdmin(ctx).Search.Ready() {
-		runs[store.ChatToolWebSearch] = true
+	// Web search: the provider's own when it may be used, else Janus's when
+	// the administrator set it up (off by default) and the service answers.
+	runs[store.ChatToolWebSearch] = s.chatSearchReady(ctx)
+	if provider && !runs[store.ChatToolWebSearch] {
+		by, _ := s.chatSearchers(ctx, model)
+		runs[store.ChatToolWebSearch] = len(by) > 0
 	}
 	var out []string
 	for _, t := range store.ChatTools {
@@ -147,6 +141,25 @@ type chatExtras struct {
 	// Question is what the model asked the person (ask_user); their next
 	// message is the answer.
 	Question *chatQuestion `json:"question,omitempty"`
+	// SearchSuggestions is what Google wants shown with an answer it
+	// grounded: a finished piece of HTML. The page shows it in a frame that
+	// runs no scripts.
+	SearchSuggestions string `json:"search_suggestions,omitempty"`
+	// by is whose search the current request got.
+	by string
+	// instead is the provider that refused to search, so that Janus does.
+	instead string
+	// from is how much text (in characters) the reply had when the current
+	// request began, and cites are the places the provider's citations name.
+	from  int
+	cites []chatCite
+	// late counts the entries a provider reported only once they were over
+	// (Gemini tells its searches after the answer).
+	late int
+	// written is how much text the reply has, lastAt how much it had when
+	// the last tool that was not late began, and oursAt when the last one
+	// that Janus ran did (chatLiveRun.toolsUsed).
+	written, lastAt, oursAt int
 }
 
 type chatActivity struct {
@@ -159,6 +172,11 @@ type chatActivity struct {
 	Output string `json:"output,omitempty"`
 	// Size is a file the reply made (create_file), in bytes.
 	Size int64 `json:"size,omitempty"`
+	// By is who searched the web: the provider ("Grok") or "Janus".
+	By string `json:"by,omitempty"`
+	// InsteadOf is the provider that refused to search in this reply, when
+	// Janus searched in its place.
+	InsteadOf string `json:"instead_of,omitempty"`
 	// Error is why a Janus-run tool call did not do its job (status
 	// "failed"), in a few plain words for the activity detail.
 	Error string `json:"error,omitempty"`
@@ -202,6 +220,13 @@ type chatSource struct {
 func (e *chatExtras) addActivity(a chatActivity) {
 	e.mu.Lock()
 	defer e.mu.Unlock()
+	if e.add(a) {
+		e.lastAt, e.oursAt = e.written, e.written
+	}
+}
+
+// add is addActivity under e.mu; it reports whether a is a new entry.
+func (e *chatExtras) add(a chatActivity) bool {
 	if a.Status == "searching" && a.Query != "" {
 		// The same call, now with its query (streams send it late).
 		for i := len(e.Activity) - 1; i >= 0; i-- {
@@ -210,7 +235,7 @@ func (e *chatExtras) addActivity(a chatActivity) {
 				if a.Code != "" {
 					e.Activity[i].Code = a.Code
 				}
-				return
+				return false
 			}
 		}
 	}
@@ -224,19 +249,24 @@ func (e *chatExtras) addActivity(a chatActivity) {
 					a.Code = e.Activity[i].Code
 				}
 				e.Activity[i] = a
-				return
+				return false
 			}
 		}
 	}
-	if len(e.Activity) < 64 {
-		e.Activity = append(e.Activity, a)
+	if len(e.Activity) >= 64 {
+		return false
 	}
+	e.Activity = append(e.Activity, a)
+	return true
 }
+
+// chatMaxSources bounds the source list of a reply.
+const chatMaxSources = 50
 
 // addSource records a cited URL once, in citation order.
 func (e *chatExtras) addSource(rawURL, title string) {
 	u, err := url.Parse(rawURL)
-	if err != nil || (u.Scheme != "https" && u.Scheme != "http") || u.Host == "" {
+	if err != nil || (u.Scheme != "https" && u.Scheme != "http") || u.Host == "" || u.User != nil {
 		return
 	}
 	e.mu.Lock()
@@ -246,14 +276,18 @@ func (e *chatExtras) addSource(rawURL, title string) {
 			return
 		}
 	}
-	if len(e.Sources) >= 50 {
+	if len(e.Sources) >= chatMaxSources {
 		return
 	}
 	// Some providers number citations ("1", "2") instead of titling them.
 	if strings.Trim(title, "0123456789[] ") == "" {
 		title = ""
 	}
-	e.Sources = append(e.Sources, chatSource{URL: rawURL, Title: title, Host: strings.TrimPrefix(u.Hostname(), "www.")})
+	host := strings.TrimPrefix(u.Hostname(), "www.")
+	if title != "" && host == chatGoogleRedirect {
+		host = "" // Google links through its own address and titles it with the site
+	}
+	e.Sources = append(e.Sources, chatSource{URL: rawURL, Title: title, Host: host})
 }
 
 // snapshot returns a copy safe to marshal while the run continues.
@@ -263,18 +297,34 @@ func (e *chatExtras) snapshot() *chatExtras {
 	}
 	e.mu.Lock()
 	defer e.mu.Unlock()
-	if len(e.Activity) == 0 && len(e.Sources) == 0 && e.Question == nil {
+	if len(e.Activity) == 0 && len(e.Sources) == 0 && e.Question == nil && e.SearchSuggestions == "" {
 		return nil
 	}
-	return &chatExtras{Activity: slices.Clone(e.Activity), Sources: slices.Clone(e.Sources), Question: e.Question}
+	return &chatExtras{Activity: slices.Clone(e.Activity), Sources: slices.Clone(e.Sources), Question: e.Question, SearchSuggestions: e.SearchSuggestions}
 }
 
 // feed reads the Janus extensions off one chat chunk delta.
 func (e *chatExtras) feed(activity json.RawMessage, annotations json.RawMessage) {
 	if len(activity) > 0 && string(activity) != "null" {
-		var a chatActivity
+		var a struct {
+			chatActivity
+			SearchSuggestions string `json:"search_suggestions"`
+		}
 		if json.Unmarshal(activity, &a) == nil && a.Type != "" {
-			e.addActivity(a)
+			e.mu.Lock()
+			if a.By = ""; a.Type == store.ChatToolWebSearch {
+				a.By = e.by
+			}
+			if a.SearchSuggestions != "" {
+				e.SearchSuggestions = a.SearchSuggestions
+			}
+			switch added := e.add(a.chatActivity); {
+			case added && chatActivityFinished(a.Status):
+				e.late++
+			case added:
+				e.lastAt = e.written
+			}
+			e.mu.Unlock()
 		}
 	}
 	if len(annotations) > 0 && string(annotations) != "null" {
@@ -283,12 +333,15 @@ func (e *chatExtras) feed(activity json.RawMessage, annotations json.RawMessage)
 			URLCitation struct {
 				URL   string `json:"url"`
 				Title string `json:"title"`
+				Start int    `json:"start_index"`
+				End   int    `json:"end_index"`
 			} `json:"url_citation"`
 		}
 		if json.Unmarshal(annotations, &anns) == nil {
 			for _, a := range anns {
 				if a.Type == "url_citation" {
 					e.addSource(a.URLCitation.URL, a.URLCitation.Title)
+					e.addPlace(a.URLCitation.URL, a.URLCitation.Start, a.URLCitation.End)
 				}
 			}
 		}
@@ -387,30 +440,28 @@ var chatImageToolDef = map[string]any{
 // chatImageModels is every image model this person may use in Chat: their
 // own plan's image models first (paid by the plan), then granted ones.
 func (s *Server) chatImageModels(ctx context.Context, user *store.User) []string {
-	var out []string
+	l := lookupsFrom(ctx)
+	if l == nil || user == nil {
+		return s.readChatImageModels(ctx, user)
+	}
+	l.mu.Lock()
+	out, ok := l.images[user.ID]
+	l.mu.Unlock()
+	if !ok {
+		out = s.readChatImageModels(ctx, user)
+		l.mu.Lock()
+		l.images[user.ID] = out
+		l.mu.Unlock()
+	}
+	return slices.Clone(out)
+}
+
+func (s *Server) readChatImageModels(ctx context.Context, user *store.User) []string {
 	// A child whose age range may not make pictures has no image models.
-	child := s.childProfileFor(ctx, user)
-	if child != nil && !familyMediaAllowed(child, familyMediaImage) {
+	if child := s.childProfileFor(ctx, user); child != nil && !familyMediaAllowed(child, familyMediaImage) {
 		return nil
 	}
-	if s.chatAdmin(ctx).PersonalPlans {
-		if names, err := s.personalModelNames(ctx, user); err == nil {
-			for _, n := range names {
-				if chatPlanImageModel(n) && !child.Blocks(n) {
-					out = append(out, n)
-				}
-			}
-		}
-	}
-	if catalog, err := s.grantedCatalog(ctx, user, nil); err == nil {
-		s.childFilterCatalog(ctx, user, &catalog, nil)
-		for _, m := range catalog.Models {
-			if name := m.PublicName(); s.chatImageModel(ctx, name) && !s.chatAdmin(ctx).Models[name].Hidden {
-				out = append(out, name)
-			}
-		}
-	}
-	return out
+	return offerNames(s.chatUsable(ctx, user), offerMakesPictures)
 }
 
 // chatImageModelFor picks the image model for a chat (user ruling: a plan
@@ -520,6 +571,21 @@ func (r *chatLiveRun) madeSomething() bool {
 
 // --- Janus-run web search (models whose provider has none) --------------
 
+// chatSearch runs one search with the saved settings and notes whether the
+// service answered.
+func (s *Server) chatSearch(ctx context.Context, cfg store.ChatSearchSettings, query string) ([]websearch.Result, error) {
+	key := ""
+	if enc := cfg.Keys[cfg.Provider]; enc != "" {
+		key = s.chatDecrypt(enc)
+	}
+	results, err := websearch.Search(ctx, s.upstreamHTTPClient(ctx), websearch.Config{Provider: cfg.Provider, URL: cfg.URL, Key: key, MaxResults: cfg.MaxResults}, query)
+	if ctx.Err() != nil || errors.Is(err, websearch.ErrNotConfigured) {
+		return results, err // stopped by the person, or never sent
+	}
+	s.noteChatSearch(ctx, err)
+	return results, err
+}
+
 // chatSearchToolDef is the function tool offered when Janus runs the search.
 var chatSearchToolDef = map[string]any{
 	"type": "function",
@@ -536,25 +602,38 @@ var chatSearchToolDef = map[string]any{
 	},
 }
 
-// chatJanusSearch reports a chat whose web_search Janus runs (the model's
-// provider does not search itself).
-func (s *Server) chatJanusSearch(ctx context.Context, model string, tools []string) bool {
-	if !slices.Contains(tools, store.ChatToolWebSearch) {
-		return false
+// chatOnlyJanusSearches reports a chat whose web search Janus alone could
+// run: no provider that may serve it searches, or none may be used.
+func (s *Server) chatOnlyJanusSearches(ctx context.Context, model string, provider bool) bool {
+	if !provider {
+		return true
 	}
-	return !s.chatModelTools(ctx, model)[store.ChatToolWebSearch]
+	by, _ := s.chatSearchers(ctx, model)
+	return len(by) == 0
+}
+
+// chatSureTools leaves web search out of tools when some model that may
+// serve the chat would get none: the prompt must not promise it.
+func (s *Server) chatSureTools(ctx context.Context, model string, tools []string) []string {
+	if !slices.Contains(tools, store.ChatToolWebSearch) || s.chatSearchReady(ctx) {
+		return tools
+	}
+	if _, all := s.chatSearchers(ctx, model); all {
+		return tools
+	}
+	return slices.DeleteFunc(slices.Clone(tools), func(t string) bool { return t == store.ChatToolWebSearch })
 }
 
 // chatRunSearch runs one Janus web search for the chat model.
-func (s *Server) chatRunSearch(ctx context.Context, live *chatLiveRun, query string) string {
+func (s *Server) chatRunSearch(ctx context.Context, live *chatLiveRun, query string, zone *time.Location) string {
 	cfg := s.chatAdmin(ctx).Search
-	live.extras.addActivity(chatActivity{Type: store.ChatToolWebSearch, Status: "searching", Query: query})
-	key := ""
-	if enc := cfg.Keys[cfg.Provider]; enc != "" {
-		key = s.chatDecrypt(enc)
-	}
-	results, err := websearch.Search(ctx, s.upstreamHTTPClient(ctx), websearch.Config{Provider: cfg.Provider, URL: cfg.URL, Key: key, MaxResults: cfg.MaxResults}, query)
-	done := chatActivity{Type: store.ChatToolWebSearch, Status: chatActivityDone, Query: query}
+	live.extras.mu.Lock()
+	done := chatActivity{Type: store.ChatToolWebSearch, Status: chatActivityDone, Query: query, By: chatSearchByJanus, InsteadOf: live.extras.instead}
+	live.extras.mu.Unlock()
+	begun := done
+	begun.Status = "searching"
+	live.extras.addActivity(begun)
+	results, err := s.chatSearch(ctx, cfg, query)
 	if err != nil {
 		s.Logger.Warn("chat web search failed", "provider", cfg.Provider, "error", err.Error())
 		chatToolEnd(ctx, live, done, "the search did not work")
@@ -565,7 +644,7 @@ func (s *Server) chatRunSearch(ctx context.Context, live *chatLiveRun, query str
 		live.extras.addSource(r.URL, r.Title)
 	}
 	live.extras.addActivity(done)
-	return websearch.FormatForModel(query, results)
+	return websearch.FormatForModel(query, results, time.Now().In(zone))
 }
 
 // chatMaxSearchRounds bounds Janus-run search rounds per reply.
@@ -624,8 +703,16 @@ func (s *Server) handleAdminChatSearchTest(w http.ResponseWriter, r *http.Reques
 		if errors.Is(err, websearch.ErrNotConfigured) {
 			msg = "Add the API key (or the SearXNG address) first."
 		}
+		var answer *websearch.AnswerError
+		if errors.As(err, &answer) && answer.Body != "" {
+			msg += ": " + answer.Body
+		}
 		WriteJSON(w, http.StatusOK, map[string]any{"ok": false, "error": msg})
 		return
+	}
+	// The service in use answered: Chat offers it again right away.
+	if used := s.chatAdmin(r.Context()).Search; used.Provider == cfg.Provider && used.URL == cfg.URL {
+		s.noteChatSearch(r.Context(), nil)
 	}
 	WriteJSON(w, http.StatusOK, map[string]any{"ok": true, "results": results, "ms": time.Since(start).Milliseconds()})
 }

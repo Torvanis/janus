@@ -4,7 +4,7 @@ import { Link } from 'react-router-dom';
 import type { TimePoint } from '../lib/types';
 import { seriesColor, type AreaSeries } from '../components/charts';
 import { t, type MessageKey } from '../lib/i18n';
-import type { QuotaMetricOption, UsageEvent } from '../lib/types';
+import type { QuotaMetricOption, Totals, UsageEvent, VoiceDetail } from '../lib/types';
 import {
   formatBytes,
   formatDateTime,
@@ -12,6 +12,7 @@ import {
   formatNumber,
   formatUSD,
   formatUSDPrecise,
+  formatUSDSummary,
   modalityLabel,
 } from '../lib/format';
 import { Badge } from '../components/ui';
@@ -449,6 +450,17 @@ export function BillingDetailRows({ event }: { event: UsageEvent }): ReactNode {
           </span>
         </DetailRow>
       ) : null}
+      {detail.requests ? (
+        <DetailRow label={t('requests.requestPrice')}>
+          {detail.requests === 1
+            ? t('requests.requestPriceOne', { value: formatUSDPrecise(detail.request_cost_nanousd ?? 0) })
+            : t('requests.requestPriceMany', {
+                count: formatNumber(detail.requests),
+                value: formatUSDPrecise(detail.request_cost_nanousd ?? 0),
+              })}
+          <span className="muted"> · {t('requests.billedBy', { rule: detail.request_line ?? '' })}</span>
+        </DetailRow>
+      ) : null}
       {searches > 0 ? (
         <DetailRow label={t('requests.searches')}>
           {detail.search_line ? (
@@ -470,6 +482,92 @@ export function BillingDetailRows({ event }: { event: UsageEvent }): ReactNode {
           )}
         </DetailRow>
       ) : null}
+      {detail.voice ? <VoiceDetailRows voice={detail.voice} reason={event.finish_reason} /> : null}
+    </>
+  );
+}
+
+/**
+ * The part of a person's or a team's spend that classifier runs cost, beside
+ * the total it is in. Nothing unless an administrator adds them to requests.
+ */
+export function classifierRunsMeta(totals: Totals): string | undefined {
+  const count = totals.classifier_runs ?? 0;
+  if (!count) return undefined;
+  const value = formatUSDSummary(totals.classifier_cost_nanousd ?? 0);
+  return count === 1
+    ? t('requests.classifierRunsMetaOne', { value })
+    : t('requests.classifierRunsMeta', { value, count: formatNumber(count) });
+}
+
+/** How long a request took; for a voice call, how long the call was. */
+export function requestDuration(event: UsageEvent): string {
+  const call = event.billing_detail?.voice?.call_seconds;
+  return formatDuration(call === undefined ? event.latency_ms : call * 1000);
+}
+
+/** Why a voice call ended (usage_event.finish_reason of a call). */
+const CALL_END: Record<string, string> = {
+  completed: 'The caller ended it',
+  caller_dropped: 'The caller’s connection was lost',
+  provider_closed: 'The provider ended it',
+  provider_limit: 'The provider’s longest session',
+  provider_lost: 'The connection to the provider was lost',
+  max_length: 'Longest call reached',
+  idle: 'Nobody spoke',
+  quota_exceeded: 'Quota used up',
+  token_revoked: 'Token revoked or expired',
+  user_disabled: 'Account disabled',
+  access_removed: 'Access to the model removed',
+  model_disabled: 'Model turned off',
+  rule_blocked: 'A blocking rule matched',
+  security_blocked: 'A security check ended it',
+  policy_changed: 'A policy that refuses voice was applied',
+  unverified: 'The caller’s access could not be confirmed',
+  shutdown: 'The gateway replica was stopped',
+  not_said: 'The voice did not say its sample',
+  replica_lost: 'The gateway replica was lost',
+  internal_error: 'A fault in the gateway',
+};
+
+/** What a live voice call was: length, billed time, missing usage, transcription. */
+function VoiceDetailRows({ voice, reason }: { voice: VoiceDetail; reason: string }): ReactNode {
+  return (
+    <>
+      <DetailRow label={t('requests.callLength')}>{formatDuration(voice.call_seconds * 1000)}</DetailRow>
+      <DetailRow label={t('requests.callEnded')}>{CALL_END[reason] ?? (reason || '—')}</DetailRow>
+      {voice.billed_seconds ? (
+        <DetailRow label={t('requests.callBilled')}>
+          {t(voice.seconds_from === 'provider' ? 'requests.callBilledProvider' : 'requests.callBilledJanus', {
+            count: formatNumber(Math.round(voice.billed_seconds * 10) / 10),
+          })}
+        </DetailRow>
+      ) : null}
+      {voice.unreported ? (
+        <DetailRow label={t('requests.callUnreported')}>
+          {t('requests.callUnreportedText', { count: formatNumber(voice.unreported) })}
+        </DetailRow>
+      ) : null}
+      {voice.unreported_tools ? (
+        <DetailRow label={t('requests.callUnreported')}>{t('requests.callUnreportedTools')}</DetailRow>
+      ) : null}
+      {voice.messages ? (
+        <DetailRow label={t('requests.callMessages')}>
+          {voice.messages_unpriced
+            ? t('requests.callMessagesUnpriced', { count: formatNumber(voice.messages) })
+            : t('requests.callMessagesPriced', {
+                count: formatNumber(voice.messages),
+                value: formatUSDPrecise(voice.messages_cost_nanousd ?? 0),
+              })}
+        </DetailRow>
+      ) : null}
+      {voice.transcription?.map((tr) => (
+        <DetailRow key={tr.model} label={t('requests.callTranscription')}>
+          {tr.unpriced
+            ? t('requests.callTranscriptionUnpriced', { model: tr.model })
+            : t('requests.callTranscriptionPriced', { model: tr.model, value: formatUSDPrecise(tr.cost_nanousd) })}
+        </DetailRow>
+      ))}
     </>
   );
 }
@@ -479,6 +577,36 @@ export function billedUsageText(unit: string, quantity: number): string {
   const key = BILLED_UNIT_TEXT[unit];
   const count = formatNumber(Math.round(quantity * 100) / 100);
   return key ? t(key, { count }) : `${count} ${unit}`;
+}
+
+/**
+ * The cost of a request in a table. A zero can mean "free", "not metered" or
+ * "no price set"; these must not look alike, so rows that are not simply
+ * priced carry a marker, and one without a price shows no amount at all.
+ */
+export function RequestCost({ event }: { event: Pick<UsageEvent, 'cost_nanousd' | 'token_accounting_method'> }) {
+  const method = event.token_accounting_method;
+  if (method === 'measured_unpriced' && !event.cost_nanousd) {
+    return (
+      <span title={t('requests.measuredUnpricedHint')}>
+        <Badge tone="warning">{t('requests.noPriceShort')}</Badge>
+      </span>
+    );
+  }
+  return (
+    <>
+      {formatUSD(event.cost_nanousd)}
+      {method === 'unmetered_modality' ? (
+        <span title={t('requests.unmeteredModalityHint')} style={{ marginLeft: 'var(--janus-space-2)' }}>
+          <Badge tone="danger">{t('requests.notMeteredShort')}</Badge>
+        </span>
+      ) : method === 'byte_count_fallback' ? (
+        <span title={t('requests.estimatedFromBytes')} style={{ marginLeft: 'var(--janus-space-2)' }}>
+          <Badge tone="warning">{t('requests.estimatedShort')}</Badge>
+        </span>
+      ) : null}
+    </>
+  );
 }
 
 export function RequestDetail({
@@ -539,7 +667,21 @@ export function RequestDetail({
               so the cost row is hidden here rather than at each call site —
               this component backs both the user Requests drawer and the admin
               log viewer, and both must honor the mode. */}
-          {localOnly ? null : <DetailRow label={t('tables.cost')}>{formatUSD(event.cost_nanousd)}</DetailRow>}
+          {localOnly ? null : (
+            <DetailRow label={t('tables.cost')}>
+              {event.token_accounting_method === 'measured_unpriced' ? (
+                <RequestCost event={event} />
+              ) : (
+                formatUSD(event.cost_nanousd)
+              )}
+            </DetailRow>
+          )}
+          {!localOnly && event.classifier_runs ? (
+            <DetailRow label={t('requests.classifierRuns')}>
+              {formatUSD(event.classifier_cost_nanousd ?? 0)}{' '}
+              <span className="muted">({formatNumber(event.classifier_runs)})</span>
+            </DetailRow>
+          ) : null}
           {!localOnly && event.estimated_cost_nanousd !== undefined && event.estimated_cost_nanousd !== null ? (
             <DetailRow label="Janus price">
               <JanusEstimate quoted={event.cost_nanousd} estimate={event.estimated_cost_nanousd} />
@@ -594,15 +736,21 @@ export function RequestDetail({
               <span className="mono small">{event.reasoning_adjustment.replace('->', ' → ')}</span>
             </DetailRow>
           ) : null}
-          <DetailRow label={t('requests.finishReason')}>{event.finish_reason || '—'}</DetailRow>
+          {event.billing_detail?.voice ? null : (
+            <DetailRow label={t('requests.finishReason')}>{event.finish_reason || '—'}</DetailRow>
+          )}
         </div>
       </section>
 
       <section>
         <h3 style={{ marginBottom: 'var(--janus-space-3)' }}>{t('requests.timingAndSize')}</h3>
         <div className="stack">
-          <DetailRow label={t('requests.totalLatency')}>{formatDuration(event.latency_ms)}</DetailRow>
-          <DetailRow label={t('requests.ttfb')}>{formatDuration(event.ttfb_ms)}</DetailRow>
+          {event.billing_detail?.voice ? null : (
+            <>
+              <DetailRow label={t('requests.totalLatency')}>{formatDuration(event.latency_ms)}</DetailRow>
+              <DetailRow label={t('requests.ttfb')}>{formatDuration(event.ttfb_ms)}</DetailRow>
+            </>
+          )}
           <DetailRow label={t('requests.requestSize')}>{formatBytes(event.request_bytes)}</DetailRow>
           <DetailRow label={t('requests.responseSize')}>{formatBytes(event.response_bytes)}</DetailRow>
         </div>

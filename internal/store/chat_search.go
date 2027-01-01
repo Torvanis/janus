@@ -3,6 +3,7 @@ package store
 import (
 	"context"
 	"database/sql"
+	"errors"
 	"strings"
 	"time"
 )
@@ -69,9 +70,16 @@ func (s *Store) IndexChatMessage(ctx context.Context, userID, conversationID, me
 		if err := ts.exec(ctx, `DELETE FROM chat_search_term WHERE message_id = ?`, messageID); err != nil {
 			return err
 		}
-		// Temporary conversations are never searchable, whoever asks.
+		// Temporary conversations are never searchable, whoever asks, and
+		// neither are deleted ones (a reply can still end after the delete).
 		var temporary int
-		if err := ts.queryRow(ctx, `SELECT temporary FROM chat_conversation WHERE id = ?`, conversationID).Scan(&temporary); err == nil && temporary != 0 {
+		var deletedAt string
+		switch err := ts.queryRow(ctx, `SELECT temporary, deleted_at FROM chat_conversation WHERE id = ?`, conversationID).Scan(&temporary, &deletedAt); {
+		case errors.Is(err, sql.ErrNoRows):
+			return nil
+		case err != nil:
+			return err
+		case temporary != 0 || deletedAt != "":
 			return nil
 		}
 		for start := 0; start < len(uniq); start += chatSearchInsertBatch {

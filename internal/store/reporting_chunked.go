@@ -599,7 +599,8 @@ func (a *planAgg) counters() []*int64 {
 		&a.quota, &a.security, &a.fallback, &a.estimated, &a.latN, &a.ttfbN, &a.costHi, &a.costLo,
 		&a.priced, &a.knownFree, &a.unpriced, &a.disabled, &a.statusUnknown,
 		&a.groupsUnknown, &a.classUnknown, &a.incomplete,
-		&a.latMin, &a.latMax, &a.ttfbMin, &a.ttfbMax}
+		&a.latMin, &a.latMax, &a.ttfbMin, &a.ttfbMax,
+		&a.runs, &a.runHi, &a.runLo, &a.runIn, &a.runOut}
 }
 
 func trimZeros(v []int64) []int64 {

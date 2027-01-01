@@ -26,7 +26,8 @@ type Breaker struct {
 	failures  int
 	openUntil time.Time
 	cooldown  time.Duration
-	trial     bool // a half-open trial is in flight
+	trial     bool   // a half-open trial is in flight
+	trialID   uint64 // names the latest trial, so only its holder can release it
 }
 
 // NewBreaker returns a breaker with the default thresholds: 3 consecutive
@@ -39,16 +40,37 @@ func NewBreaker() *Breaker {
 // false; at the end of the cooldown it returns true exactly once (the
 // half-open trial) until that trial reports back.
 func (b *Breaker) Allow(now time.Time) bool {
+	_, ok := b.Claim(now)
+	return ok
+}
+
+// Claim is Allow for a caller that may end without a verdict: trial is not
+// zero when this request took the half-open trial, and must then be handed
+// to Release if neither Success nor Failure was reported. Claim only for the
+// member about to be sent to; to list members, use Healthy.
+func (b *Breaker) Claim(now time.Time) (trial uint64, ok bool) {
 	b.mu.Lock()
 	defer b.mu.Unlock()
 	if b.openUntil.IsZero() {
-		return true
+		return 0, true
 	}
 	if now.Before(b.openUntil) || b.trial {
-		return false
+		return 0, false
 	}
 	b.trial = true
-	return true
+	b.trialID++
+	return b.trialID, true
+}
+
+// Release gives back a trial that ended without a verdict (the caller hung
+// up, a 429, a plain 500), so the next request can try the member. It does
+// nothing when that trial was already decided.
+func (b *Breaker) Release(trial uint64) {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	if b.trial && trial == b.trialID {
+		b.trial = false
+	}
 }
 
 // Healthy reports the state without claiming the half-open trial.
@@ -65,12 +87,30 @@ func (b *Breaker) Success() {
 	b.failures, b.trial, b.openUntil, b.cooldown = 0, false, time.Time{}, 0
 }
 
-// Failure records a member fault. It returns the ejection deadline when this
-// failure opened (or re-opened) the breaker, so the caller can publish it to
-// the other replicas; zero otherwise.
+// Failure is FailureOf for a caller that does not keep its trial: a trial in
+// flight is taken to be its own.
 func (b *Breaker) Failure(now time.Time) time.Time {
 	b.mu.Lock()
 	defer b.mu.Unlock()
+	return b.failure(b.trialID, now)
+}
+
+// FailureOf records a member fault seen by a request that holds trial (0:
+// none, as Claim returned it). It returns the ejection deadline when this
+// failure opened (or re-opened) the breaker, so the caller can publish it to
+// the other replicas; zero otherwise.
+func (b *Breaker) FailureOf(trial uint64, now time.Time) time.Time {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	return b.failure(trial, now)
+}
+
+func (b *Breaker) failure(trial uint64, now time.Time) time.Time {
+	if !b.openUntil.IsZero() && (!b.trial || trial != b.trialID) {
+		// Sent before the member was taken out: the same outage, already
+		// counted. Only the trial says whether it is still down.
+		return time.Time{}
+	}
 	b.failures++
 	if b.trial || b.failures >= b.Threshold {
 		switch {

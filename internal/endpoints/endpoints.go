@@ -109,11 +109,17 @@ var stateless = map[string]bool{
 	"tokenize": true, "detokenize": true, "infill": true,
 }
 
+// voiceOnly explains which part of the voice APIs exists here. Client secrets,
+// WebRTC and SIP calls, and joining, forking or listing sessions would all
+// connect somebody to the provider without passing through the gateway.
+const voiceOnly = "client secrets, WebRTC and SIP calls connect to the provider directly and would bypass this gateway; voice calls use a WebSocket to "
+
 // notOffered names families the gateway refuses, with the reason shown.
 var notOffered = map[string]string{
 	"assistants":    "the Assistants API is not available through this gateway",
 	"threads":       "the Assistants API is not available through this gateway",
-	"realtime":      "realtime sessions hand out a provider credential that would bypass this gateway",
+	"realtime":      voiceOnly + "/v1/realtime",
+	"live":          voiceOnly + "/v1/live/sessions",
 	"containers":    "provider containers are not available through this gateway",
 	"evals":         "evals are not available through this gateway",
 	"organization":  "provider account administration is not available through this gateway",

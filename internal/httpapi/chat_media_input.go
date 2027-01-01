@@ -62,43 +62,16 @@ func (s *Server) chatTakes(ctx context.Context, user *store.User, model, kind st
 // chatTranscribeModel is the speech-to-text model Chat uses for this
 // person: the admin's pick while they may use it, else the first granted.
 func (s *Server) chatTranscribeModel(ctx context.Context, user *store.User) string {
-	catalog, err := s.grantedCatalog(ctx, user, nil)
-	if err != nil {
-		return ""
-	}
-	s.childFilterCatalog(ctx, user, &catalog, nil)
-	var avail []string
-	for _, m := range catalog.Models {
-		if slices.Contains(m.Modalities, adapter.ModalitySTT) && !strings.Contains(strings.ToLower(m.Name), "realtime") &&
-			!strings.Contains(strings.ToLower(m.Name), "live") && !strings.Contains(strings.ToLower(m.Name), "diarize") {
-			avail = append(avail, m.PublicName())
-		}
-	}
-	return chatPick(s.chatAdmin(ctx).TranscribeModel, avail)
+	return chatPick(s.chatAdmin(ctx).TranscribeModel, offerNames(s.chatUsable(ctx, user), offerListens))
 }
 
 // chatDescribeModel is the model that watches videos for chat models that
 // cannot: the admin's pick while the person may use it, else the first
 // granted chat model that watches video (never the asking model itself).
 func (s *Server) chatDescribeModel(ctx context.Context, user *store.User, asking string) string {
-	catalog, err := s.grantedCatalog(ctx, user, nil)
-	if err != nil {
-		return ""
-	}
-	s.childFilterCatalog(ctx, user, &catalog, nil)
-	var avail []string
-	for _, m := range catalog.Models {
-		name := m.PublicName()
-		if name != asking && slices.Contains(m.Modalities, adapter.ModalityChat) && s.chatTakes(ctx, user, name, store.ChatAttachmentVideo) {
-			avail = append(avail, name)
-		}
-	}
-	for _, mm := range catalog.Managed {
-		if mm.Name != asking && s.chatTakes(ctx, user, mm.Name, store.ChatAttachmentVideo) {
-			avail = append(avail, mm.Name)
-		}
-	}
-	return chatPick(s.chatAdmin(ctx).DescribeModel, avail)
+	return chatPick(s.chatAdmin(ctx).DescribeModel, offerNames(s.chatUsable(ctx, user), func(o chatOffer) bool {
+		return o.Name != asking && !o.plan() && o.chats() && s.chatTakes(ctx, user, o.Name, store.ChatAttachmentVideo)
+	}))
 }
 
 func chatPick(want string, avail []string) string {
@@ -242,7 +215,21 @@ func (b *chatToolbox) convertMedia(ctx context.Context, history []chatWireMessag
 }
 
 // mediaText makes (and keeps) the transcript or description of one file.
-func (b *chatToolbox) mediaText(ctx context.Context, a *store.ChatAttachment, mode string) (string, error) {
+// Replies made side by side (Compare) need the same text at the same time:
+// one makes it, the others wait and read what it kept.
+func (b *chatToolbox) mediaText(ctx context.Context, shared *store.ChatAttachment, mode string) (string, error) {
+	done, ok := b.s.chatRT().onlyOne(ctx, shared.ID)
+	if !ok {
+		return "", errors.New("stopped")
+	}
+	defer done()
+	one := *shared // Compare's replies share the attachment: never write to it
+	a := &one
+	if cur, err := b.s.Store.ChatAttachment(ctx, a.UserID, a.ID); err == nil && cur.TextRef != "" {
+		if kept, err := b.s.chatReadBlob(ctx, cur.TextRef); err == nil {
+			return string(kept), nil
+		}
+	}
 	data, err := b.s.chatReadBlob(ctx, a.StorageRef)
 	if err != nil {
 		return "", errors.New("the file could not be read")

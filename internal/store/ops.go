@@ -278,7 +278,7 @@ func (s *Store) UpdateBlockingRule(ctx context.Context, r *BlockingRule) error {
 
 // DeleteBlockingRule removes a policy rule.
 func (s *Store) DeleteBlockingRule(ctx context.Context, id string) error {
-	return s.exec(ctx, `DELETE FROM blocking_rule WHERE id = ?`, id)
+	return s.execOne(ctx, `DELETE FROM blocking_rule WHERE id = ?`, id)
 }
 
 // RecordRuleHit increments a rule's match counter.
@@ -327,7 +327,7 @@ func (s *Store) UpdateAlertRule(ctx context.Context, r *AlertRule) error {
 
 // DeleteAlertRule removes an alert delivery rule.
 func (s *Store) DeleteAlertRule(ctx context.Context, id string) error {
-	return s.exec(ctx, `DELETE FROM alert_rule WHERE id = ?`, id)
+	return s.execOne(ctx, `DELETE FROM alert_rule WHERE id = ?`, id)
 }
 
 // AlertRuleByID loads one alert delivery rule.
@@ -398,9 +398,13 @@ func (s *Store) MarkNotificationsRead(ctx context.Context, userID, id string) er
 	return s.exec(ctx, `UPDATE notification SET read_at = ? WHERE user_id = ? AND id = ?`, FormatTime(nowUTC()), userID, id)
 }
 
+// activeAdminWhere selects the people User.IsAdmin is true for, by role or
+// through a directory group, whose account is active. Arguments: RoleAdmin, true.
+const activeAdminWhere = `(role = ? OR admin_via_group = ?) AND is_active = 1`
+
 // AdminUserIDs lists every active administrator, used for system alert fan-out.
 func (s *Store) AdminUserIDs(ctx context.Context) ([]string, error) {
-	rows, err := s.query(ctx, `SELECT id FROM app_user WHERE role = ? AND is_active = 1`, RoleAdmin)
+	rows, err := s.query(ctx, `SELECT id FROM app_user WHERE `+activeAdminWhere, RoleAdmin, true)
 	if err != nil {
 		return nil, err
 	}
@@ -712,9 +716,9 @@ func (s *Store) ListDocsFeedback(ctx context.Context) ([]*DocsFeedback, error) {
 	return out, rows.Err()
 }
 
-// ResolveDocsFeedback marks a feedback item handled.
+// ResolveDocsFeedback marks a feedback item handled; ErrNotFound without one.
 func (s *Store) ResolveDocsFeedback(ctx context.Context, id string) error {
-	return s.exec(ctx, `UPDATE docs_feedback SET resolved_at = ? WHERE id = ?`, FormatTime(nowUTC()), id)
+	return s.execOne(ctx, `UPDATE docs_feedback SET resolved_at = ? WHERE id = ?`, FormatTime(nowUTC()), id)
 }
 
 // PurgeDocsFeedback deletes feedback past its retention window.

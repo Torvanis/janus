@@ -284,13 +284,14 @@ func TestTrimChatHistory(t *testing.T) {
 	}{
 		{"unknown window", []chatWireMessage{msg("user", 10000, "u1"), msg("user", 10, "u2")}, 0, []string{"u1", "u2"}, 0},
 		{"fits", []chatWireMessage{msg("user", 400, "u1"), msg("assistant", 400, "a1"), msg("user", 400, "u2")}, 2000, []string{"u1", "a1", "u2"}, 0},
-		{"drops oldest", []chatWireMessage{msg("user", 1000, "u1"), msg("assistant", 400, "a1"), msg("user", 1000, "u2")}, 2000, []string{"a1", "u2"}, 1},
-		{"keeps system", []chatWireMessage{msg("system", 200, "s1"), msg("user", 1000, "u1"), msg("assistant", 1000, "a1"), msg("user", 200, "u2")}, 2000, []string{"s1", "a1", "u2"}, 1},
+		{"drops oldest", []chatWireMessage{msg("user", 1000, "u1"), msg("assistant", 400, "a1"), msg("user", 1000, "u2")}, 2000, []string{"u2"}, 2},
+		{"keeps system", []chatWireMessage{msg("system", 200, "s1"), msg("user", 1000, "u1"), msg("assistant", 1000, "a1"), msg("user", 200, "u2")}, 2000, []string{"s1", "u2"}, 2},
+		{"keeps later turns whole", []chatWireMessage{msg("user", 1000, "u1"), msg("assistant", 1000, "a1"), msg("user", 400, "u2"), msg("assistant", 400, "a2"), msg("user", 400, "u3")}, 2000, []string{"u2", "a2", "u3"}, 2},
 		{"latest alone too big", []chatWireMessage{msg("user", 100, "u1"), msg("user", 9000, "u2")}, 2000, []string{"u2"}, 1},
 		{"single message", []chatWireMessage{msg("user", 9000, "u1")}, 2000, []string{"u1"}, 0},
 		{"big window keeps 1/8 for reply", []chatWireMessage{msg("user", 4*120000, "u1"), msg("user", 10, "u2")}, 128000, []string{"u2"}, 1},
 		// A document counts by its recorded estimate, not its (short) wire text.
-		{"document counts its estimate", []chatWireMessage{withParts("u1", doc(600)), msg("assistant", 40, "a1"), msg("user", 40, "u2")}, 2000, []string{"a1", "u2"}, 1},
+		{"document counts its estimate", []chatWireMessage{withParts("u1", doc(600)), msg("assistant", 40, "a1"), msg("user", 40, "u2")}, 2000, []string{"u2"}, 2},
 		{"small document fits", []chatWireMessage{withParts("u1", doc(100)), msg("user", 40, "u2")}, 2000, []string{"u1", "u2"}, 0},
 		// An image is a flat 1000 tokens: in a 2000 window it pushes out the turn.
 		{"image is a flat 1000", []chatWireMessage{withParts("u1", img), msg("user", 40, "u2")}, 2000, []string{"u2"}, 1},

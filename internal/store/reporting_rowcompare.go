@@ -166,7 +166,7 @@ func reportBaselineKeys(dims []string, rows []reporting.Row) (map[string]bool, b
 }
 
 func (f reportFactSource) baseline(_ context.Context, dims, metrics []string, rows []reporting.Row, shift func(dim, v string) string) ([]map[string]*float64, []map[string]reporting.Approx, bool, error) {
-	buckets, err := reportBuckets(f.facts, dims, f.loc)
+	buckets, err := reportBuckets(reportFactsFor(f.facts, metrics), dims, f.loc)
 	if err != nil {
 		return nil, nil, false, err
 	}

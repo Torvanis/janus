@@ -17,6 +17,9 @@ func (s *Store) reportAnalysisLegacy(ctx context.Context, r *reporting.Result, f
 	d := r.Definition
 	counts := map[string]*float64{"priced_requests": reportNumber(0), "known_free_requests": reportNumber(0), "unpriced_requests": reportNumber(0), "disabled_cost_requests": reportNumber(0), "unknown_cost_requests": reportNumber(0)}
 	for _, f := range facts {
+		if IsInternalClientApp(f.e.ClientApp) {
+			continue
+		}
 		key := "unknown_cost_requests"
 		switch f.costStatus {
 		case "priced":
@@ -32,6 +35,9 @@ func (s *Store) reportAnalysisLegacy(ctx context.Context, r *reporting.Result, f
 	}
 	r.Sections = append(r.Sections, reportStatSection("cost_coverage", "Recorded cost confidence", counts, "Cost totals sum original integer nanodollar records, including legacy history. Missing price confidence does not erase recorded spend; zero recorded cost is not evidence that a request was free."))
 	loc, _ := time.LoadLocation(d.Timezone)
+	if err := reportClassifierRuns(ctx, r, reportFactSource{facts: facts, loc: loc}); err != nil {
+		return err
+	}
 	families := d.Sections
 	if len(families) == 0 && d.Template != "" {
 		families = []string{d.Template}
@@ -176,7 +182,7 @@ func (s *Store) reportAdoptionLegacy(ctx context.Context, r *reporting.Result, f
 	}
 	active := map[string]bool{}
 	for _, f := range facts {
-		if eligible[f.e.UserID] {
+		if eligible[f.e.UserID] && !IsInternalClientApp(f.e.ClientApp) {
 			active[f.e.UserID] = true
 		}
 	}
@@ -189,6 +195,12 @@ func (s *Store) reportQualityLegacy(ctx context.Context, r *reporting.Result, fa
 	groups, class, incomplete, disabled, unknown := 0., 0., 0., 0., 0.
 	var earliest time.Time
 	for _, f := range facts {
+		if earliest.IsZero() || f.e.CreatedAt.Before(earliest) {
+			earliest = f.e.CreatedAt
+		}
+		if IsInternalClientApp(f.e.ClientApp) {
+			continue
+		}
 		if !f.groupsKnown {
 			groups++
 		}
@@ -203,9 +215,6 @@ func (s *Store) reportQualityLegacy(ctx context.Context, r *reporting.Result, fa
 		}
 		if f.costStatus == "unknown" {
 			unknown++
-		}
-		if earliest.IsZero() || f.e.CreatedAt.Before(earliest) {
-			earliest = f.e.CreatedAt
 		}
 	}
 	values["unknown_group_requests"] = reportNumber(groups)
@@ -374,7 +383,7 @@ func (s *Store) reportBudgetsLegacy(ctx context.Context, r *reporting.Result, fa
 				values["remaining_usd"] = reportBudgetRemaining(b.AmountNano, matching)
 				values["utilization"] = reportRatio(*spent, amount)
 				days := at.Sub(b.Start).Hours() / 24
-				if days >= 1 && len(matching) > 0 {
+				if days >= 1 && reportRequestCount(matching) > 0 {
 					values["projected_usd"] = reportNumber(*spent * (b.End.Sub(b.Start).Hours() / 24) / days)
 				} else {
 					reportWarn(r, "Budget projection unavailable: insufficient elapsed history.")

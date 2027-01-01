@@ -8,8 +8,10 @@ import (
 	"fmt"
 	"sort"
 	"strings"
+	"sync"
 	"time"
 
+	"github.com/torvanis/janus/internal/adapter"
 	"github.com/torvanis/janus/internal/capability"
 )
 
@@ -284,7 +286,7 @@ func (s *Store) resolveRouterForRequest(ctx context.Context, router *ManagedMode
 	} else if err != nil && !errors.Is(err, ErrNotFound) {
 		return ResolvedModel{}, err
 	}
-	alias, err := s.routerDefaultAlias(ctx, defaultID)
+	alias, err := (&managedReads{s: s}).routerDefaultAlias(ctx, defaultID)
 	if err != nil && !errors.Is(err, errRouterDefaultIsRouter) {
 		return ResolvedModel{}, err
 	}
@@ -411,11 +413,52 @@ func (s *Store) ModelByName(ctx context.Context, name string) (*Model, error) {
 // caller is actually granted (see Server.chooseGrantedCandidate).
 // ErrNotFound when nothing matches.
 func (s *Store) ModelsByName(ctx context.Context, name string) ([]*Model, error) {
-	models, err := s.ListModels(ctx, ModelFilter{Status: ModelEnabled, Servable: true})
+	read := func() ([]*Model, error) {
+		return s.ListModels(ctx, ModelFilter{Status: ModelEnabled, Servable: true})
+	}
+	if kept, ok := ctx.Value(enabledModelsKey{}).(*enabledModels); ok {
+		load := read
+		read = func() ([]*Model, error) { return kept.get(s.ModelRevision(), load) }
+	}
+	models, err := read()
 	if err != nil {
 		return nil, err
 	}
 	return matchModelName(models, name)
+}
+
+type enabledModelsKey struct{}
+
+// enabledModels is the list as of one model revision. What is resolved from
+// it ends in a cache under the current revision, so after a change it must
+// not answer from before it.
+type enabledModels struct {
+	mu       sync.Mutex
+	list     []*Model
+	revision uint64
+}
+
+func (k *enabledModels) get(revision uint64, load func() ([]*Model, error)) ([]*Model, error) {
+	k.mu.Lock()
+	defer k.mu.Unlock()
+	if k.list != nil && k.revision == revision {
+		return k.list, nil
+	}
+	list, err := load()
+	if err != nil {
+		return nil, err
+	}
+	if list == nil {
+		list = []*Model{}
+	}
+	k.list, k.revision = list, revision
+	return list, nil
+}
+
+// WithEnabledModels lets one request that looks up many names read the list
+// of enabled models once.
+func WithEnabledModels(ctx context.Context) context.Context {
+	return context.WithValue(ctx, enabledModelsKey{}, &enabledModels{})
 }
 
 // ModelsNamedAnyStatus is ModelsByName over every model of a live upstream
@@ -551,6 +594,10 @@ func (s *Store) UpsertDiscoveredModel(ctx context.Context, upstreamID, name stri
 		if st, err := capability.Parse(caps); err == nil {
 			if kind := st.AdminMediaModality(); kind != "" {
 				modalities = []string{kind}
+			} else if len(modalities) == 1 && modalities[0] == adapter.ModalityRealtime && st.AdminTextOnly() {
+				// The name reads like a voice model, but the administrator
+				// says it answers in text.
+				modalities = []string{adapter.ModalityChat}
 			}
 		}
 		return false, s.exec(ctx, `UPDATE model SET discovered_at = ?, modalities = ?, status = ?, status_before_stale = '' WHERE id = ?`,
@@ -734,11 +781,11 @@ func (s *Store) RateCardAt(ctx context.Context, modelID string, at time.Time) (*
 // (499) says nothing about the model either and is left out the same way.
 // Models with no qualifying traffic are simply absent from the map.
 func (s *Store) ModelHealthStats(ctx context.Context, since time.Time) (map[string]ModelHealthStats, error) {
-	rows, err := s.query(ctx, `SELECT model_id, COUNT(*),
+	rows, err := s.query(ctx, `SELECT `+ranModelID+`, COUNT(*),
 		COALESCE(SUM(CASE WHEN http_status >= 500 OR error_code LIKE 'upstream.%' THEN 1 ELSE 0 END), 0)
 		FROM usage_event
 		WHERE created_at >= ? AND model_id <> '' AND error_code NOT LIKE 'policy.%' AND http_status <> 499
-		GROUP BY model_id`, FormatTime(since))
+		GROUP BY `+ranModelID, FormatTime(since))
 	if err != nil {
 		return nil, fmt.Errorf("model health stats: %w", err)
 	}

@@ -66,7 +66,7 @@ func TestChatInstructionsAndEffort(t *testing.T) {
 	}
 	msgs := body["messages"].([]any)
 	first := msgs[0].(map[string]any)
-	if first["role"] != "system" || first["content"] != "Answer in British English.\n\nYou are a patient maths tutor." {
+	if first["role"] != "system" || !strings.HasPrefix(first["content"].(string), "Answer in British English.\n\nYou are a patient maths tutor.\n\nToday is ") {
 		t.Errorf("system message = %v", first)
 	}
 	if last := msgs[len(msgs)-1].(map[string]any); last["content"] != "What is 7 x 8?" {
@@ -79,8 +79,8 @@ func TestChatInstructionsAndEffort(t *testing.T) {
 		t.Fatalf("instructions stored as %q (err %v)", c.InstructionsEnc, err)
 	}
 
-	// Clearing effort and instructions: no system message from the
-	// conversation, no reasoning_effort.
+	// Clearing effort and instructions: nothing but the date in
+	// the system message, no reasoning_effort.
 	if rec := h.doAsSession(sess, http.MethodPatch, "/api/v1/chat/conversations/"+conv.ID, map[string]any{"instructions": "", "reasoning_effort": ""}); rec.Code != http.StatusOK {
 		t.Fatalf("patch: %d %s", rec.Code, rec.Body.String())
 	}
@@ -93,8 +93,8 @@ func TestChatInstructionsAndEffort(t *testing.T) {
 	if _, ok := body["reasoning_effort"]; ok {
 		t.Errorf("reasoning_effort still sent: %v", body["reasoning_effort"])
 	}
-	if first := body["messages"].([]any)[0].(map[string]any); first["role"] == "system" {
-		t.Errorf("system message still sent: %v", first)
+	if first := body["messages"].([]any)[0].(map[string]any); first["role"] != "system" || !strings.HasPrefix(first["content"].(string), "Today is ") {
+		t.Errorf("more than the date is still sent: %v", first)
 	}
 	if rec := h.doAsSession(sess, http.MethodPatch, "/api/v1/chat/conversations/"+conv.ID, map[string]any{"reasoning_effort": "turbo"}); rec.Code != http.StatusBadRequest {
 		t.Errorf("bad effort accepted: %d", rec.Code)

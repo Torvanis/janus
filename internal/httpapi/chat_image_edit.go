@@ -56,12 +56,16 @@ func (s *Server) chatImageEditLimit(ctx context.Context, user *store.User, model
 	if subscription.IsPersonalModel(model) {
 		p = s.planCapabilityProfile(ctx, user, model)
 	} else {
-		resolved, err := s.Store.ResolveModelForRequest(ctx, model)
+		resolved, err := s.cachedResolveModel(ctx, model)
 		if err != nil || resolved.Model == nil {
 			return 0
 		}
 		p = resolved.Model.CapabilityProfile()
 	}
+	return imageEditLimit(p)
+}
+
+func imageEditLimit(p capability.Profile) int {
 	if can, known := p.Bool(adapter.CapImageEdit); !known || !can {
 		return 0
 	}

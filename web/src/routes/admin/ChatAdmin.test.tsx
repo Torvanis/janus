@@ -139,6 +139,83 @@ describe('Administration → Chat', () => {
     });
   });
 
+  it('voice calls: on or off, which models, and the usual voice', async () => {
+    const live = { name: 'gpt-live', label: 'gpt-live', kind: 'openai_live' };
+    const realtime = { name: 'gpt-realtime', label: 'gpt-realtime', kind: 'openai_realtime' };
+    mockGets({
+      ...baseDoc,
+      voice_enabled: true,
+      voice_models: [],
+      voice_model: '',
+      voice_name: '',
+      voice_choices: {
+        models: [live, realtime],
+        voices: { openai_live: [{ id: 'halo', label: 'Halo' }], openai_realtime: [{ id: 'cedar', label: 'Cedar' }] },
+      },
+    });
+    mocked.put.mockImplementation(async (_p: string, body: unknown) => ({ ...(body as object) }) as never);
+    const user = userEvent.setup();
+    renderAt('/admin/chat');
+    await user.click(await screen.findByLabelText('gpt-realtime'));
+    // The last one stays: turning voice off is the switch above.
+    expect((screen.getByLabelText('gpt-live') as HTMLInputElement).disabled).toBe(true);
+    await user.selectOptions(screen.getByLabelText('Default voice model'), 'gpt-live');
+    await user.selectOptions(screen.getByLabelText('Default voice'), 'halo');
+    // Before it is saved.
+    expect((screen.getByRole('button', { name: 'Play a sample of Halo' }) as HTMLButtonElement).disabled).toBe(false);
+    await user.click(screen.getByRole('button', { name: 'Save' }));
+    await waitFor(() => expect(mocked.put).toHaveBeenCalled());
+    expect(mocked.put.mock.calls[0]?.[1]).toMatchObject({
+      voice_models: ['gpt-live'],
+      voice_model: 'gpt-live',
+      voice_name: 'halo',
+    });
+    await user.click(screen.getByRole('checkbox', { name: 'Voice calls' }));
+    expect((screen.getByLabelText('Default voice') as HTMLSelectElement).disabled).toBe(true);
+    expect((screen.getByRole('button', { name: 'Play a sample of Halo' }) as HTMLButtonElement).disabled).toBe(true);
+  });
+
+  it('voices from two speech models: added, made the default, and removed', async () => {
+    mockGets({
+      ...baseDoc,
+      voice_enabled: true,
+      voice_models: [],
+      voice_model: '',
+      voice_name: '',
+      voice_steps: [],
+      voice_choices: {
+        models: [],
+        voices: {},
+        listen: [
+          { name: 'whisper', live: false },
+          { name: 'voxtral', live: true },
+        ],
+        speak: [{ name: 'kokoro', live: false }],
+      },
+    });
+    mocked.put.mockImplementation(async (_p: string, body: unknown) => ({ ...(body as object) }) as never);
+    const user = userEvent.setup();
+    renderAt('/admin/chat');
+    expect(await screen.findByText(/No voice model is enabled yet/)).toBeTruthy();
+    expect(screen.queryByLabelText('Default voice model')).toBeNull();
+    await user.click(screen.getByRole('button', { name: 'Add a voice' }));
+    await user.type(screen.getByLabelText(/^Name/), 'Our voice');
+    await user.selectOptions(screen.getByLabelText(/^Speech to text/), 'voxtral');
+    expect(screen.getByText('Words appear while people speak.')).toBeTruthy();
+    await user.click(screen.getByLabelText('This model can listen live'));
+    expect(screen.getByText('Words appear after each pause.')).toBeTruthy();
+    expect((screen.getByLabelText(/^Text to speech/) as HTMLSelectElement).value).toBe('kokoro');
+    await user.selectOptions(screen.getByLabelText('Default voice model'), 'Our voice');
+    expect(screen.queryByLabelText('Default voice')).toBeNull(); // it is chosen above
+    await user.click(screen.getByRole('button', { name: 'Save' }));
+    await waitFor(() => expect(mocked.put).toHaveBeenCalled());
+    const saved = mocked.put.mock.calls[0]?.[1] as { voice_model: string; voice_steps: { id: string }[] };
+    expect(saved.voice_steps).toMatchObject([{ name: 'Our voice', listen: 'voxtral', speak: 'kokoro', live: 'off' }]);
+    expect(saved.voice_model).toBe(`steps:${saved.voice_steps[0]!.id}`);
+    await user.click(screen.getByRole('button', { name: 'Remove Our voice' }));
+    expect(screen.queryByLabelText('Default voice model')).toBeNull();
+  });
+
   it('web pages: edits the rules, shows a field a variable set as locked, and saves the proxy write-only', async () => {
     const policy = {
       default: false,
@@ -234,6 +311,28 @@ describe('Administration → Chat', () => {
     await waitFor(() => expect(mocked.put).toHaveBeenCalled());
     const sent = mocked.put.mock.calls[0]?.[1] as ChatAdminDoc;
     expect([sent.naming, sent.naming_model]).toEqual(['model', 'qwen-27b']);
+  });
+
+  it('one switch covers web search, X search and the page reader at the provider', async () => {
+    mockGets({ ...baseDoc, provider_search: true, tools_off: ['web_search'] });
+    mocked.put.mockImplementation(async (_p: string, body: unknown) => body as never);
+    const user = userEvent.setup();
+    renderAt('/admin/chat/tools');
+    const all = (await screen.findByLabelText("Let a model's provider search the web and X, and open pages")) as HTMLInputElement;
+    const x = screen.getByLabelText('X search') as HTMLInputElement;
+    // It is about more than web search, so it works with that one off.
+    expect([all.checked, all.disabled, x.checked, x.disabled]).toEqual([true, false, true, false]);
+    await user.click(all);
+    expect([all.checked, x.checked, x.disabled]).toEqual([false, false, true]);
+    expect(screen.getByText(/^Off, because models' providers may not search X/)).toBeTruthy();
+    // X search keeps its own setting for when the switch is on again.
+    await user.click(screen.getByRole('button', { name: /^Save/ }));
+    await waitFor(() => expect(mocked.put).toHaveBeenCalled());
+    const sent = mocked.put.mock.calls[0]![1] as Record<string, unknown>;
+    expect(sent.provider_search).toBe(false);
+    expect(sent.tools_off).toBeUndefined();
+    await user.click(all);
+    expect([x.checked, x.disabled]).toEqual([true, false]);
   });
 
   it('web search for other models: off by default, key links, key never shown, test first', async () => {

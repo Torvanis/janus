@@ -155,11 +155,15 @@ export function PriceCatalogCard(): ReactNode {
                 {data.catalog.origin === 'downloaded' ? (
                   <>
                     <dt>From</dt>
-                    <dd className="mono">{data.catalog.url}</dd>
+                    <dd className="mono" style={{ overflowWrap: 'anywhere' }}>
+                      {data.catalog.url}
+                    </dd>
                   </>
                 ) : null}
                 <dt>Signed by</dt>
-                <dd className="mono">{data.catalog.key_id || 'not checked'}</dd>
+                <dd className="mono" style={{ overflowWrap: 'anywhere' }}>
+                  {data.catalog.key_id || 'not checked'}
+                </dd>
               </dl>
             ) : (
               <p role="alert" className="small">

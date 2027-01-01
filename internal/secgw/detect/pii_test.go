@@ -111,6 +111,48 @@ func TestPII_PAN_Negatives(t *testing.T) {
 	}
 }
 
+// A card number is found with another number behind or before it.
+func TestPII_PAN_BesideAnotherNumber(t *testing.T) {
+	for _, c := range []struct{ text, want string }{
+		{"My card is 4111 1111 1111 1111 12/27.", "4111 1111 1111 1111"},
+		{"My card is 4111-1111-1111-1111 12/27.", "4111-1111-1111-1111"},
+		{"My card is 4111111111111111 12/27.", "4111111111111111"},
+		{"My card is 4111111111111111 1/2027", "4111111111111111"},
+		{"My card is 4111 1111 1111 1111 12-27", "4111 1111 1111 1111"},
+		{"My card is 4111 1111 1111 1111 123", "4111 1111 1111 1111"},
+		{"Card 1 4111 1111 1111 1111 belongs to Ann.", "4111 1111 1111 1111"},
+		{"Order 98765 4111 1111 1111 1111 paid", "4111 1111 1111 1111"},
+		{"In 2024 4111-1111-1111-1111 was used", "4111-1111-1111-1111"},
+		{"amex 3782 822463 10005 12/27", "3782 822463 10005"},
+	} {
+		assertClassText(t, c.text, ClassPAN, c.want, SeverityHigh)
+	}
+	d := NewPIIDetector(PIIOptions{Classes: []PIIClass{ClassPAN}})
+	if ms := d.Detect("1 4111 1111 1111 1111 5555 5555 5555 4444 12/27"); len(ms) != 2 {
+		t.Errorf("two cards after a number: %+v", ms)
+	}
+}
+
+// Ordinary numbers beside each other are not cards because one of them, or a
+// part of a row, passes the checksum.
+func TestPII_PAN_OrdinaryNumbersBesideEachOther(t *testing.T) {
+	for _, text := range []string{
+		"id 4111111111111111 12 items",         // a long number and a count
+		"id 4111111111111111 13/27",            // not a month
+		"id 4111111111111111 0/27",             //
+		"id 4111111111111111 12/275",           // not a year
+		"7 4111 1111 1111 1111 2024 2025",      // a row of four-digit numbers
+		"9 1024 4111 1111 1111 1111 8192 4096", //
+		"id 41111111111111112 12/27",           // 17 digits: no card has them
+		"x4111 1111 1111 1111 12/27",           // the first group is part of a word
+		"4111 1111-1111 1111 12/27",            // two kinds of separator
+		"2026-12-31 10-22-59 18452",            //
+		"1767139200123 456",                    // a time in milliseconds
+	} {
+		assertNoClass(t, text, ClassPAN)
+	}
+}
+
 // ---- IBAN ------------------------------------------------------------------
 
 func TestIBANValid(t *testing.T) {

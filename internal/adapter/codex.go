@@ -11,6 +11,7 @@ import (
 	"net/http"
 	"strings"
 	"time"
+	"unicode/utf8"
 )
 
 // Codex speaks OpenAI's ChatGPT-plan inference surface
@@ -79,7 +80,7 @@ func (c *Codex) Prepare(up Upstream, req *Request) (*Prepared, error) {
 	case strings.HasPrefix(req.Path, "/v1/responses"):
 		return &Prepared{URL: joinURL(up.BaseURL, "/responses"), Header: header, Body: req.Body}, nil
 	}
-	return nil, fmt.Errorf("a ChatGPT plan serves chat completions and responses only, not %s", req.Path)
+	return nil, callerError("", fmt.Errorf("a ChatGPT plan serves chat completions and responses only, not %s", req.Path))
 }
 
 // CodexHeaders returns the identity and workspace headers the ChatGPT plan
@@ -156,18 +157,18 @@ func chatToResponses(body []byte, model string) ([]byte, string, error) {
 		Verbosity         string            `json:"verbosity"`
 	}
 	if err := json.Unmarshal(body, &in); err != nil {
-		return nil, "", fmt.Errorf("parse chat request: %w", err)
+		return nil, "", callerError("", fmt.Errorf("parse chat request: %w", err))
 	}
 	if in.N != nil && *in.N > 1 {
-		return nil, "", errors.New("a ChatGPT plan returns one choice per request; n must be 1")
+		return nil, "", callerError("n", errors.New("this model returns one choice per request; n must be 1"))
 	}
 	for _, m := range in.Modalities {
 		if m == "audio" {
-			return nil, "", errors.New("a ChatGPT plan cannot return audio through chat completions")
+			return nil, "", callerError("modalities", errors.New("this model cannot return audio through chat completions"))
 		}
 	}
 	if len(in.Messages) == 0 {
-		return nil, "", errors.New("messages must not be empty")
+		return nil, "", callerError("messages", errors.New("messages must not be empty"))
 	}
 
 	var instructions []string
@@ -175,13 +176,13 @@ func chatToResponses(body []byte, model string) ([]byte, string, error) {
 	for i, raw := range in.Messages {
 		var m chatMessage
 		if err := json.Unmarshal(raw, &m); err != nil {
-			return nil, "", fmt.Errorf("messages[%d]: %w", i, err)
+			return nil, "", callerError("messages", fmt.Errorf("messages[%d]: %w", i, err))
 		}
 		switch m.Role {
 		case "system", "developer":
 			text, err := plainText(m.Content)
 			if err != nil {
-				return nil, "", fmt.Errorf("messages[%d]: %w", i, err)
+				return nil, "", callerError("messages", fmt.Errorf("messages[%d]: %w", i, err))
 			}
 			if strings.TrimSpace(text) != "" {
 				instructions = append(instructions, text)
@@ -189,13 +190,13 @@ func chatToResponses(body []byte, model string) ([]byte, string, error) {
 		case "user":
 			parts, err := responsesUserParts(m.Content)
 			if err != nil {
-				return nil, "", fmt.Errorf("messages[%d]: %w", i, err)
+				return nil, "", callerError("messages", fmt.Errorf("messages[%d]: %w", i, err))
 			}
 			input = append(input, map[string]any{"type": "message", "role": "user", "content": parts})
 		case "assistant":
 			text, err := plainText(m.Content)
 			if err != nil {
-				return nil, "", fmt.Errorf("messages[%d]: %w", i, err)
+				return nil, "", callerError("messages", fmt.Errorf("messages[%d]: %w", i, err))
 			}
 			if text != "" {
 				input = append(input, map[string]any{"type": "message", "role": "assistant",
@@ -212,14 +213,14 @@ func chatToResponses(body []byte, model string) ([]byte, string, error) {
 		case "tool", "function":
 			text, err := plainText(m.Content)
 			if err != nil {
-				return nil, "", fmt.Errorf("messages[%d]: %w", i, err)
+				return nil, "", callerError("messages", fmt.Errorf("messages[%d]: %w", i, err))
 			}
 			if m.ToolCallID == "" {
-				return nil, "", fmt.Errorf("messages[%d]: a tool message needs tool_call_id", i)
+				return nil, "", callerError("messages", fmt.Errorf("messages[%d]: a tool message needs tool_call_id", i))
 			}
 			input = append(input, map[string]any{"type": "function_call_output", "call_id": m.ToolCallID, "output": text})
 		default:
-			return nil, "", fmt.Errorf("messages[%d]: unsupported role %q", i, m.Role)
+			return nil, "", callerError("messages", fmt.Errorf("messages[%d]: unsupported role %q", i, m.Role))
 		}
 	}
 
@@ -247,14 +248,14 @@ func chatToResponses(body []byte, model string) ([]byte, string, error) {
 			}
 			t, err := responsesTool(raw)
 			if err != nil {
-				return nil, "", fmt.Errorf("tools[%d]: %w", i, err)
+				return nil, "", callerError("tools", fmt.Errorf("tools[%d]: %w", i, err))
 			}
 			tools = append(tools, t)
 		}
 		out["tools"] = tools
 		choice, err := responsesToolChoice(in.ToolChoice)
 		if err != nil {
-			return nil, "", err
+			return nil, "", callerError("tool_choice", err)
 		}
 		out["tool_choice"] = choice
 		parallel := true
@@ -272,7 +273,7 @@ func chatToResponses(body []byte, model string) ([]byte, string, error) {
 	if len(in.ResponseFormat) > 0 && string(in.ResponseFormat) != "null" {
 		format, err := responsesTextFormat(in.ResponseFormat)
 		if err != nil {
-			return nil, "", err
+			return nil, "", callerError("response_format", err)
 		}
 		if format != nil {
 			out["text"] = map[string]any{"format": format}
@@ -461,11 +462,14 @@ func responsesTextFormat(raw json.RawMessage) (any, error) {
 
 // codexEvent is the subset of Responses stream events the translation reads.
 type codexEvent struct {
-	Type        string          `json:"type"`
-	Delta       string          `json:"delta"`
-	OutputIndex int             `json:"output_index"`
-	Item        codexOutputItem `json:"item"`
-	Response    struct {
+	Type        string `json:"type"`
+	Delta       string `json:"delta"`
+	OutputIndex int    `json:"output_index"`
+	// ContentIndex is the part of the message item the text or annotation
+	// belongs to; positions count from the start of that part.
+	ContentIndex int             `json:"content_index"`
+	Item         codexOutputItem `json:"item"`
+	Response     struct {
 		ID                string `json:"id"`
 		Model             string `json:"model"`
 		Status            string `json:"status"`
@@ -501,6 +505,7 @@ type codexOutputItem struct {
 	CallID    string `json:"call_id"`
 	Name      string `json:"name"`
 	Arguments string `json:"arguments"`
+	Status    string `json:"status"`
 	// Action is a hosted search call's query and sources.
 	Action *searchAction `json:"action"`
 	// Code and Outputs: a code_interpreter_call's program and its logs.
@@ -561,14 +566,19 @@ type codexTranslator struct {
 	toolIndex map[int]int
 	tools     []map[string]any // aggregated tool calls (buffered mode)
 	text      strings.Builder
+	// chars counts the characters of text, and parts holds how many there
+	// were when each part of the reply began ([output, content] index).
+	chars     int
+	parts     map[[2]int]int
 	reasoning strings.Builder
+	refusal   strings.Builder
 	usage     *codexUsage
 	finish    string
 	err       error
 }
 
 func newCodexTranslator(model string) *codexTranslator {
-	return &codexTranslator{model: model, id: "chatcmpl-janus", created: time.Now().Unix(), toolIndex: map[int]int{}}
+	return &codexTranslator{model: model, id: "chatcmpl-janus", created: time.Now().Unix(), toolIndex: map[int]int{}, parts: map[[2]int]int{}}
 }
 
 // event applies one Responses event and returns the chat deltas it
@@ -583,15 +593,23 @@ func (t *codexTranslator) event(ev codexEvent) []map[string]any {
 			t.model = ev.Response.Model
 		}
 	case "response.output_text.delta":
+		part := [2]int{ev.OutputIndex, ev.ContentIndex}
+		if _, ok := t.parts[part]; !ok {
+			t.parts[part] = t.chars
+		}
 		t.text.WriteString(ev.Delta)
+		t.chars += utf8.RuneCountInString(ev.Delta)
 		return []map[string]any{{"content": ev.Delta}}
+	case "response.refusal.delta":
+		t.refusal.WriteString(ev.Delta)
+		return []map[string]any{{"refusal": ev.Delta}}
 	case "response.reasoning_summary_text.delta", "response.reasoning_text.delta":
 		t.reasoning.WriteString(ev.Delta)
 		return []map[string]any{{"reasoning_content": ev.Delta}}
 	case "response.output_text.annotation.added":
 		if a := ev.Annotation; a != nil && a.Type == "url_citation" && a.URL != "" {
-			return []map[string]any{{"annotations": []any{map[string]any{"type": "url_citation",
-				"url_citation": map[string]any{"url": a.URL, "title": a.Title, "start_index": a.StartIndex, "end_index": a.EndIndex}}}}}
+			at := t.parts[[2]int{ev.OutputIndex, ev.ContentIndex}]
+			return []map[string]any{{"annotations": []any{urlCitation(a.URL, a.Title, at+a.StartIndex, at+a.EndIndex)}}}
 		}
 	case "response.output_item.added":
 		if kind := hostedCallKind(ev.Item.Type); kind != "" {
@@ -615,7 +633,11 @@ func (t *codexTranslator) event(ev codexEvent) []map[string]any {
 		return []map[string]any{{"tool_calls": []any{map[string]any{"index": idx, "function": map[string]any{"arguments": ev.Delta}}}}}
 	case "response.output_item.done":
 		if kind := hostedCallKind(ev.Item.Type); kind != "" {
-			d := activityDelta(kind, "done", ev.Item.Action)
+			status := "done"
+			if ev.Item.Status == "failed" {
+				status = "failed"
+			}
+			d := activityDelta(kind, status, ev.Item.Action)
 			if kind == "code_execution" {
 				codeActivity(d, ev.Item.Code, ev.Item.Outputs)
 			}
@@ -638,12 +660,14 @@ func (t *codexTranslator) event(ev codexEvent) []map[string]any {
 		t.finished = true
 		t.usage = ev.Response.Usage
 		switch {
-		case len(t.tools) > 0:
-			t.finish = "tool_calls"
+		// Cut short comes first: the last tool call may stop midway, and
+		// "tool_calls" would tell an agent to run it.
 		case ev.Response.IncompleteDetails.Reason == "max_output_tokens":
 			t.finish = "length"
 		case ev.Response.IncompleteDetails.Reason == "content_filter":
 			t.finish = "content_filter"
+		case len(t.tools) > 0:
+			t.finish = "tool_calls"
 		default:
 			t.finish = "stop"
 		}
@@ -768,6 +792,12 @@ func (c *Codex) TransformResponse(req *Request, body []byte) ([]byte, error) {
 	if t.reasoning.Len() > 0 {
 		msg["reasoning_content"] = t.reasoning.String()
 	}
+	if t.refusal.Len() > 0 {
+		msg["refusal"] = t.refusal.String()
+		if t.text.Len() == 0 {
+			msg["content"] = nil
+		}
+	}
 	if len(acts) > 0 {
 		msg["janus_activities"] = acts
 	}
@@ -843,13 +873,16 @@ func (c *Codex) ExtractUsage(body []byte) (Usage, bool) {
 	}
 	col := &codexCollector{}
 	forEachSSEData(body, col.feedPayload)
-	return col.usage, col.usage.Reported
+	return col.Usage(), col.usage.Reported
 }
 
 // NewStreamCollector implements Adapter.
 func (c *Codex) NewStreamCollector() StreamCollector { return &codexCollector{} }
 
-type codexCollector struct{ usage Usage }
+type codexCollector struct {
+	usage    Usage
+	searches searchesSeen
+}
 
 func (c *codexCollector) Feed(line []byte) {
 	if payload, ok := sseData(line); ok {
@@ -858,6 +891,7 @@ func (c *codexCollector) Feed(line []byte) {
 }
 
 func (c *codexCollector) feedPayload(payload []byte) {
+	c.searches.item(payload)
 	var ev codexEvent
 	if json.Unmarshal(payload, &ev) != nil {
 		return
@@ -870,4 +904,4 @@ func (c *codexCollector) feedPayload(payload []byte) {
 	}
 }
 
-func (c *codexCollector) Usage() Usage { return c.usage }
+func (c *codexCollector) Usage() Usage { return c.searches.apply(c.usage, 0) }

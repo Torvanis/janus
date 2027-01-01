@@ -1,0 +1,285 @@
+/* Voice calls in Chat (VoicePanel.tsx). */
+.chat-voice-button {
+  display: grid;
+  place-items: center;
+  flex: none;
+  width: 36px;
+  height: 36px;
+  border: 0;
+  border-radius: 50%;
+  background: none;
+  color: var(--janus-color-text-secondary);
+  cursor: pointer;
+}
+.chat-voice-button:hover:not(:disabled) {
+  background: var(--janus-state-hover);
+  color: var(--janus-color-text-primary);
+}
+.chat-voice-button:disabled {
+  opacity: 0.35;
+  cursor: default;
+}
+
+/* The panel stands where the composer stood, with its shape. */
+.chat-voice {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto;
+  grid-template-areas: 'head actions' 'captions captions' 'notice notice';
+  align-items: center;
+  gap: 12px 16px;
+  padding: 16px 16px 16px 20px;
+  border: 1px solid var(--janus-color-border-default);
+  border-radius: 24px;
+  background: var(--janus-color-bg-surface-raised);
+  box-shadow: var(--janus-shadow-2);
+}
+.chat-voice-head {
+  grid-area: head;
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  min-width: 0;
+}
+.chat-voice-state {
+  font-size: 1rem;
+  font-weight: 600;
+  color: var(--janus-color-text-primary);
+}
+.chat-voice-time {
+  color: var(--janus-color-text-muted);
+  font-size: 0.9rem;
+  font-variant-numeric: tabular-nums;
+}
+.chat-voice-actions {
+  grid-area: actions;
+  display: flex;
+  align-items: center;
+  gap: 10px;
+}
+/* One question went wrong; the call goes on. */
+.chat-voice-notice {
+  grid-area: notice;
+  margin: 0;
+  padding-top: 10px;
+  border-top: 1px solid var(--janus-color-border-default);
+  color: var(--janus-color-text-secondary);
+  font-size: 0.9rem;
+  overflow-wrap: anywhere;
+}
+.chat-voice-round {
+  display: grid;
+  place-items: center;
+  width: 44px;
+  height: 44px;
+  border: 1px solid var(--janus-color-border-default);
+  border-radius: 50%;
+  background: var(--janus-color-bg-surface-hover);
+  color: var(--janus-color-text-primary);
+  cursor: pointer;
+}
+.chat-voice-round:hover {
+  border-color: var(--janus-color-border-strong);
+}
+.chat-voice-round[aria-pressed='true'] {
+  background: var(--janus-color-text-primary);
+  color: var(--janus-color-bg-canvas);
+}
+.chat-voice-end {
+  border-color: transparent;
+  background: var(--janus-color-danger-solid);
+  color: var(--janus-color-bg-canvas);
+}
+.chat-voice-end:hover {
+  border-color: transparent;
+  opacity: 0.9;
+}
+.chat-voice-end:disabled {
+  opacity: 0.5;
+  cursor: default;
+}
+
+/* Four bars: still while listening to silence, moving with whoever talks. */
+.chat-voice-orb {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 3px;
+  flex: none;
+  width: 40px;
+  height: 40px;
+  border-radius: 50%;
+  background: var(--janus-color-primary-subtle);
+  color: var(--janus-color-primary-on-subtle);
+}
+.chat-voice-orb > span {
+  width: 3px;
+  height: calc(5px + 20px * var(--level, 0));
+  border-radius: 2px;
+  background: currentColor;
+  transition: height 90ms linear;
+}
+.chat-voice-orb > span:nth-child(1),
+.chat-voice-orb > span:nth-child(4) {
+  height: calc(5px + 10px * var(--level, 0));
+}
+.chat-voice[data-state='speaking'] .chat-voice-orb {
+  background: var(--janus-color-primary-bg);
+  color: var(--janus-color-primary-fg);
+}
+.chat-voice[data-state='starting'] .chat-voice-orb > span,
+.chat-voice[data-state='thinking'] .chat-voice-orb > span {
+  height: 5px;
+  width: 5px;
+  border-radius: 50%;
+  animation: chat-voice-wait 1.2s ease-in-out infinite;
+}
+.chat-voice[data-state='starting'] .chat-voice-orb > span:last-child,
+.chat-voice[data-state='thinking'] .chat-voice-orb > span:last-child {
+  display: none;
+}
+.chat-voice-orb > span:nth-child(2) {
+  animation-delay: 0.15s !important;
+}
+.chat-voice-orb > span:nth-child(3) {
+  animation-delay: 0.3s !important;
+}
+.chat-voice[data-state='ended'] .chat-voice-orb,
+.chat-voice[data-state='paused'] .chat-voice-orb,
+.chat-voice[data-state='listening'][data-muted='true'] .chat-voice-orb {
+  background: var(--janus-color-bg-surface-hover);
+  color: var(--janus-color-text-muted);
+}
+@keyframes chat-voice-wait {
+  0%,
+  60%,
+  100% {
+    opacity: 0.35;
+  }
+  30% {
+    opacity: 1;
+  }
+}
+
+/* Two lines of talk. Each shows the end of what is being said. */
+.chat-voice-captions {
+  grid-area: captions;
+  display: grid;
+  align-content: end;
+  gap: 6px;
+  min-height: 5.6em;
+  font-size: 0.95rem;
+  line-height: 1.45;
+}
+.chat-voice-line {
+  display: grid;
+  grid-template-columns: 3.4em minmax(0, 1fr);
+  margin: 0;
+}
+.chat-voice-who {
+  color: var(--janus-color-text-muted);
+  font-size: 0.85em;
+  line-height: 1.7;
+}
+.chat-voice-words {
+  display: flex;
+  flex-direction: column;
+  justify-content: flex-end;
+  max-height: 2.9em;
+  overflow: hidden;
+  color: var(--janus-color-text-primary);
+  overflow-wrap: anywhere;
+}
+.chat-voice-line-you .chat-voice-words {
+  color: var(--janus-color-text-secondary);
+}
+.chat-voice-hint {
+  align-self: center;
+  margin: 0;
+  color: var(--janus-color-text-muted);
+}
+
+.chat-voice-problem {
+  grid-template-columns: minmax(0, 1fr);
+  grid-template-areas: none;
+}
+.chat-voice-problem .chat-voice-actions {
+  grid-area: auto;
+  justify-content: flex-end;
+}
+.chat-voice-title {
+  margin: 0 0 4px;
+  font-size: 1rem;
+  font-weight: 600;
+}
+.chat-voice-detail {
+  margin: 0;
+  color: var(--janus-color-text-secondary);
+  font-size: 0.92rem;
+  line-height: 1.5;
+}
+
+.chat-heard {
+  margin: 10px 0 0;
+}
+.chat-call-end {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  margin: 10px 0 0;
+  color: var(--janus-color-text-muted);
+  font-size: 0.8rem;
+}
+.chat-msg-user .chat-call-end,
+.chat-msg-user .chat-stopped {
+  justify-content: flex-end;
+  text-align: right;
+}
+
+/* A phone in the hand: big buttons at the thumb, words above them. */
+@media (max-width: 640px) {
+  .chat-voice {
+    grid-template-columns: minmax(0, 1fr);
+    grid-template-areas: 'head' 'captions' 'notice' 'actions';
+    gap: 14px;
+    padding: 16px;
+    border-radius: 20px;
+  }
+  .chat-voice-captions {
+    min-height: 7.2em;
+    font-size: 1rem;
+  }
+  .chat-voice-words {
+    max-height: 4.35em;
+  }
+  .chat-voice-time {
+    margin-left: auto;
+  }
+  .chat-voice-actions {
+    justify-content: center;
+    gap: 28px;
+  }
+  .chat-voice-round {
+    width: 56px;
+    height: 56px;
+  }
+  .chat-voice-problem {
+    grid-template-areas: none;
+  }
+  .chat-voice-problem .chat-voice-actions {
+    justify-content: stretch;
+    gap: 10px;
+  }
+  .chat-voice-problem .chat-voice-actions > button {
+    flex: 1;
+    min-height: 44px;
+    justify-content: center;
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .chat-voice-orb > span {
+    height: 10px !important;
+    transition: none;
+    animation: none !important;
+  }
+}

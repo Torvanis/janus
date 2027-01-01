@@ -396,3 +396,61 @@ func TestUpstreamDownAlertsOnceAcrossReplicas(t *testing.T) {
 		t.Fatalf("unreachable alerts = %d after a recovery and a second outage, want 2", got)
 	}
 }
+
+// Two replicas check one upstream: they count its failures together, one
+// success seen by either brings it back, and a restart does not forget.
+func TestReplicasCountFailedChecksTogether(t *testing.T) {
+	h := newHarness(t)
+	ctx := context.Background()
+	up := h.createUpstream(t, "shared")
+	replica := func() *discovery.Service {
+		logger := slog.New(slog.NewTextHandler(io.Discard, nil))
+		metrics := telemetry.New("test", "test")
+		return discovery.New(h.store, h.cipher, h.server.Client(), metrics, alerting.New(h.store, alerting.SMTPConfig{}, h.server.Client(), metrics, logger), logger, time.Hour)
+	}
+	other := replica()
+	failed := func(want int) {
+		t.Helper()
+		if n, err := h.store.FailedChecks(ctx, store.UpstreamCheck(up.ID)); n != want || err != nil {
+			t.Fatalf("%d failed checks in a row, %v, want %d", n, err, want)
+		}
+	}
+	h.provider.set(http.StatusInternalServerError)
+	h.svc.RunFor(ctx, up)
+	other.RunFor(ctx, up) // the same moment
+	failed(1)
+	h.svc.RunFor(ctx, up)
+	restarted := replica()
+	h.svc.RunFor(ctx, up)
+	restarted.RunFor(ctx, up)
+	failed(store.NotRespondingAfter)
+	h.provider.set(http.StatusOK, "gpt-a")
+	other.RunFor(ctx, up)
+	failed(0)
+}
+
+// The replicas check at the same interval, but not at the same moment: what
+// both see within one interval is one failed check, however far apart.
+func TestReplicasAnyTimeApartCountOneFailedCheckPerInterval(t *testing.T) {
+	h := newHarness(t) // checks every hour
+	ctx := context.Background()
+	up := h.createUpstream(t, "apart")
+	logger := slog.New(slog.NewTextHandler(io.Discard, nil))
+	metrics := telemetry.New("test", "test")
+	other := discovery.New(h.store, h.cipher, h.server.Client(), metrics,
+		alerting.New(h.store, alerting.SMTPConfig{}, h.server.Client(), metrics, logger), logger, time.Hour)
+	h.provider.set(http.StatusInternalServerError)
+	h.svc.RunFor(ctx, up)
+	for _, c := range []struct {
+		ago  time.Duration
+		want int
+	}{{30 * time.Minute, 1}, {59 * time.Minute, 2}} {
+		if _, err := h.store.DB().Exec(`UPDATE failed_check SET failed_at = '` + store.FormatTime(time.Now().Add(-c.ago)) + `'`); err != nil {
+			t.Fatal(err)
+		}
+		other.RunFor(ctx, up)
+		if n, err := h.store.FailedChecks(ctx, store.UpstreamCheck(up.ID)); n != c.want || err != nil {
+			t.Errorf("the other replica failed %s later: %d failed checks (%v), want %d", c.ago, n, err, c.want)
+		}
+	}
+}

@@ -1,5 +1,211 @@
 # Changelog
 
+## [2027.1.1] — 2027-01-01
+
+### Before you upgrade
+
+- **Prices per request are billed from now on.** A price per request in a model's price list was shown but never charged. Every request the provider answers now costs it, beside the tokens or other units, and it counts toward spend quotas. Look through your price lists first. Costs already recorded stay as they are.
+- **Recorded costs and quota use can rise for two more reasons.** The provider's fee for its own web search is now part of the recorded cost, in Chat and for API requests (OpenAI's $10 per 1,000 searches was missing). What Usage insights spends on labeling requests is now part of the organization's total.
+- **Janus refuses to start with settings that cannot work**, and names the setting and its value. Until now it accepted them without a message. Check:
+  - `JANUS_USAGE_RETENTION_DAYS` and `JANUS_AUDIT_RETENTION_DAYS` must be at least 1. A zero or negative value deleted the whole log at the next daily cleanup. To keep records longer, set a larger number.
+  - `JANUS_OFFLINE`, `JANUS_STIG_PROFILE`, `JANUS_TLS_REQUIRE`, `JANUS_TLS_SELF_SIGNED`, `JANUS_TRUST_DOD_ROOTS`, `JANUS_COOKIE_SECURE`, `JANUS_UPDATE_CHECK`, `JANUS_PRICE_CATALOG_REQUIRE_SIGNATURE`, `JANUS_DEV_AUTH` and `JANUS_DEV_AUTH_ALLOW_UNSAFE` must be true or false (1, yes, on, 0, no and off also work). A misspelled value left the protection off.
+  - `JANUS_PURGE_JOB_TIME_UTC` must be a time of day such as `02:00`, `JANUS_SMTP_PORT` a number from 1 to 65535, and `JANUS_MAX_RESPONSE_BYTES` at least 1.
+- **List every proxy in `JANUS_TRUSTED_PROXIES`.** Janus now reads `X-Forwarded-For` from the right and takes the first address that is not a trusted proxy as the caller. If more than one proxy is in front of Janus (a CDN and an ingress controller, for example) and only one is listed, everyone appears as the other proxy and shares its sign-in limit.
+- **The voice button can appear in Chat right after the upgrade.** That happens for people who already have a voice model (`gpt-realtime-*`, `gpt-live-*`, `grok-voice-*`) that is enabled, priced and granted. To wait, turn off Voice calls under Administration → Chat → General. Voice calls open only from the address in `JANUS_PUBLIC_URL`, over https, and a proxy in front of Janus must pass WebSockets and the `Origin` header.
+- **Children have no web search in Chat unless Janus's own search is set up** (Administration → Chat → Tools), or their age range lets the model's provider search. Until now a model chosen directly searched at its provider, where Janus cannot check what it finds.
+- **Policies that are combined can block less or more than before.** When a mandatory organization policy and a team, model or token policy both apply, each keeps its own mode for what it looks for. See Security, and look at Administration → Safety & Security → Security → Bindings → Explain effective policy, which now has a row for each policy.
+- **A bare provider number (NPI) is no longer reported.** A ten-digit number counts as a US provider number only near a word such as NPI or provider, or under such a key or column heading.
+- **Directory sync (SCIM) leaves break-glass administrators alone.** These are the accounts whose address is on `JANUS_BOOTSTRAP_ADMIN_EMAILS`, and the administrator made by first-run setup. If you use directory sync, keep the variable set, take people off the list when they leave, and switch them off by hand. An account that a sync switched off before the upgrade stays off; the documentation says how to recover it (Bootstrapping the first administrator → Guard rail).
+- **First administrators need an address the sign-in provider vouches for.** An address the provider marks as not verified no longer makes anyone an administrator. When the provider says nothing about it, only the main provider (`JANUS_OIDC_PROVIDER_URL`) is trusted. If your first administrator signs in through an added provider that sends no `email_verified`, give them the role under People. Roles already given stay.
+- **Find service tokens that lost their expiry date.** Until now, changing the name or description of a service token removed its expiry date without a word, so it never expired. Open Administration → Service tokens and set a new date where one is missing. To see what was lost, filter the audit log by the action `service_token_updated` and look for entries with an `expires_at` before and an empty one after.
+- **Image and video safety findings are now deleted after 90 days, or beyond 100,000**, like other findings. The first cleanup runs within an hour of the upgrade. Export older ones first if you need them.
+- **Upgrading from 2026.12.3 runs migrations 0109 to 0120, 0130 and 0131.** They add tables, columns and indexes, and take past classifier runs out of the hourly request counts.
+  - On PostgreSQL the replicas that still serve are not held up, and the large indexes are built in the background after the start. On SQLite everything happens before Janus answers.
+  - With a request log of many millions of rows this takes minutes. The Helm chart's startup probe allows 30 minutes. If you use `helm upgrade --wait`, also give it a longer `--timeout` than its default of 5 minutes.
+  - On a Linux server set up with `install.py`, `janus-ctl upgrade` of 2026.12.3 and earlier reports an error after one minute, while Janus goes on with the upgrade. Follow it with `journalctl -u janus -f`, or run `sudo python3 install.py upgrade` with the `install.py` of this release, which waits up to 30 minutes.
+- **Allow 3 more seconds for a stop.** Set `terminationGracePeriodSeconds` above `JANUS_SHUTDOWN_DELAY` + `JANUS_SHUTDOWN_GRACE` + 8 seconds (was 5). The chart's default of 45 already fits the default grace of 30.
+- **No environment variable was renamed or removed.** `JANUS_STOP_GRACE_PERIOD` is new and is read by Docker Compose, not by Janus.
+- **Scripts and integrations** may notice these changes:
+  - Deleting a grant, quota, alert, blocking rule or administrator group that does not exist answers 404. It answered success.
+  - Someone who signs in with a temporary or expired password can only change it or sign out; everything else answers 403 `password_change_required`. A two-factor code works once.
+  - A failed alert webhook is tried twice more, so a receiver can get the same alert more than once.
+  - Giving a sign-in provider another issuer while accounts belong to it answers 409 with param `confirm_same_directory`, until the request is sent again with `confirm_same_directory: true`.
+  - Each access log line now has the user ID of the signed-in person.
+  - Janus starts while the identity provider is down. An alert that relied on a failed start should watch for the log line `identity provider not reachable at startup`.
+
+### Security
+
+- **Callers can no longer invent their address.** `X-Forwarded-For` is read from the right, past the proxies in `JANUS_TRUSTED_PROXIES`. Addresses with a port (Azure Application Gateway, some AWS load balancers) and IPv6 addresses in brackets are understood.
+- **Sign-in protection is stricter.** Wrong passwords sent at the same moment all count, password checks inside a session count too, a two-factor code works once, and a temporary or expired password must really be replaced before anything else. First-run setup cannot create more than one administrator.
+- **Administrator access cannot come from an address nobody checked.** See First administrators under Before you upgrade. An account that came from a sign-in provider is promoted only when the person signs in through that provider, not with a password or a smart card for the same account.
+- **Accounts stay with their person.**
+  - For directory sync, choose which provider synced people sign in with (Administration → Settings → Sign-in & provisioning → Synced people sign in with). Their `externalId` is then matched with that provider (with LDAP, the entry's permanent ID or DN), nobody can claim a synced account through another one, and it cannot be deleted until another one is chosen. Without a choice everything works as before.
+  - The slug of a provider cannot be changed once somebody has signed in with it. Janus asks before it accepts another issuer for a slug that accounts belong to, also when a deleted provider is added again. It does not ask when `JANUS_OIDC_PROVIDER_URL` is pointed at another server.
+  - An LDAP or Active Directory person who is renamed or moved to another unit keeps their account. Janus goes by the directory's permanent ID. Existing accounts switch over at their next sign-in.
+- **A team, model or token policy can only add to a mandatory organization policy.** A more specific policy of the same kind could replace what the mandatory check looked for.
+  - Each class, term list, rule, category and direction now keeps the mode of the policy that brought it. Where two policies look for the same thing, the stricter mode applies.
+  - A team policy that checks content with the other method (categories or Llama Guard) is asked beside the mandatory policy's check. It was ignored.
+- **Checks read what they used to skip.** Chat messages in an unusual form, a tool's own data under any name, text files that are not UTF-8, file names, transcripts, batch output files, and refusals and spoken answers in streamed replies are now read. Requests that slipped through can now be blocked or redacted.
+  - Text sent as token numbers cannot be read. It is refused with 400 under a check that blocks or redacts, and for people under Child Safety. LangChain users of `OpenAIEmbeddings` must then set `check_embedding_ctx_length=False`.
+  - A request that has the same key twice in one message is refused under a check that blocks or redacts.
+- **Codex WebSockets are refused where a check applies.** Codex signed in with ChatGPT opens a WebSocket that Janus cannot check. When a Security Gateway check covers the person, the inspecting proxy refuses it and Codex goes on over HTTPS, where every request is checked. Without such a check it is relayed and listed under Activity as "WebSocket, not inspected".
+- **A revoked key stops working through the inspecting proxy at once**, also on connections that are already open. A compressed request that unpacks past 32 MB counts as too large to check, not as checked.
+- **Stored responses and files of other people stay out of reach** also with escaped IDs and request bodies over 32 MB. Cookies of providers no longer reach callers.
+- **Secrets stay out of logs.** What people search for no longer reaches the log when the search service does not answer, and webhook addresses, which can contain a secret, are shortened to the host. Troubleshooting captures mask every sign-in token header that the request log masks; captures made before the upgrade keep the old values until they expire or are deleted.
+
+### Added
+
+- **Voice calls in Janus Chat.** The button left of Send starts a call. A voice model does the talking, and the chat model you picked gives the answers, with the tools you have switched on. That is the same for every voice.
+  - Interrupt at any time. What is said becomes normal, encrypted messages of the chat, so you can read it, search it and go on by typing. Sound is never stored.
+  - Choose the voice under Tools & models and press play to hear it first. A sample is billed like a very short call.
+  - A chat has one call at a time. What is typed in the same chat elsewhere during a call stays in the thread, and the chat model knows it. After a lost connection, Try again works within a few seconds and ends the call that was cut off, with its transcript and cost kept.
+  - Calls are billed to the team or person under Working under. The last message of a call shows its length and cost.
+  - What a person says counts as activity for the idle sign-out, as typing does. Silence and the voice's own speech do not.
+  - Administrators choose which voice models people may talk to, and the default voice, under Administration → Chat → Voice calls. Turning voice off ends running calls within seconds.
+- **Voices from your own speech models.** Put a voice together from a speech-to-text and a text-to-speech model, on your own servers or at a provider, under Administration → Chat → Voice calls → Add a voice. It works with every chat model and needs no live voice model.
+  - Every question and every sentence is checked before it is spoken, so these voices also work where a security policy refuses live voice. A blocked sentence does not end the call.
+  - Models that write while you speak are used live (Voxtral Realtime on vLLM, OpenAI's live transcription models); others get a recording after each pause. Answer me after, under Tools & models, sets how long the voice waits for you: a short, normal or long pause.
+  - When nothing of the answer is ready after 1.5 seconds, the voice says "Let me think about that." or "I'll look that up.", and after 15 seconds once "Still working on it." These lines are in English only. A paid speech model bills them about once a day for each voice and replica.
+  - The documentation has a guide for running speech engines yourself (Self-hosted engines → Speech engines for voice calls).
+- **Live voice calls for programs.** With a Janus token and an OpenAI client, a program can hold spoken conversations over a WebSocket: OpenAI's Realtime models and xAI's Grok Voice at `/v1/realtime`, and OpenAI's GPT-Live models at `/v1/live/sessions`. Only the base URL and the key change.
+  - All audio passes through Janus and is never stored. The provider's key never reaches the caller. WebRTC and SIP calls and client secrets are refused, because they go past Janus.
+  - Voice is off until an administrator enables, prices and grants a voice model. The price catalog has no prices for GPT-Live and Grok Voice yet, so enter them yourself.
+  - Each call is one row in the request log with its length, usage, cost and why it ended. GPT-Live and Grok Voice are billed by the length of the call, Realtime models by the tokens each answer reports. Usage that was never reported is shown as missing, not guessed.
+  - Used-up quotas, revoked tokens, disabled people, removed access and models turned off end a call within seconds, on every replica.
+  - Administration → Settings → General → Voice calls sets the longest call (60 minutes), the silence that ends a call (5 minutes), calls at once per person (2) and per replica (50), and whether the provider may search the web or call MCP servers (no).
+  - New error codes `policy.voice_limit` and `policy.voice_event_refused`, and metrics `janus_voice_calls_active`, `janus_voice_calls_started_total` and `janus_voice_calls_ended_total`.
+- **Security checks for live voice.** The Security Gateway reads both sides of a call as text while it is spoken, and a match in block mode ends the call. Part of a sentence can be heard before that. A policy can refuse live voice altogether (Refuse live voice calls), and a check in redact mode always does. Child Safety allows voice calls only where the age range has Talk in live voice calls on.
+- **Voice on your own SuperGrok or X Premium+ plan.** Select `grok-voice-latest` on the Subscriptions page. Chat then offers it as "(your plan)", and programs call `my/xai/grok-voice-latest`. The plan pays. If it cannot take a call, Janus says so and never uses the organization's key instead.
+- **Experimental: voice on your own ChatGPT plan.** Off by default (Administration → Settings → General → Voice calls → Let people talk on their own ChatGPT plan).
+  - **OpenAI does not document this connection for other programs, and its terms do not cover it.** It can stop working at any time, and OpenAI could limit an account that is used this way. Ask OpenAI before you offer it to other people.
+  - Janus needs outgoing connections on TCP 443 to any internet address for it, because the media servers are plain IP addresses that change.
+  - It is not available to people under Child Safety, in offline mode or in the FIPS edition.
+- **Read aloud in Chat.** A speaker button under a finished reply reads it aloud. Code, tables, formulas and web addresses are left out.
+  - It is there when Voice calls is on, a text-to-speech model responds that the person may use, and for children the age range allows live voice calls. Tools & models says which voice reads.
+  - The first sentence plays while the rest is made, and nothing more is made after a stop. Each part is a request to the speech model with its price, quotas and checks, listed as `janus-chat-read-aloud`. It counts toward a quota on Sound minutes, not on Sound clips made. The sound is not stored.
+  - API: `POST /api/v1/chat/conversations/{id}/messages/{message}/speech`.
+- **Chat models use their provider's own web search.** Grok, OpenAI, Claude and Gemini models search at their provider, also behind routers, pools and managed models. A request never gets both that search and Janus's.
+  - **Janus cannot check what a provider's search finds.** If you rely on a security policy to check what models read, turn off Let a model's provider search the web and X, and open pages (Administration → Chat → Tools). Janus then searches and opens pages itself, and there is no X search. The switch is on by default. Each person can also turn the provider's search off for their own chats.
+  - When a provider refuses to search for a model, Janus searches in the same reply, if its own search is set up and allowed, and the reply says so.
+  - A reply says who searched, for example "Searched the web with Grok". Sources are numbered links in the answer for every provider, and they stay in shared chats and exports. Google's search suggestions are shown under its answers.
+- **Web search for children is a choice for each age range.** By default Janus searches and opens the pages itself and checks both before the model reads them, and there is no X search. An administrator can let the model's provider do all three for an age range (Administration → Safety & Security → Child Safety → Age ranges → Web search in Chat).
+- **Chat shows only what works.** Making and editing pictures, videos, music, attached sound, voice calls, web search through your search service, deep research and Compare disappear while nothing can serve them for that person, and come back by themselves.
+  - Something is not responding after three failed checks in a row, the point where administrators are alerted. All replicas share the count.
+  - Chat models that do not respond stay in the picker, marked, and cannot be picked. Nothing typed is lost.
+  - Administration → Chat → General lists what is missing, why, and where to put it right. API: `GET /api/v1/admin/chat/features`.
+- **Chat models know today's date**, in the person's own time zone, typed and in voice calls.
+- **Choose who pays for classifier runs**, the calls Janus makes for security checks, Auto-routing and Usage insights (Administration → Settings → General → Cost of classifier runs). Separate pool, the default, is how it was. Add to the request puts the cost on the person, team, token and model of the request and counts it toward their budgets. People then see it in Requests, its CSV and the dashboards. A change applies to new requests only.
+- **People see a notice while prompts are recorded.** While an administrator records prompts or answers for troubleshooting, everybody whose requests can be among them sees it on every page, with the end time. People who only use an API token do not see it, so tell them yourself.
+
+### Changed
+
+- **Classifier runs are no longer counted as requests** in reports and on dashboards. They raised the number of requests and hid failures. Reports over past periods now show fewer requests, and the real success rate and speed. The runs have a line of their own with their count and cost.
+- **Request quotas no longer count what Janus refused**, so a client that keeps trying is let back in when the window allows. That includes questions a policy or Child Safety answered itself. Requests the provider failed still count.
+- **Team quotas and rolling quotas no longer slow down every request.** Each replica keeps the total for up to 5 seconds, as it did for personal quotas, so a team can go over its limit by up to 5 seconds of traffic.
+- **"Per 1,000 pages" is no longer offered when you add a price.** Janus has no endpoint for text recognition, so nothing was ever billed by the page. Prices already there stay.
+- **A reply in Chat stays on one route.** With Auto-routing, the tool steps of a reply go where its question went, with the same thinking level. Before, search results could move the reply to a bigger, slower model. The request log shows "Same reply".
+- **Voice models have the type Live voice** (`gpt-live-*`, `gpt-realtime-*`, `grok-voice-*` and Gemini Live), so no chat picker offers them. A type an administrator set is kept. xAI does not list its voice models, so Janus adds `grok-voice-latest` and `grok-voice-3.0` to xAI upstreams, turned off.
+- **Streamed Claude answers without an output cap can use the model's whole output limit** (128,000 tokens from Claude 4.6 on). They stopped at 64,000.
+- **Chat on AWS Bedrock refuses what it cannot pass on.** Tools, pictures and other files, `response_format` and `n` above 1 get a 400 that names the field. They were dropped without a word or sent as text. `top_p`, `stop`, `max_completion_tokens` and developer messages now reach the model. In a pool, such a request goes to a member that can take it.
+- **Child Safety: no picture from a streamed reply**, because the image check reads whole replies only. An image request with streaming on is refused, and a streamed chat reply stops before the picture. Pictures without streaming work as before.
+- **Deleting an age range asks where its children go.** Child Safety names them, and the strictest built-in range is preselected. A change through the API that leaves out a range moves its children to the strictest built-in range.
+- **Chat replies finish while Janus is updated or restarted**, within the shutdown time you set (`JANUS_SHUTDOWN_GRACE`, 30 seconds by default). The Docker Compose file gives Janus 45 seconds to stop. Docker stops a plain container after 10, so use `docker run --stop-timeout 45`.
+- **A video made in Chat is kept once**, with its chat. The second copy under Settings → Files goes as soon as the chat has its own. Copies made before the upgrade stay until they expire or are deleted.
+- **A temporary chat you delete is removed for good right away**, instead of 30 days later.
+- **After a Business key has lapsed**, existing security policies, managed models with a fallback, email alerts, identity providers and the directory can be edited or turned off. Turning one of them on again still needs a key.
+- **Administration → Requests shows "10,000+"** when more requests match, so the page no longer waits for all of them to be counted. Paging goes on past that; the CSV export and the API still count exactly.
+- **Two administrators no longer undo each other under Administration → Chat.** A save sends only what was changed. When somebody else changed the same setting meanwhile, nothing is saved and the page says so. `PUT /api/v1/admin/chat` takes an optional `base` for this and answers 409.
+- **Alerts:** each person gets an email of their own, so one address that no longer works does not stop it for everyone. Quota alerts state dollars and minutes. An upstream that stays down is announced again after 24 hours, and when only one replica cannot reach it, the alert names that replica. A license that renews by itself raises no expiry alert while its last sync is healthy.
+- **Audit log:** changes to the directory and to identity providers show every setting before and after, and whether a secret changed. Deleting a grant, quota or alert rule records what was removed. A change is recorded even when the browser disconnects while it is being saved.
+- **Errors:** report, team and sign-in errors have every documented field (`type`, `request_id`, `docs_url`), and the error catalog explains each code. Admin calls for something that does not exist answer 404 instead of 500.
+- **`openapi.json` is valid and complete again**: what to send for 76 more calls, which calls accept a personal API token, missing query parameters and correct success codes.
+- **API updates keep what you leave out.** Updating a service token, identity provider, the directory or display preferences no longer resets fields that are not sent. Removing a service token's expiry takes an explicit empty `expires_at`.
+- **Faster pages.** Chat, the model list, Models, Service tokens, People, Teams, Upstreams, Requests and the dashboards need far fewer database reads. Jobs per day and typical speed on the Models page are refreshed every 10 minutes. `GET /api/v1/models` takes `activity=false` to leave them out.
+
+### Fixed
+
+- **SQLite: a person leaving a page before it had loaded could leave the gateway answering errors until a restart.** A newer SQLite driver (SQLite 3.53.4) fixes it. PostgreSQL was not affected.
+- **Stopping Janus could lose usage records.** A panic at the very end of a stop could drop usage that was not written yet.
+- **Load-balanced pools:**
+  - A server that recovered from an outage gets traffic again. It could stay out of rotation until the replica restarted.
+  - One short outage takes a busy member out for 5 seconds, as documented, not for up to 2 minutes.
+  - When Google's sign-in fails for a Vertex member, the next member answers.
+  - After a failover the next model gets the settings the caller sent, not the ones fitted to the model that failed.
+- **AWS Bedrock and Google Vertex AI:** Bedrock models whose ID contains a colon, such as Claude, are no longer refused for a wrong signature. Vertex requests go to the address Google documents, and a replaced service account key is used from the next request on.
+- **Claude:**
+  - JSON schemas in `response_format` are enforced from Claude 4.5 on, where Claude supports the schema. A JSON answer that used web search is valid JSON.
+  - `strict` on a function tool is passed on, and large numbers in earlier tool calls arrive unchanged.
+  - A field Claude cannot serve, such as `n: 2`, gets a 400 that names it.
+- **Gemini:** requests with sound, video or web search keep their web images, files, JSON schema, `tool_choice` and seed. The Gemini API accepts snake_case field names (`system_instruction`, `inline_data`, `mime_type`) for models of other providers too.
+- **Answers that end early are reported as they ended.**
+  - An answer that is not finished says `finish_reason: length`, also when it holds tool calls. An OpenAI refusal shows its text instead of an empty answer.
+  - A stream that the provider breaks off is shown and logged as interrupted for Claude, Gemini and custom engines. A complete answer is no longer logged as interrupted when the provider closes the connection untidily after it.
+  - When a connection drops in the middle of an event, the client gets a readable error. A reply that breaks off without streaming gets a 502 and is not billed.
+- **Costs:**
+  - Each result of a batch is priced on its own, so a long-prompt price applies only to long prompts.
+  - Speech to text with a price for tokens and one per minute (`gpt-4o-transcribe`) is billed once: by the tokens the provider reports, else by the time of the audio. A price per second or per hour of audio now works too.
+  - Speech from a model with only a price per minute, second or hour is billed by the length of the sound.
+  - Web searches are billed when a reply is stopped or breaks off.
+  - A stopped or cut-off Claude answer is billed for the text it delivered, marked as estimated. Stopping an answer about a picture or file no longer bills the file as text.
+  - An xAI video is billed once, however often its result is fetched.
+  - The video safety check records the cost its provider quotes.
+  - A request without a price shows "No price" instead of $0.00 in a person's own list and dashboard.
+- **Quotas:**
+  - A request is no longer counted twice, or missed, when a counter is rebuilt while requests are running.
+  - Monthly and weekly quotas of a person or service token are no longer reset by the nightly cleanup when usage is kept for a short time.
+  - Hard-kill quotas stop Claude streams too. A request refused by one rate limit no longer uses up another.
+- **Reports and dashboards:**
+  - The provider reliability report leaves out requests Janus refused and requests the caller stopped.
+  - Usage recorded before a model was renamed, or before its provider was removed, is back in the charts by model. The Team page shows every active member, not only 50. "Top teams" counts what each team used.
+  - "30 d" and "90 d" figures cover exactly the days in the chart below them. Chat answers that used a tool show the speed of the answer itself.
+  - Images, video, speech and music with a price per unit count as priced. The quotas report shows media limits in dollars, minutes or counts.
+  - A security report that reaches back further than findings are kept says so.
+  - A control character in a model name no longer breaks Excel downloads, and every file of one run states the same "Data through" time.
+- **Security Gateway:**
+  - A redaction changes only the text that matched; the rest of the request arrives byte for byte as it was sent. Redacting a number in tool-call arguments leaves valid JSON.
+  - A card number is found beside its expiry date or a list number. Words, card numbers, Social Security numbers and secrets are found at the start of a line or after a tab in tool-call arguments.
+  - A whole-word term ("berry") no longer stops or changes a streamed reply because of part of a longer word ("strawberry").
+  - The request log says "Partly checked" when part of a reply, such as a picture or sound, could not be read, and "Redacted" for a streamed reply that was redacted.
+  - Saving a policy that is switched off or bound to nothing no longer changes live traffic.
+  - With a reply check or Child Safety on, the answer of a reasoning model is streamed as it is written. Checking a streamed reply takes about a quarter of the processor time it did.
+  - Only chat completions get a synthetic refusal; every other endpoint answers 403.
+- **Directory sync and sign-in:**
+  - Removing one person from a group in Entra ID no longer empties the group, and disabling a person there disables them in Janus. Two changes sent at the same moment no longer undo each other.
+  - Someone hired again after their data was deleted gets a new, empty account instead of an error.
+  - Janus starts while the identity provider is down. API keys and password sign-in work, and SSO comes back by itself.
+  - Signing in with a password or smart card no longer removes groups and the administrator role that come from your SSO provider. Email, name and groups that only UserInfo sends are read.
+  - "This is the last active administrator" no longer blocks changes to other people. Administrators who have the role from a directory group get in-app alerts.
+  - Sign-in during a database outage asks you to try again instead of saying the password is wrong.
+  - `Authorization: bearer` in small letters is accepted.
+- **Identity providers:** editing one opens with its saved values. The form was empty, and saving it reset fields and turned the provider on.
+- **Service tokens:** the Edit form shows the expiry date and keeps it. A date now means the end of that day in your time zone.
+- **Chat:**
+  - A reply that reads several long pages or files no longer fails when they do not all fit the model. The longest are shortened, and the model is told so.
+  - A message, a file or a draft can no longer land in the chat you just left. A rename or pin made while a message is being sent is kept, and so is the message.
+  - Deleting a chat stops a reply still being written in it. The daily cleanup removes every chat and account whose 30 days are over, not only the first 200 of each, and files that storage could not delete are tried again.
+  - When a provider refuses to answer, the reply says so. The model knows about a reply that an update cut short, so "Go on" works.
+  - Deep research searches the web also when you turned web search off for your chats; it ran with nothing that could search. The administrator's switches and the rules for children still win. Later questions no longer pay for the report twice.
+  - What a model says between tool steps is sent back to it once, not with every later step, which costs fewer input tokens. When a long chat is shortened, an answer is never sent without its question.
+  - A reply that reads slow pages is no longer shown as interrupted while it is still working. One that could not be followed for over two minutes is read again when the connection is back.
+  - "What did we talk about on Tuesday?" goes by your own time zone.
+  - Length limits count characters, not bytes, so text in Cyrillic, Greek, Arabic or Chinese is no longer refused early, and searches in such scripts are not cut inside a letter.
+  - One failed status check no longer loses a video that is still being made. Comparing models on a recording or video turns it into text once.
+  - Exports and shared links include replies that are only a picture, a file or a question.
+  - A new chat starts on your default model; only a model you pick yourself becomes the new default. Escape closes an open panel or menu without stopping the reply. Switching Memory no longer throws away instructions typed in the same panel. A chat whose first message was edited gets its automatic name.
+  - GPT-6 Luna without a tool from its provider can use Janus's tools again.
+- **Auto-routing:** an attached photo or PDF no longer makes a request look too large for the right route.
+- **Personal plans:** stopping during a sign-in renewal, or two replicas renewing at once, no longer disconnects the plan.
+- **Custom engines and video jobs:** a finished video that cannot be downloaded ends as failed with the reason, instead of staying in progress.
+- **Alerts and audit forwarding:** Send test on an email alert rule really sends an email, to the administrator who pressed it. Alerts no longer hold up model discovery or usage recording. An outage that begins after a restart is announced, and with several replicas an outage is reported after three check intervals, as with one. Syslog forwarding no longer loses records when the server closes an idle connection or a replica stops.
+- **Troubleshooting a crash:** a request that crashes inside Janus has a row in the request log, an access-log line and a stack in the log. Requests with invented HTTP methods can no longer grow memory and the metrics page.
+- **Console:**
+  - Grants, quotas and rate limits: search for and choose any person, not only the first 200.
+  - Text typed for one managed model and canceled can no longer be saved onto another. Rate cards and upstreams open with the current values.
+  - Unsaved changes stay when a page is refreshed in the background (Child Safety, and Administration → Chat, where leaving the page asks first). A default model that is off for now is shown as "(not available now)" and can be cleared.
+  - "Copied" appears only when the text was copied, and copying works on gateways opened over plain http.
+  - The license page no longer shows "none" as a message, and long price catalog addresses wrap on phones.
+- **Installing:** the container health check works with `JANUS_TLS_SELF_SIGNED=yes` and `=on`, and `GOMEMLIMIT` in Docker Compose's `.env` takes effect.
+
 ## [2026.12.3] — 2026-12-29
 
 ### Security

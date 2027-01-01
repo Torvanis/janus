@@ -47,10 +47,23 @@ func (s *Store) ListUpstreams(ctx context.Context) ([]*Upstream, error) {
 	if err := rows.Err(); err != nil {
 		return nil, err
 	}
-	for _, u := range out {
-		if err := s.queryRow(ctx, `SELECT COUNT(*) FROM model WHERE upstream_id = ?`, u.ID).Scan(&u.ModelCount); err != nil {
-			return nil, fmt.Errorf("count upstream models: %w", err)
+	if len(out) == 0 {
+		return out, nil
+	}
+	counts := map[string]int{}
+	if err := s.scanAll(ctx, func(scan func(...any) error) error {
+		var id string
+		var n int
+		if err := scan(&id, &n); err != nil {
+			return err
 		}
+		counts[id] = n
+		return nil
+	}, `SELECT upstream_id, COUNT(*) FROM model GROUP BY upstream_id`); err != nil {
+		return nil, fmt.Errorf("count upstream models: %w", err)
+	}
+	for _, u := range out {
+		u.ModelCount = counts[u.ID]
 	}
 	return out, nil
 }
@@ -86,6 +99,13 @@ func (s *Store) CreateUpstream(ctx context.Context, name, adapterType, baseURL, 
 // UpdateUpstream changes mutable fields. adapter_type is immutable by contract
 // and is deliberately absent from this statement.
 func (s *Store) UpdateUpstream(ctx context.Context, id, baseURL string, enabled bool, encryptedKey, mask string) error {
+	// Failed checks of another address or key, or from before it was turned
+	// off, say nothing about the upstream as it is now.
+	if err := s.exec(ctx, `DELETE FROM failed_check WHERE name = ? AND EXISTS (SELECT 1 FROM upstream
+		WHERE id = ? AND (base_url <> ? OR enabled <> ? OR ? <> ''))`,
+		UpstreamCheck(id), id, strings.TrimRight(baseURL, "/"), boolInt(enabled), encryptedKey); err != nil {
+		return err
+	}
 	if encryptedKey != "" {
 		return s.exec(ctx, `UPDATE upstream SET base_url = ?, enabled = ?, api_key_encrypted = ?, api_key_mask = ? WHERE id = ?`,
 			strings.TrimRight(baseURL, "/"), boolInt(enabled), encryptedKey, mask, id)
@@ -108,6 +128,9 @@ func (s *Store) SoftDeleteUpstream(ctx context.Context, id string) error {
 	// A deleted upstream's header policy assignment would otherwise linger
 	// in the policy editor pointing at a target that no longer exists.
 	if err := s.exec(ctx, `DELETE FROM header_policy_assignment WHERE target_type = ? AND target_id = ?`, HeaderTargetUpstream, id); err != nil {
+		return err
+	}
+	if err := s.exec(ctx, `DELETE FROM failed_check WHERE name = ?`, UpstreamCheck(id)); err != nil {
 		return err
 	}
 	return s.exec(ctx, `UPDATE upstream SET deleted_at = ?, enabled = 0 WHERE id = ?`, FormatTime(nowUTC()), id)

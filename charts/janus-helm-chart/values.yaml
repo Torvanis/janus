@@ -5,7 +5,7 @@ nameOverride: ""
 fullnameOverride: ""
 image:
   repository: ghcr.io/torvanis/janus
-  tag: "2026.12.3"
+  tag: "2027.1.1"
   digest: sha256:3dba2169d7f3fef9ba657985f92c3be762be269aa1cadddd1c11fd107bb824b5
   pullPolicy: IfNotPresent
 imagePullSecrets: []
@@ -129,11 +129,22 @@ shutdown:
   # finish once the listener closes (1-3600; gateway default 30).
   graceSeconds: null
 # Must exceed lifecycle.preStopSleepSeconds + shutdown.delaySeconds +
-# shutdown.graceSeconds (30 when unset) + 5 s for the usage writers; the
-# render fails otherwise.
+# shutdown.graceSeconds (30 when unset) + 8 s (5 for the usage writers, 3 for
+# queued alerts and forwarded audit records); the render fails otherwise.
 terminationGracePeriodSeconds: 45
+# A new version changes the database before it answers. With a request log of
+# many millions of rows that takes minutes, most of all on SQLite, and a step
+# that is cut short starts over. Kubernetes restarts the pod only after
+# periodSeconds x failureThreshold, 30 minutes by default. Liveness and
+# readiness begin when the startup probe has passed.
+startupProbe:
+  periodSeconds: 5
+  failureThreshold: 360
 # IPs or CIDRs of the reverse proxies (for example ingress-controller pods) whose
-# X-Forwarded-For Janus trusts for the client address. Sets
+# X-Forwarded-For Janus trusts for the client address. List every proxy between
+# the caller and Janus, a CDN or load balancer included: the last address in the
+# header that is not listed here is taken as the caller. With one missing,
+# everyone appears as that proxy and shares its sign-in limit. Sets
 # JANUS_TRUSTED_PROXIES. Never list 0.0.0.0/0.
 trustedProxies: []
 # Map of additional literal app settings. Secrets belong in secretEnv instead.

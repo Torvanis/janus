@@ -12,6 +12,7 @@ import (
 	"strings"
 
 	"github.com/torvanis/janus/internal/customengine"
+	"github.com/torvanis/janus/internal/safehttp"
 )
 
 // CustomEngineName is the adapter for custom engine (template-described)
@@ -186,7 +187,7 @@ func readCapped(r io.Reader, limit int64) ([]byte, error) {
 		return nil, err
 	}
 	if int64(len(b)) > limit {
-		return nil, fmt.Errorf("the engine's answer is larger than the template's limit of %d bytes", limit)
+		return nil, fmt.Errorf("the engine's answer is %w of %d bytes", ErrTooLarge, limit)
 	}
 	return b, nil
 }
@@ -291,7 +292,7 @@ func (a CustomEngine) Download(ctx context.Context, c Caller, id string) (*Resul
 func (a CustomEngine) fetchURL(ctx context.Context, c Caller, ref *customengine.JobRef, raw string, limit int64) (*Result, error) {
 	u, err := url.Parse(strings.TrimSpace(raw))
 	if err != nil {
-		return nil, fmt.Errorf("the engine's result URL is not valid: %v", err)
+		return nil, fmt.Errorf("the engine's result URL is not valid: %w", safehttp.WithoutURL(err))
 	}
 	if !u.IsAbs() && u.Host == "" {
 		p := u.EscapedPath()
@@ -340,7 +341,7 @@ func CustomEngineFetch(ctx context.Context, c Caller, client *http.Client, fetch
 func callerFetch(ctx context.Context, c Caller, path string, limit int64) (*Result, error) {
 	resp, err := c.Do(ctx, http.MethodGet, path)
 	if err != nil {
-		return nil, err
+		return nil, fmt.Errorf("fetch the engine's result: %w", safehttp.WithoutURL(err)) // the path can be signed
 	}
 	if resp.StatusCode == http.StatusNotFound {
 		_ = resp.Body.Close()
@@ -376,7 +377,7 @@ func (a CustomEngine) plainFetch(ctx context.Context, u *url.URL, limit int64) (
 	}
 	resp, err := client.Do(req)
 	if err != nil {
-		return nil, fmt.Errorf("fetch the engine's result: %w", err)
+		return nil, fmt.Errorf("fetch the engine's result from %s: %w", host, safehttp.WithoutURL(err)) // the address can be signed
 	}
 	if resp.StatusCode == http.StatusNotFound {
 		_ = resp.Body.Close()
@@ -394,7 +395,7 @@ func (a CustomEngine) plainFetch(ctx context.Context, u *url.URL, limit int64) (
 func cappedResult(resp *http.Response, limit int64) (*Result, error) {
 	if resp.ContentLength > limit {
 		_ = resp.Body.Close()
-		return nil, fmt.Errorf("the engine's result is %d bytes, over the template's limit of %d bytes", resp.ContentLength, limit)
+		return nil, fmt.Errorf("the engine's result is %d bytes, %w of %d bytes", resp.ContentLength, ErrTooLarge, limit)
 	}
 	ct := resp.Header.Get("Content-Type")
 	return &Result{Body: &capReader{rc: resp.Body, left: limit, limit: limit}, ContentType: ct, Size: resp.ContentLength}, nil
@@ -410,7 +411,7 @@ func (r *capReader) Read(p []byte) (int, error) {
 		// One more byte means the file is over the cap.
 		var one [1]byte
 		if n, _ := r.rc.Read(one[:]); n > 0 {
-			return 0, fmt.Errorf("the engine's result is larger than the template's limit of %d bytes", r.limit)
+			return 0, fmt.Errorf("the engine's result is %w of %d bytes", ErrTooLarge, r.limit)
 		}
 		return 0, io.EOF
 	}

@@ -16,17 +16,25 @@
  *
  * Admins can configure Chat but never read anyone's chats.
  */
-import { useEffect, useMemo, useState, type ReactNode } from 'react';
+import { useMemo, useState, type ReactNode } from 'react';
 import { Link, useNavigate, useParams } from 'react-router-dom';
-import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
+import { useQuery } from '@tanstack/react-query';
 import { api } from '../../lib/api';
-import { AsyncSection, Badge, Field, useToast } from '../../components/ui';
+import { AsyncSection, Badge, Field } from '../../components/ui';
+import { RetainedPanel } from '../../components/RouteTopNav';
 import { LookupInput } from '../../components/LookupInput';
 import { groupLookup, teamLookup, userLookup } from '../../lib/lookups';
 import { publicModelName, type Grant, type ManagedModel, type Model } from '../../lib/types';
 import { formatDateTime } from '../../lib/format';
+import { useUnsavedGuard, useUnsavedLinkGuard } from '../../lib/hooks';
 import { useSession } from '../../app/session';
+import { SampleButton } from '../chat/voice/SampleButton';
+import { ChatFeatureGaps } from './ChatFeatureGaps';
 import { ToolsTab } from './ChatToolsTab';
+import { useDirtyTabs, useEdits, useReportDirty, useSaveChat } from './chatEdits';
+import { stepsRef, VoiceStepsList, type SpeechModel, type VoiceSteps } from './VoiceSteps';
+import './voice-steps.css';
+import './chat-gaps.css';
 import { WebPagesTab } from './WebPagePolicyCard';
 
 export interface ChatModelSetting {
@@ -77,6 +85,24 @@ export interface ChatAdminDoc {
   compare_enabled?: boolean;
   instructions_enabled?: boolean;
   effort_enabled?: boolean;
+  voice_enabled?: boolean;
+  /** Models may use their provider's own web search (default true). */
+  provider_search?: boolean;
+  /** Voice models people may talk to (empty = every one they are granted). */
+  voice_models?: string[];
+  /** Who answers people who chose nothing ('' = the first available). */
+  voice_model?: string;
+  voice_name?: string;
+  /** Read-only: the enabled voice models and the voices of each kind. */
+  voice_choices?: {
+    models: { name: string; label: string; kind: string }[];
+    voices: Record<string, { id: string; label: string }[]>;
+    /** What a voice can be put together from. */
+    listen?: SpeechModel[];
+    speak?: SpeechModel[];
+  };
+  /** Voices put together from two speech models. */
+  voice_steps?: VoiceSteps[];
   org_instructions: string;
   starter_prompts: string[];
   /** Tools turned off for everyone (tools are on by default). */
@@ -126,7 +152,7 @@ export interface ChatSearchSettings {
 }
 
 export const CHAT_ADMIN_KEY = ['admin', 'chat'] as const;
-const URL = '/api/v1/admin/chat';
+export const CHAT_ADMIN_URL = '/api/v1/admin/chat';
 
 export const CATEGORY_LABELS: Record<string, string> = {
   general: 'General',
@@ -152,7 +178,10 @@ export function ChatAdminPage(): ReactNode {
   const params = useParams<{ tab?: string }>();
   const navigate = useNavigate();
   const tab: Tab = (TABS as readonly string[]).includes(params.tab ?? '') ? (params.tab as Tab) : 'general';
-  const doc = useQuery({ queryKey: CHAT_ADMIN_KEY, queryFn: () => api.get<ChatAdminDoc>(URL) });
+  const doc = useQuery({ queryKey: CHAT_ADMIN_KEY, queryFn: () => api.get<ChatAdminDoc>(CHAT_ADMIN_URL) });
+  const [dirty, report] = useDirtyTabs();
+  useUnsavedGuard(dirty);
+  useUnsavedLinkGuard(dirty, 'The Chat settings have unsaved changes. Leave and discard them?', '/admin/chat');
   return (
     <div className="page">
       <header className="page-header">
@@ -180,11 +209,25 @@ export function ChatAdminPage(): ReactNode {
       <AsyncSection query={doc}>
         {(d) => (
           <>
-            {tab === 'general' ? <GeneralTab doc={d} /> : null}
-            {tab === 'models' ? <ModelsTab doc={d} /> : null}
-            {tab === 'tools' ? <ToolsTab doc={d} /> : null}
-            {tab === 'web' ? <WebPagesTab doc={d} /> : null}
-            {tab === 'access' ? <AccessTab doc={d} /> : null}
+            {/* A tab that was opened stays, with what was typed there. */}
+            <RetainedPanel active={tab === 'general'}>
+              <div className="stack" style={{ gap: 'var(--janus-space-5)' }}>
+                <ChatFeatureGaps />
+                <GeneralTab doc={d} onDirty={report('general')} />
+              </div>
+            </RetainedPanel>
+            <RetainedPanel active={tab === 'models'}>
+              <ModelsTab doc={d} onDirty={report('models')} />
+            </RetainedPanel>
+            <RetainedPanel active={tab === 'tools'}>
+              <ToolsTab doc={d} onDirty={report('tools')} />
+            </RetainedPanel>
+            <RetainedPanel active={tab === 'web'}>
+              <WebPagesTab doc={d} onDirty={report('web')} />
+            </RetainedPanel>
+            <RetainedPanel active={tab === 'access'}>
+              <AccessTab doc={d} onDirty={report('access')} />
+            </RetainedPanel>
           </>
         )}
       </AsyncSection>
@@ -192,19 +235,11 @@ export function ChatAdminPage(): ReactNode {
   );
 }
 
-export function useSaveChat() {
-  const queryClient = useQueryClient();
-  const toast = useToast();
-  return useMutation({
-    mutationFn: (next: ChatAdminDoc) => api.put<ChatAdminDoc>(URL, next),
-    onSuccess: (saved) => {
-      queryClient.setQueryData(CHAT_ADMIN_KEY, saved);
-      void queryClient.invalidateQueries({ queryKey: ['chat'] });
-      void queryClient.invalidateQueries({ queryKey: ['me'] });
-      toast('Chat settings saved.');
-    },
-    onError: (error: Error) => toast(error.message, 'danger'),
-  });
+/** What every tab gets. */
+export interface ChatTabProps {
+  doc: ChatAdminDoc;
+  /** Called when the tab begins or ceases to have unsaved changes. */
+  onDirty: (dirty: boolean) => void;
 }
 
 /** Every model granted to anyone: what the default and curation lists offer. */
@@ -265,16 +300,41 @@ export function useChatModelNames() {
     }
     return out.sort((a, b) => a.name.localeCompare(b.name));
   }, [models.data, managed.data, grants.data]);
-  return { rows, loading: models.isLoading || grants.isLoading || managed.isLoading };
+  return {
+    rows,
+    loading: models.isLoading || grants.isLoading || managed.isLoading,
+    known: !!models.data && !!managed.data && !!grants.data,
+  };
 }
 
-function GeneralTab({ doc }: { doc: ChatAdminDoc }): ReactNode {
-  const save = useSaveChat();
-  const [draft, setDraft] = useState(doc);
-  useEffect(() => setDraft(doc), [doc]);
-  const { rows } = useChatModelNames();
+/** The option of a stored choice that is not among the others: off, granted to nobody, or gone.
+ * Without it the list would show its first option, as if nothing had been chosen. */
+export function StoredOption({
+  value,
+  names,
+  known = true,
+}: {
+  value: string | undefined;
+  names: string[];
+  /** The names are not there yet. */
+  known?: boolean;
+}): ReactNode {
+  if (!value || names.includes(value)) return null;
+  return (
+    <option value={value}>
+      {value}
+      {known ? ' (not available now)' : ''}
+    </option>
+  );
+}
+
+function GeneralTab({ doc, onDirty }: ChatTabProps): ReactNode {
+  const edits = useEdits(doc, doc);
+  const save = useSaveChat({ saved: edits.settle, conflict: edits.rebase });
+  useReportDirty(edits.dirty, onDirty);
+  const { draft, set } = edits;
+  const { rows, known } = useChatModelNames();
   const chatModels = rows.filter((r) => r.chat && !doc.models[r.name]?.hidden);
-  const set = <K extends keyof ChatAdminDoc>(key: K, value: ChatAdminDoc[K]) => setDraft((d) => ({ ...d, [key]: value }));
   const prompts = [...draft.starter_prompts, ''];
   return (
     <form
@@ -282,7 +342,7 @@ function GeneralTab({ doc }: { doc: ChatAdminDoc }): ReactNode {
       style={{ gap: 'var(--janus-space-5)' }}
       onSubmit={(e) => {
         e.preventDefault();
-        save.mutate(draft);
+        save.mutate({ ...edits.changes, base: edits.base });
       }}
     >
       <section className="card stack" aria-labelledby="chat-general-title">
@@ -318,6 +378,7 @@ function GeneralTab({ doc }: { doc: ChatAdminDoc }): ReactNode {
                 {m.upstream ? ` · ${m.upstream}` : ''}
               </option>
             ))}
+            <StoredOption value={draft.default_model} names={chatModels.map((m) => m.name)} known={known} />
           </select>
         </Field>
         <Field
@@ -446,13 +507,142 @@ function GeneralTab({ doc }: { doc: ChatAdminDoc }): ReactNode {
           </select>
         </Field>
       </section>
-      <SaveBar
-        doc={doc}
-        busy={save.isPending}
-        dirty={JSON.stringify(draft) !== JSON.stringify(doc)}
-        onReset={() => setDraft(doc)}
-      />
+      <VoiceCard draft={draft} set={set} />
+      <SaveBar doc={doc} busy={save.isPending} dirty={edits.dirty} conflict={edits.conflict} onReset={edits.discard} />
     </form>
+  );
+}
+
+/** Voice calls in Chat: on or off, with which models, and the usual voice. */
+function VoiceCard({
+  draft,
+  set,
+}: {
+  draft: ChatAdminDoc;
+  set: <K extends keyof ChatAdminDoc>(key: K, value: ChatAdminDoc[K]) => void;
+}): ReactNode {
+  const models = draft.voice_choices?.models ?? [];
+  const picked = draft.voice_models ?? [];
+  const allowed = models.filter((m) => picked.length === 0 || picked.includes(m.name));
+  const on = draft.voice_enabled !== false;
+  const steps = draft.voice_steps ?? [];
+  const usualSteps = steps.find((v) => stepsRef(v) === draft.voice_model);
+  // Voices belong to a kind of model; without a default, the first one speaks.
+  // One put together below has a voice of its own.
+  const talker = usualSteps ? undefined : (allowed.find((m) => m.name === draft.voice_model) ?? allowed[0]);
+  const voices = draft.voice_choices?.voices[talker?.kind ?? ''] ?? [];
+  const heard = voices.find((v) => v.id === draft.voice_name) ?? voices[0];
+  const pick = (name: string, checked: boolean): void => {
+    const next = checked
+      ? [...picked, name]
+      : (picked.length === 0 ? models.map((m) => m.name) : picked).filter((x) => x !== name);
+    const all = models.every((m) => next.includes(m.name));
+    set('voice_models', all ? [] : next);
+    if (!checked && draft.voice_model === name) set('voice_model', '');
+  };
+  return (
+    <section className="card stack" aria-labelledby="chat-voice-title">
+      <div>
+        <h2 id="chat-voice-title" style={{ margin: 0 }}>
+          Voice calls
+        </h2>
+        <p className="small secondary" style={{ margin: '4px 0 0', maxWidth: '62ch' }}>
+          People can talk instead of typing. A live voice model does the talking and is billed for the length of the call; answers
+          come from the chat model the person picked and are billed like any reply. Sound is never stored; what was said is saved
+          in the chat. Limits on calls are under Settings → General → Voice calls.
+        </p>
+      </div>
+      <ToggleRow
+        label="Voice calls"
+        hint="Also turns on Read aloud, the speaker button under replies in Chat. It uses a voice from two speech models below, or a text-to-speech model people have access to, and a model that runs on your own servers before a paid one. Off removes both for everyone and ends calls that are running."
+        checked={on}
+        onChange={(v) => set('voice_enabled', v)}
+      />
+      {models.length === 0 ? (
+        <p className="small muted" style={{ margin: 0 }}>
+          {steps.length > 0
+            ? 'No live voice model is enabled.'
+            : 'No voice model is enabled yet, so nobody sees the voice button. Enable one under Models (gpt-live, gpt-realtime or grok-voice) and give people access to it, or add a voice below.'}
+        </p>
+      ) : (
+        <fieldset className="stack" style={{ border: 0, padding: 0, margin: 0, gap: 'var(--janus-space-2)' }} disabled={!on}>
+          <legend className="field-label">Voice models people may talk to</legend>
+          {models.map((m) => (
+            <label key={m.name} className="row" style={{ gap: 'var(--janus-space-2)', alignItems: 'center' }}>
+              <input
+                type="checkbox"
+                aria-label={m.name}
+                checked={allowed.includes(m)}
+                disabled={allowed.length === 1 && allowed.includes(m)}
+                onChange={(e) => pick(m.name, e.target.checked)}
+              />
+              <span>{m.name}</span>
+            </label>
+          ))}
+        </fieldset>
+      )}
+      <VoiceStepsList
+        value={steps}
+        listen={draft.voice_choices?.listen ?? []}
+        speak={draft.voice_choices?.speak ?? []}
+        disabled={!on}
+        onChange={(next) => {
+          set('voice_steps', next);
+          if (usualSteps && !next.some((v) => v.id === usualSteps.id)) set('voice_model', '');
+        }}
+      />
+      {models.length + steps.length === 0 ? null : (
+        <>
+          <Field label="Default voice model" hint="Used until a person picks their own in Chat.">
+            <select
+              className="select"
+              aria-label="Default voice model"
+              value={draft.voice_model ?? ''}
+              disabled={!on}
+              onChange={(e) => set('voice_model', e.target.value)}
+            >
+              <option value="">First available</option>
+              {allowed.map((m) => (
+                <option key={m.name} value={m.name}>
+                  {m.name}
+                </option>
+              ))}
+              {steps.map((v) => (
+                <option key={v.id} value={stepsRef(v)}>
+                  {v.name.trim() || 'New voice'}
+                </option>
+              ))}
+              <StoredOption value={draft.voice_model} names={[...allowed.map((m) => m.name), ...steps.map(stepsRef)]} />
+            </select>
+          </Field>
+          {talker ? (
+            <div className="field">
+              <label className="field-label" htmlFor="chat-voice-name">
+                Default voice
+              </label>
+              <SampleButton model={talker?.name ?? ''} voice={heard?.id ?? ''} label={heard?.label ?? ''} disabled={!on}>
+                <select
+                  id="chat-voice-name"
+                  className="select"
+                  value={draft.voice_name ?? ''}
+                  disabled={!on}
+                  onChange={(e) => set('voice_name', e.target.value)}
+                >
+                  <option value="">Standard</option>
+                  {voices.map((v) => (
+                    <option key={v.id} value={v.id}>
+                      {v.label}
+                    </option>
+                  ))}
+                  <StoredOption value={draft.voice_name} names={voices.map((v) => v.id)} />
+                </select>
+              </SampleButton>
+              <span className="field-hint">How it sounds until a person picks their own.</span>
+            </div>
+          ) : null}
+        </>
+      )}
+    </section>
   );
 }
 
@@ -501,15 +691,24 @@ export function SaveBar({
   doc,
   busy,
   dirty,
+  conflict = false,
   onReset,
 }: {
   doc: ChatAdminDoc;
   busy: boolean;
   dirty: boolean;
+  /** A save was refused because somebody else changed the same thing. */
+  conflict?: boolean;
   onReset: () => void;
 }): ReactNode {
   return (
-    <div className="row" style={{ gap: 'var(--janus-space-2)', alignItems: 'center' }}>
+    <div className="row" style={{ gap: 'var(--janus-space-2)', alignItems: 'center', flexWrap: 'wrap' }}>
+      {conflict && dirty ? (
+        <div className="banner banner-warning" role="alert" style={{ flexBasis: '100%' }}>
+          Somebody else changed one of these settings while you were editing. Your changes are not saved. Discard changes shows
+          what they saved; Save replaces it with yours.
+        </div>
+      ) : null}
       <button type="submit" className="btn btn-primary" disabled={busy || !dirty}>
         {busy ? 'Saving…' : 'Save'}
       </button>
@@ -523,26 +722,33 @@ export function SaveBar({
   );
 }
 
-function ModelsTab({ doc }: { doc: ChatAdminDoc }): ReactNode {
-  const save = useSaveChat();
-  const [draft, setDraft] = useState(doc.models);
-  useEffect(() => setDraft(doc.models), [doc.models]);
+/** A model's picker settings as Janus stores them: only what is set. */
+function tidy(m: ChatModelSetting): ChatModelSetting {
+  return Object.fromEntries(Object.entries(m).filter(([, v]) => v));
+}
+
+function ModelsTab({ doc, onDirty }: ChatTabProps): ReactNode {
+  // One edit per model: two administrators can change different ones.
+  const edits = useEdits<Record<string, ChatModelSetting | undefined>>(doc.models, doc);
+  const save = useSaveChat({ saved: (sent) => edits.settle(sent.models), conflict: (now) => edits.rebase(now.models) });
+  useReportDirty(edits.dirty, onDirty);
+  const { draft } = edits;
   const { rows, loading } = useChatModelNames();
   const [filter, setFilter] = useState('');
   const shown = rows.filter((r) => !filter || r.name.toLowerCase().includes(filter.toLowerCase()));
-  const update = (name: string, patch: Partial<ChatModelSetting>) =>
-    setDraft((d) => {
-      const next = { ...d, [name]: { ...d[name], ...patch } };
-      return next;
-    });
-  const dirty = JSON.stringify(draft) !== JSON.stringify(doc.models);
+  const update = (name: string, patch: Partial<ChatModelSetting>) => {
+    const next = tidy({ ...draft[name], ...patch });
+    // An entry is cleared by sending it empty; one that never was is not sent.
+    edits.set(name, Object.keys(next).length > 0 || doc.models[name] ? next : undefined);
+  };
   return (
     <form
       className="stack"
       style={{ gap: 'var(--janus-space-4)' }}
       onSubmit={(e) => {
         e.preventDefault();
-        save.mutate({ ...doc, models: draft });
+        const models = edits.changes as Record<string, ChatModelSetting>;
+        save.mutate({ models, base: { models: edits.base } });
       }}
     >
       <p className="small secondary" style={{ margin: 0 }}>
@@ -671,18 +877,20 @@ function ModelsTab({ doc }: { doc: ChatAdminDoc }): ReactNode {
         open <Link to="/admin/models">Models</Link>, Edit the model, and use Change on its Capabilities (Measure now checks
         images, sound and video). Until it is known, Chat gives the model a description or a transcript instead.
       </p>
-      <SaveBar doc={doc} busy={save.isPending} dirty={dirty} onReset={() => setDraft(doc.models)} />
+      <SaveBar doc={doc} busy={save.isPending} dirty={edits.dirty} conflict={edits.conflict} onReset={edits.discard} />
     </form>
   );
 }
 
-function AccessTab({ doc }: { doc: ChatAdminDoc }): ReactNode {
-  const save = useSaveChat();
+function AccessTab({ doc, onDirty }: ChatTabProps): ReactNode {
+  // Who may use Chat is one setting: two halves by two people make no sense.
+  const edits = useEdits(doc, doc);
+  const save = useSaveChat({ saved: edits.settle, conflict: edits.rebase });
+  useReportDirty(edits.dirty, onDirty);
   const { me } = useSession();
-  const [draft, setDraft] = useState(doc.access);
-  useEffect(() => setDraft(doc.access), [doc.access]);
+  const draft = edits.draft.access;
+  const setDraft = (access: ChatAdminDoc['access']) => edits.set('access', access);
   const licensed = doc.access_licensed;
-  const dirty = JSON.stringify(draft) !== JSON.stringify(doc.access);
   const empty = draft.groups.length + draft.teams.length + draft.users.length === 0;
   return (
     <form
@@ -690,7 +898,7 @@ function AccessTab({ doc }: { doc: ChatAdminDoc }): ReactNode {
       style={{ gap: 'var(--janus-space-4)' }}
       onSubmit={(e) => {
         e.preventDefault();
-        save.mutate({ ...doc, access: draft });
+        save.mutate({ access: draft, base: edits.base });
       }}
     >
       <section className="card stack" aria-labelledby="chat-access-title">
@@ -720,7 +928,7 @@ function AccessTab({ doc }: { doc: ChatAdminDoc }): ReactNode {
               type="button"
               className="btn btn-sm"
               disabled={save.isPending}
-              onClick={() => save.mutate({ ...doc, access: { ...doc.access, mode: 'everyone' } })}
+              onClick={() => save.mutate({ access: { ...doc.access, mode: 'everyone' }, base: { access: doc.access } })}
             >
               Let everyone use Chat
             </button>
@@ -799,8 +1007,9 @@ function AccessTab({ doc }: { doc: ChatAdminDoc }): ReactNode {
         <SaveBar
           doc={doc}
           busy={save.isPending}
-          dirty={dirty && !(draft.mode === 'restricted' && empty)}
-          onReset={() => setDraft(doc.access)}
+          dirty={edits.dirty && !(draft.mode === 'restricted' && empty)}
+          conflict={edits.conflict}
+          onReset={edits.discard}
         />
       ) : null}
     </form>

@@ -17,7 +17,6 @@ import (
 	"net/url"
 	"os"
 	"os/signal"
-	"strconv"
 	"strings"
 	"sync"
 	"syscall"
@@ -57,14 +56,17 @@ import (
 //     listener keeps serving, so Kubernetes can take the pod out of its
 //     endpoints before the port closes;
 //  2. grace (JANUS_SHUTDOWN_GRACE, default 30s): the listener is closed and
-//     in-flight requests, streams included, may finish;
+//     in-flight requests, streams included, and Chat replies may finish;
 //  3. drain: streams still open are cut (Server.CutStreams: in-band error,
 //     usage recorded for what was relayed), and the usage-event and
 //     quota-ledger writers get whatever is left of the grace period, but at
-//     least drainMinimum.
+//     least drainMinimum. Alerts and forwarded audit records still queued
+//     are sent last, in the time that remains and at least
+//     outboundFlushMinimum.
 //
-// The worst case is therefore delay + grace + drainMinimum, and
-// terminationGracePeriodSeconds must be larger than that.
+// The worst case is therefore delay + grace + drainMinimum +
+// outboundFlushMinimum, and terminationGracePeriodSeconds must be larger than
+// that.
 
 // drainMinimum is the floor on the post-listener drain of usage-event and
 // quota-ledger writers: even when in-flight streams consumed
@@ -78,6 +80,10 @@ import (
 // operators who restart pods and the database together raise
 // JANUS_SHUTDOWN_GRACE instead (documented with the shutdown settings).
 const drainMinimum = 5 * time.Second
+
+// outboundFlushMinimum is the least time queued alerts and audit records get
+// to leave after everything else has finished.
+const outboundFlushMinimum = 3 * time.Second
 
 // waitShutdownDelay keeps the process serving for delay after SIGTERM, while
 // /readyz already reports the replica as draining. A second interrupt or
@@ -139,7 +145,7 @@ func healthProbe() error {
 	if certPath := os.Getenv("JANUS_TLS_CERT_PATH"); certPath != "" {
 		return probeHealthz(addr, certPath)
 	}
-	if v, _ := strconv.ParseBool(os.Getenv("JANUS_TLS_SELF_SIGNED")); v {
+	if config.TLSSelfSignedFromEnv() {
 		return probeSelfSigned(addr)
 	}
 	return probeHealthz(addr, "")
@@ -476,8 +482,11 @@ func run() error {
 		logger.Info("no identity provider configured: sign-in is by Janus account; the first visit creates the administrator")
 	}
 	if !cfg.DevAuth() && cfg.OIDCEnabled() {
-		startupCtx, cancel := context.WithTimeout(ctx, 15*time.Second)
-		oidcProvider, err = auth.NewOIDCProvider(startupCtx, auth.OIDCConfig{
+		// An identity provider that is down must not keep this replica down:
+		// API keys, sessions and password sign-in work without it.
+		var outage error
+		startupCtx, cancel := context.WithTimeout(ctx, 5*time.Second)
+		oidcProvider, outage, err = auth.StartOIDCProvider(startupCtx, auth.OIDCConfig{
 			ProviderURL:  cfg.OIDCProviderURL,
 			ClientID:     cfg.OIDCClientID,
 			ClientSecret: cfg.OIDCClientSecret,
@@ -496,7 +505,12 @@ func run() error {
 		// the discovery URL and the underlying error so a "connection
 		// refused" incident is diagnosable from the deployment logs.
 		oidcProvider.UseLogger(logger)
-		logger.Info("identity provider ready", "issuer", oidcProvider.Metadata().Issuer)
+		if outage != nil {
+			logger.Error("identity provider not reachable at startup; sign-in through it is unavailable until it answers. If this is not an outage, check JANUS_OIDC_PROVIDER_URL", "error", outage.Error())
+			go oidcProvider.KeepTrying(ctx)
+		} else {
+			logger.Info("identity provider ready", "issuer", oidcProvider.Metadata().Issuer)
+		}
 	} else if cfg.DevAuth() {
 		logger.Warn("JANUS_DEV_AUTH is enabled: local sign-in is active and no identity provider is contacted. Do not use this in production.")
 	}
@@ -627,11 +641,11 @@ func run() error {
 	purger.ContentPurge = server.PurgeHeldContent
 
 	var wg sync.WaitGroup
-	wg.Add(1)
-	go func() {
-		defer wg.Done()
-		auditFwd.Run(ctx)
-	}()
+	// Not tied to ctx: requests are served, and audited, until the drain at
+	// the end of shutdown, which flushes the queue and then stops this.
+	fwdCtx, stopForwarding := context.WithCancel(context.Background())
+	defer stopForwarding()
+	go auditFwd.Run(fwdCtx)
 	server.WireDiscovery() // before the first run: discovery carries header policies
 	discoverySvc.Start(ctx, &wg)
 	wg.Add(1)
@@ -640,9 +654,11 @@ func run() error {
 		priceCatalog.Run(ctx)
 	}()
 	purger.Start(ctx, &wg)
+	jobs.StartIndexBuilds(ctx, &wg, db, logger)
 	jobs.StartQuotaCheckpoint(ctx, &wg, quotaEngine, cfg.QuotaCheckpointEvery, logger)
 	jobs.StartTroubleshootRetention(ctx, &wg, server.Troubleshoot, jobs.TroubleshootRetentionInterval, logger)
 	jobs.StartSecgwRetention(ctx, &wg, db, jobs.SecgwRetentionInterval, logger)
+	server.StartVoiceRecovery(ctx)
 	jobs.StartInstanceHeartbeat(ctx, &wg, db, server.RateLimits, jobs.NewInstanceID(), logger, jobs.WithLicensedNodes(func() int { return licenseMgr.State().Nodes }), jobs.WithNodeGate(server.Nodes))
 	server.StartSubscriptionChecks(ctx, &wg)
 	// The worker hands a running report back to the queue on shutdown, so
@@ -829,9 +845,33 @@ func run() error {
 
 	shutdownCtx, cancel := context.WithTimeout(context.Background(), cfg.ShutdownGrace)
 	defer cancel()
+	// Voice calls are hijacked connections, which Shutdown neither closes
+	// nor waits for: end them beside it, so their callers are told and the
+	// providers report final usage within the same grace period.
+	voiceEnded := make(chan struct{})
+	go func() {
+		defer close(voiceEnded)
+		server.EndVoiceCalls(shutdownCtx)
+	}()
 	if err := httpServer.Shutdown(shutdownCtx); err != nil {
 		logger.Error("graceful shutdown incomplete", "error", err.Error())
 	}
+	// Chat replies outlive the request that started them: they get the rest of
+	// the grace period too. The inspecting proxy drains in the same time.
+	inspectDone := make(chan struct{})
+	go func() {
+		defer close(inspectDone)
+		if inspect != nil {
+			if err := inspect.Shutdown(shutdownCtx); err != nil {
+				logger.Error("inspecting proxy shutdown incomplete", "error", err.Error())
+			}
+		}
+	}()
+	// A call that is being ended can still have asked the chat model something:
+	// only after the calls is it known which replies there are. The replies go on
+	// meanwhile, so waiting here takes no time from them.
+	<-voiceEnded
+	server.FinishChatReplies(shutdownCtx)
 	// Shutdown returns at the end of the grace period without stopping
 	// handlers that are still running (long streams). End those streams
 	// now, so each sends its client an in-band error and queues its usage
@@ -842,11 +882,7 @@ func run() error {
 	if metricsServer != nil {
 		_ = metricsServer.Close()
 	}
-	if inspect != nil {
-		if err := inspect.Shutdown(shutdownCtx); err != nil {
-			logger.Error("inspecting proxy shutdown incomplete", "error", err.Error())
-		}
-	}
+	<-inspectDone
 	// The listener has drained its handlers, but usage-event and quota-ledger
 	// writes run in post-response goroutines; wait for them too so the final
 	// requests before a deploy are never lost from metering.
@@ -863,6 +899,10 @@ func run() error {
 	}
 	drainCtx, cancelDrain := context.WithTimeout(context.Background(), drainBudget)
 	defer cancelDrain()
+	// Replies ended above save their text and usage first.
+	if left := server.WaitChatReplies(drainCtx); left > 0 {
+		logger.Error("chat replies were not saved before the grace period", "replies", left)
+	}
 	// Close the batched writer first: it flushes everything queued, and the
 	// pending work Drain waits on completes only once its batch is written.
 	server.StopPerformanceMode()
@@ -870,8 +910,27 @@ func run() error {
 		logger.Error("background usage writers did not finish before the grace period", "error", err.Error())
 	}
 	wg.Wait()
+	// Nothing raises alerts or writes audit records any more: send what is
+	// still queued.
+	flushOutbound(drainCtx, alerts, auditFwd)
 	logger.Info("janus stopped")
 	return nil
+}
+
+// flushOutbound sends the alerts and forwarded audit records that are still
+// queued, in what is left of the drain and at least outboundFlushMinimum.
+// Whatever cannot be sent by then is logged.
+func flushOutbound(drain context.Context, alerts *alerting.Dispatcher, audit *auditlog.Forwarder) {
+	budget := outboundFlushMinimum
+	if deadline, ok := drain.Deadline(); ok {
+		budget = max(budget, time.Until(deadline))
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), budget)
+	defer cancel()
+	var wg sync.WaitGroup
+	wg.Go(func() { alerts.Drain(ctx) })
+	wg.Go(func() { audit.Flush(ctx) })
+	wg.Wait()
 }
 
 // startInspectProxy starts the inspecting forward proxy when
@@ -941,8 +1000,8 @@ func quotaNotifier(alerts *alerting.Dispatcher) quota.Notifier {
 		case ev.Threshold >= 95:
 			trigger = alerting.TriggerQuota95
 		}
-		body := fmt.Sprintf("Used %d of %d (%s, %s). Access resumes at %s.",
-			ev.Current, ev.Limit, quota.MetricLabel(ev.Quota.Metric), quota.WindowLabel(ev.Quota.Window),
+		body := fmt.Sprintf("Used %s of %s (%s, %s). Access resumes at %s.",
+			httpapi.FormatQuotaAmount(ev.Quota.Metric, ev.Current), httpapi.FormatQuotaAmount(ev.Quota.Metric, ev.Limit), quota.MetricLabel(ev.Quota.Metric), quota.WindowLabel(ev.Quota.Window),
 			ev.ResetAt.Format(time.RFC3339))
 
 		event := alerting.Event{
@@ -950,7 +1009,7 @@ func quotaNotifier(alerts *alerting.Dispatcher) quota.Notifier {
 			NotifyAdmins: ev.Threshold >= 100,
 			Data: map[string]any{
 				"quota_id": ev.Quota.ID, "metric": ev.Quota.Metric, "window": ev.Quota.Window,
-				"current": ev.Current, "limit": ev.Limit, "reset_at": ev.ResetAt,
+				"current": ev.Current, "limit": ev.Limit, "unit": quotaUnit(ev.Quota.Metric), "reset_at": ev.ResetAt,
 			},
 		}
 		if ev.Quota.SubjectType == "user" {
@@ -962,10 +1021,23 @@ func quotaNotifier(alerts *alerting.Dispatcher) quota.Notifier {
 	}
 }
 
+// quotaUnit names the unit of the raw current and limit figures a webhook
+// carries.
+func quotaUnit(metric string) string {
+	switch {
+	case store.IsCostMetric(metric):
+		return "nano_usd" // billionths of a US dollar
+	case store.IsTimeMetric(metric):
+		return "seconds"
+	}
+	return "count"
+}
+
 // startUsageRollup folds settled usage into usage_rollup once a minute (and
 // keeps going without pause while catching up after a backfill or outage),
-// and re-checks recent hours against the raw log every ten minutes. Every
-// replica runs it; an advisory lock lets one roll at a time.
+// corrects once what the previous release rolled up differently, and re-checks
+// recent hours against the raw log every ten minutes. Every replica runs it;
+// an advisory lock lets one roll at a time.
 func startUsageRollup(ctx context.Context, wg *sync.WaitGroup, db *store.Store, logger *slog.Logger) {
 	wg.Add(1)
 	go func() {
@@ -973,7 +1045,16 @@ func startUsageRollup(ctx context.Context, wg *sync.WaitGroup, db *store.Store, 
 		ticker := time.NewTicker(time.Minute)
 		defer ticker.Stop()
 		lastReconcile := time.Now()
+		repaired := false
 		for {
+			if !repaired {
+				n, err := db.RepairRolledUpRuns(ctx)
+				if repaired = err == nil; err != nil && ctx.Err() == nil {
+					logger.WarnContext(ctx, "usage rollup repair", "error", err.Error())
+				} else if n > 0 {
+					logger.InfoContext(ctx, "usage rollup: classifier runs the previous release counted as requests were corrected", "sums", n)
+				}
+			}
 			for {
 				done, err := db.RollupUsage(ctx, time.Now())
 				if err != nil {

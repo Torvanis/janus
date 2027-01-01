@@ -62,11 +62,11 @@ describe('generated changelog (gen-docs.mjs)', () => {
   it('ends the public history with the initial public release and leads with the newest', () => {
     expect(CHANGELOG.length).toBeGreaterThanOrEqual(2);
     const latest = CHANGELOG[0];
-    expect(latest?.version).toBe('2026.12.3');
-    expect(latest?.date).toBe('2026-12-29');
-    expect(JSON.stringify(latest)).toContain('All earlier versions are affected');
-    expect(JSON.stringify(latest)).toContain('Text to speech on Google Gemini');
-    expect(JSON.stringify(latest)).toContain('More than one person can connect the same subscription account');
+    expect(latest?.version).toBe('2027.1.1');
+    expect(latest?.date).toBe('2027-01-01');
+    expect(JSON.stringify(latest)).toContain('Prices per request are billed from now on');
+    expect(JSON.stringify(latest)).toContain('Voice calls in Janus Chat');
+    expect(JSON.stringify(latest)).toContain('Experimental: voice on your own ChatGPT plan. Off by default');
     const release = CHANGELOG[CHANGELOG.length - 1];
     expect(release?.version).toBe('2026.9.1');
     expect(release?.date).toBe('2026-09-20');

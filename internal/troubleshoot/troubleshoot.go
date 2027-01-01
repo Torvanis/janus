@@ -27,6 +27,7 @@ import (
 
 	"github.com/torvanis/janus/internal/blobstore"
 	"github.com/torvanis/janus/internal/classtrace"
+	"github.com/torvanis/janus/internal/headerpolicy"
 	"github.com/torvanis/janus/internal/store"
 )
 
@@ -73,18 +74,19 @@ func (r *Recorder) ObjectAvailable(ctx context.Context) bool {
 // EncryptionAvailable reports whether bodies can be encrypted at rest.
 func (r *Recorder) EncryptionAvailable() bool { return r != nil && r.Cipher != nil }
 
-// redactedHeaders are never captured: they carry credentials or session
-// material that a troubleshooting archive must not leak, whatever the
-// storage backend.
-var redactedHeaders = map[string]bool{
-	"authorization":        true,
-	"proxy-authorization":  true,
-	"cookie":               true,
-	"set-cookie":           true,
-	"x-api-key":            true,
-	"api-key":              true,
-	"x-goog-api-key":       true,
-	"x-amz-security-token": true,
+// redacted reports whether a header's value is kept out of a capture, whatever
+// the storage backend: captures are made to be downloaded and handed on. The
+// rule is the request log's, so a sign-in token masked there is masked here.
+// The provider's rate-limit counters ("x-ratelimit-remaining-tokens") only
+// look like credentials by name, and explain a 429.
+func redacted(name string) bool {
+	n := strings.ToLower(name)
+	for _, p := range []string{"x-ratelimit-", "anthropic-ratelimit-", "ratelimit-"} {
+		if strings.HasPrefix(n, p) {
+			return false
+		}
+	}
+	return headerpolicy.Sensitive(n)
 }
 
 // RedactHeaders flattens an http.Header into a JSON-friendly map with
@@ -93,7 +95,7 @@ var redactedHeaders = map[string]bool{
 func RedactHeaders(h http.Header) map[string]string {
 	out := make(map[string]string, len(h))
 	for name, values := range h {
-		if redactedHeaders[strings.ToLower(name)] {
+		if redacted(name) {
 			out[name] = "[redacted]"
 			continue
 		}

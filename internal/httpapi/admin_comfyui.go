@@ -22,7 +22,7 @@ import (
 
 func (s *Server) mountComfyAdminRoutes(r chi.Router) {
 	r.Get("/admin/upstreams/{id}/comfyui/workflows", s.handleListComfyWorkflows)
-	r.Post("/admin/upstreams/{id}/comfyui/workflows", s.handleCreateComfyWorkflow)
+	r.Post("/admin/upstreams/{id}/comfyui/workflows", s.gateCreate("model", s.handleCreateComfyWorkflow))
 	r.Put("/admin/upstreams/{id}/comfyui/workflows/{wid}", s.handleUpdateComfyWorkflow)
 	r.Delete("/admin/upstreams/{id}/comfyui/workflows/{wid}", s.handleDeleteComfyWorkflow)
 	r.Post("/admin/upstreams/{id}/comfyui/workflows/{wid}/test", s.handleTestComfyWorkflow)

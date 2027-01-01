@@ -35,13 +35,9 @@ func openSQLiteReadPool(ctx context.Context, dsn string) (*sql.DB, error) {
 	if dsn == "" || strings.Contains(dsn, ":memory:") || strings.Contains(dsn, "mode=memory") {
 		return nil, nil
 	}
-	sep := "?"
-	if strings.Contains(dsn, "?") {
-		sep = "&"
-	}
 	// modernc applies each _pragma on every new connection. query_only makes
 	// any write through this pool fail instead of contending for the writer.
-	ro, err := sql.Open("sqlite", dsn+sep+"_pragma=query_only(1)&_pragma=busy_timeout(5000)")
+	ro, err := sql.Open("sqlite", withSQLitePragmas(dsn, "query_only(1)", "busy_timeout(5000)"))
 	if err != nil {
 		return nil, fmt.Errorf("open sqlite read pool: %w", err)
 	}
@@ -83,5 +79,5 @@ func (s *Store) reader() *Store {
 	if s.ro == nil || s.tx != nil {
 		return s
 	}
-	return &Store{db: s.ro, dialect: s.dialect, log: s.log, modelRevision: s.modelRevision}
+	return &Store{db: s.ro, dialect: s.dialect, log: s.log, modelRevision: s.modelRevision, servedNames: s.servedNames}
 }

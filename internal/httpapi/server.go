@@ -26,6 +26,7 @@ import (
 	"github.com/torvanis/janus/internal/crypto"
 	"github.com/torvanis/janus/internal/discovery"
 	"github.com/torvanis/janus/internal/fipsmode"
+	"github.com/torvanis/janus/internal/inflight"
 	"github.com/torvanis/janus/internal/license"
 	"github.com/torvanis/janus/internal/listenertls"
 	"github.com/torvanis/janus/internal/pricecatalog"
@@ -35,6 +36,7 @@ import (
 	"github.com/torvanis/janus/internal/telemetry"
 	"github.com/torvanis/janus/internal/troubleshoot"
 	"github.com/torvanis/janus/internal/updates"
+	"github.com/torvanis/janus/internal/voice"
 )
 
 // Server wires every dependency behind one HTTP handler.
@@ -107,16 +109,17 @@ type Server struct {
 	principals  principalCache
 	touched     sync.Map    // credential id -> time.Time of the last last_used_at write
 	configCache configCache // hot-path configuration reads (see cache.go)
-	// perfCache holds the read-time model performance rollups (60s TTL): a
-	// 14-day scan per catalog view is wasteful, and the figures are daily.
-	perfCache configCache
-	router    http.Handler
+	// perfCache holds the read-time model performance rollups (60s TTL), and
+	// activityCache the catalog's 7-day averages (modelActivityCacheTTL).
+	perfCache     configCache
+	activityCache configCache
+	router        http.Handler
 
 	// pending tracks post-response background writers (usage events, quota
 	// ledger updates) so shutdown can drain them after the HTTP listener has
 	// finished its own in-flight handlers. Without this a SIGTERM landing
 	// between the response and the async insert silently loses the event.
-	pending sync.WaitGroup
+	pending inflight.Group
 	// chatFinal overrides how a reply's final writes are made (tests).
 	chatFinal chatFinalWrites
 	// streamCut is closed by CutStreams (streamCutSignal creates it).
@@ -165,6 +168,8 @@ type Server struct {
 	// discoveryOnce guards WireDiscovery.
 	discoveryOnce sync.Once
 	pools         *balancer.Registry
+	// voice are this replica's real-time voice calls (voice.go).
+	voice voiceRuntime
 }
 
 // upstreamClientState pairs a built client with the timeouts baked into its
@@ -250,6 +255,7 @@ func (s *Server) Handler() http.Handler {
 			s.configCache.ttl = s.Config.ConfigCacheTTL
 		}
 		s.perfCache.ttl = modelPerfCacheTTL
+		s.activityCache.ttl = modelActivityCacheTTL
 		s.WireDiscovery()
 		s.router = s.buildRouter()
 	}
@@ -390,6 +396,7 @@ func (s *Server) buildRouter() http.Handler {
 			s.mountInspectProxyAdminRoutes(ar)
 			s.mountToolHookAdminRoutes(ar)
 			s.mountMediaAdminRoutes(ar)
+			s.mountVoiceAdminRoutes(ar)
 			s.mountReportOpsAdminRoutes(ar)
 		})
 	})
@@ -401,6 +408,9 @@ func (s *Server) buildRouter() http.Handler {
 	// Generated files Janus keeps (media_files.go): the owner's key or a
 	// signed link.
 	r.Get("/v1/media/{id}", s.handleMediaFile)
+	// Real-time voice, over WebSockets (voice.go).
+	r.Get("/v1/realtime", s.handleVoice(voice.OpenAIRealtime))
+	r.Get("/v1/live/sessions", s.handleVoice(voice.OpenAILive))
 	// OpenAI-compatible proxy surface. /v1/* is the sole proxy namespace.
 	r.Handle("/v1/*", http.HandlerFunc(s.handleProxy))
 	// Google's native Gemini API (Gemini CLI, google-genai SDKs).
@@ -432,8 +442,8 @@ func (s *Server) resolvePrincipal(next http.Handler) http.Handler {
 		if isGeminiNativePath(r.URL.Path) {
 			gemKey = geminiKey(r)
 		}
-		if header := r.Header.Get("Authorization"); strings.HasPrefix(header, "Bearer ") {
-			presented, hasCredential = strings.TrimSpace(strings.TrimPrefix(header, "Bearer ")), true
+		if key, ok := bearerCredential(r); ok {
+			presented, hasCredential = key, true
 		} else if key := strings.TrimSpace(r.Header.Get("X-Api-Key")); key != "" && isAnthropicNativeRoute(r.URL.Path) {
 			// Anthropic SDKs and Claude Code (ANTHROPIC_API_KEY) send the
 			// key as x-api-key. Accept it on the Anthropic-shaped routes
@@ -476,6 +486,7 @@ func (s *Server) resolvePrincipal(next http.Handler) http.Handler {
 					ctx = withAuthUnavailable(ctx, err)
 				default:
 					ctx = context.WithValue(ctx, ctxUser, user)
+					noteAccessUser(ctx, user.ID)
 					ctx = context.WithValue(ctx, ctxToken, token)
 					next.ServeHTTP(w, r.WithContext(ctx))
 					return
@@ -492,10 +503,15 @@ func (s *Server) resolvePrincipal(next http.Handler) http.Handler {
 			session, err := s.Sessions.Get(sctx, cookie.Value)
 			switch {
 			case err == nil:
-				user, uerr := s.Store.UserByID(ctx, session.UserID)
+				user, uerr := s.sessionUser(ctx, session)
 				switch {
 				case uerr == nil:
+					if session.PasswordChangeRequired() && !allowedBeforePasswordChange(r) {
+						WriteError(w, r, errPasswordChangeRequired())
+						return
+					}
 					ctx = context.WithValue(ctx, ctxUser, user)
+					noteAccessUser(ctx, user.ID)
 					ctx = context.WithValue(ctx, ctxSession, session)
 				case !errors.Is(uerr, store.ErrNotFound):
 					// The session is fine; the database is not. Route
@@ -517,6 +533,22 @@ func (s *Server) resolvePrincipal(next http.Handler) http.Handler {
 		}
 		next.ServeHTTP(w, r.WithContext(ctx))
 	})
+}
+
+// sessionUser is the signed-in user: the row the session check just read,
+// else a read of its own.
+func (s *Server) sessionUser(ctx context.Context, session *auth.Session) (*store.User, error) {
+	if session.User != nil {
+		return session.User, nil
+	}
+	return s.Store.UserByID(ctx, session.UserID)
+}
+
+// bearerCredential returns the credential of an Authorization: Bearer header.
+// The scheme name is case-insensitive (RFC 9110, 11.1).
+func bearerCredential(r *http.Request) (string, bool) {
+	scheme, credential, found := strings.Cut(r.Header.Get("Authorization"), " ")
+	return strings.TrimSpace(credential), found && strings.EqualFold(scheme, "Bearer")
 }
 
 // clientProbePath is the connectivity probe Claude Code sends to its base
@@ -614,6 +646,7 @@ func (s *Server) resolveServiceToken(ctx context.Context, presented string) (*st
 			// so an entry in active use never reaches tokenCacheTTL.
 			now := time.Now()
 			s.tokenCache.Store(key, cachedServiceToken{token: current, cachedAt: now, verifiedAt: now})
+			s.recordServiceTokenUse(ctx, current.ID)
 			return current, nil
 		}
 		// Expired: reload by digest below. The entry is kept (not deleted)
@@ -646,16 +679,7 @@ func (s *Server) resolveServiceToken(ctx context.Context, presented string) (*st
 	}
 	now := time.Now()
 	s.tokenCache.Store(key, cachedServiceToken{token: svc, cachedAt: now, verifiedAt: now})
-	if !s.shouldTouch("svc|" + svc.ID) {
-		return svc, nil
-	}
-	go func() {
-		bg, cancel := context.WithTimeout(context.WithoutCancel(ctx), 5*time.Second)
-		defer cancel()
-		if err := s.Store.TouchServiceToken(bg, svc.ID); err != nil {
-			s.Logger.Warn("record service token last use", "error", err.Error())
-		}
-	}()
+	s.recordServiceTokenUse(ctx, svc.ID)
 	return svc, nil
 }
 
@@ -706,6 +730,7 @@ func (s *Server) resolveToken(ctx context.Context, presented string) (*store.Tok
 			// outage starts.
 			now := time.Now()
 			s.tokenCache.Store(digest, cachedToken{token: currentToken, user: currentUser, cachedAt: now, verifiedAt: now})
+			s.recordTokenUse(ctx, currentToken.ID)
 			return currentToken, currentUser, nil
 		}
 		// Expired: reload by digest below. The entry is kept (not deleted)
@@ -745,17 +770,38 @@ func (s *Server) resolveToken(ctx context.Context, presented string) (*store.Tok
 	}
 	now := time.Now()
 	s.tokenCache.Store(digest, cachedToken{token: token, user: user, cachedAt: now, verifiedAt: now})
-	if !s.shouldTouch("tok|" + token.ID) {
-		return token, user, nil
+	s.recordTokenUse(ctx, token.ID)
+	return token, user, nil
+}
+
+// recordTokenUse writes a key's last use in the background, at most once per
+// touchInterval: a key in constant use is never looked up again by digest, so
+// both the cached and the uncached path call it.
+func (s *Server) recordTokenUse(ctx context.Context, id string) {
+	if !s.shouldTouch("tok|" + id) {
+		return
 	}
 	go func() {
 		bg, cancel := context.WithTimeout(context.WithoutCancel(ctx), 5*time.Second)
 		defer cancel()
-		if err := s.Store.TouchToken(bg, token.ID); err != nil {
+		if err := s.Store.TouchToken(bg, id); err != nil {
 			s.Logger.Warn("record token last use", "error", err.Error())
 		}
 	}()
-	return token, user, nil
+}
+
+// recordServiceTokenUse is recordTokenUse for a service token.
+func (s *Server) recordServiceTokenUse(ctx context.Context, id string) {
+	if !s.shouldTouch("svc|" + id) {
+		return
+	}
+	go func() {
+		bg, cancel := context.WithTimeout(context.WithoutCancel(ctx), 5*time.Second)
+		defer cancel()
+		if err := s.Store.TouchServiceToken(bg, id); err != nil {
+			s.Logger.Warn("record service token last use", "error", err.Error())
+		}
+	}()
 }
 
 // staleToken answers a cache hit whose re-read failed on a database error:
@@ -829,17 +875,7 @@ func (s *Server) shouldTouch(key string) bool {
 // from metering.
 func (s *Server) Drain(ctx context.Context) error {
 	s.stopBenchmarks()
-	done := make(chan struct{})
-	go func() {
-		s.pending.Wait()
-		close(done)
-	}()
-	select {
-	case <-done:
-		return nil
-	case <-ctx.Done():
-		return ctx.Err()
-	}
+	return s.pending.Wait(ctx)
 }
 
 // CutStreams ends every proxied stream still being relayed, and every one
@@ -1030,6 +1066,9 @@ func (s *Server) idpIssuerHost() string {
 		return ""
 	}
 	issuer := s.OIDC.Metadata().Issuer
+	if issuer == "" {
+		issuer = s.Config.OIDCProviderURL // down since this replica started
+	}
 	if u, err := url.Parse(issuer); err == nil && u.Host != "" {
 		return u.Host
 	}
@@ -1096,9 +1135,9 @@ func rangeBounds(r *http.Request) (start, end time.Time, label string) {
 	case "week":
 		start = now.AddDate(0, 0, -7)
 	case "month":
-		start = now.AddDate(0, -1, 0)
+		start = now.AddDate(0, 0, -30)
 	case "quarter":
-		start = now.AddDate(0, -3, 0)
+		start = now.AddDate(0, 0, -90)
 	case "custom":
 		if v := r.URL.Query().Get("start"); v != "" {
 			if t, err := time.Parse(time.RFC3339, v); err == nil {

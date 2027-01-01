@@ -1,9 +1,6 @@
 package stream
 
-import (
-	"bytes"
-	"encoding/json"
-)
+import "bytes"
 
 // ParagraphGate is the reply hold-back for the Family safety policy: unlike
 // Holdback (a fixed byte window scanned by deterministic rules), it holds
@@ -14,9 +11,11 @@ import (
 // or before its channel's cleared offset, so nothing unjudged ever leaves.
 // On a block the pending queue is dropped and nothing more is released.
 //
-// Judged text: content, reasoning (reasoning_content / reasoning) and the
-// legacy completions "text" field. Tool-call arguments are not judged (they
-// are not shown to the user) but keep their place in the queue.
+// Judged text: everything an answer shows a person (content, reasoning, the
+// transcript of a spoken answer, a refusal, and any field not known here).
+// Tool-call arguments are not judged (they are not shown to the user) but
+// keep their place in the queue. The sound of a spoken answer waits until
+// all of the answer's text has been judged.
 type ParagraphGate struct {
 	SoftBytes int
 	HardBytes int
@@ -35,6 +34,7 @@ type ParagraphGate struct {
 type gateFrame struct {
 	raw    []byte
 	deltas []gateDelta
+	sound  bool
 }
 
 type gateDelta struct {
@@ -45,6 +45,7 @@ type gateDelta struct {
 type gateChannel struct {
 	buf     []byte
 	cleared int
+	group   string
 }
 
 // Gate defaults: one judgment per paragraph, bounded so a reply with no
@@ -67,17 +68,36 @@ type GateResult struct {
 	Tag any
 }
 
-// Feed accepts one transformed SSE frame.
+// Feed accepts transformed stream output: a frame, one line of a frame, or
+// several frames.
 func (g *ParagraphGate) Feed(raw []byte) GateResult {
 	if g.cut {
 		return GateResult{Cut: true}
 	}
-	f := gateFrame{raw: raw}
-	touched := g.extract(&f)
-	g.pending = append(g.pending, f)
-	for _, name := range touched {
-		if res, cut := g.judgeReady(name, false); cut {
-			return res
+	for _, e := range readEvents(raw) {
+		f := gateFrame{raw: e.raw, sound: e.sound}
+		touched := g.extract(e, &f)
+		g.pending = append(g.pending, f)
+		cleared := map[string]bool{}
+		for name := range touched {
+			ch := g.channels[name]
+			before := ch.cleared
+			if res, cut := g.judgeReady(name, false); cut {
+				return res
+			}
+			if ch.cleared > before {
+				cleared[ch.group] = true
+			}
+		}
+		// Text that is ready to leave waits behind what the answer's other
+		// channels still hold (the end of the reasoning, once the answer
+		// has begun): that is judged as it stands.
+		for _, name := range g.order {
+			if ch := g.channels[name]; cleared[ch.group] && !touched[name] {
+				if res, cut := g.judgeReady(name, true); cut {
+					return res
+				}
+			}
 		}
 	}
 	return GateResult{Release: g.release(false)}
@@ -152,7 +172,7 @@ func (g *ParagraphGate) release(all bool) [][]byte {
 	n := 0
 	for _, f := range g.pending {
 		if !all {
-			ready := true
+			ready := !f.sound
 			for _, d := range f.deltas {
 				if d.end > g.channels[d.channel].cleared {
 					ready = false
@@ -171,52 +191,29 @@ func (g *ParagraphGate) release(all bool) [][]byte {
 }
 
 // extract records a frame's judged text and returns the channels it grew.
-func (g *ParagraphGate) extract(f *gateFrame) []string {
-	payload, _, _, ok := splitSSE(f.raw)
-	if !ok {
-		return nil
-	}
-	var chunk struct {
-		Choices []struct {
-			Index int    `json:"index"`
-			Text  string `json:"text"`
-			Delta struct {
-				Content          *string `json:"content"`
-				ReasoningContent *string `json:"reasoning_content"`
-				Reasoning        *string `json:"reasoning"`
-			} `json:"delta"`
-		} `json:"choices"`
-	}
-	if json.Unmarshal(payload, &chunk) != nil {
-		return nil
-	}
-	var touched []string
-	add := func(name, text string) {
-		if text == "" {
-			return
+func (g *ParagraphGate) extract(e event, f *gateFrame) map[string]bool {
+	touched := map[string]bool{}
+	seen := map[string]bool{}
+	for _, p := range e.pieces {
+		if !p.shown || seen[p.value] {
+			continue // not shown, or the same words in a second field
+		}
+		if e.doc != nil {
+			seen[p.value] = true
+		}
+		name, group := p.channel, p.group
+		if name == "" {
+			name = group + ":" // complete in this frame
 		}
 		ch := g.channels[name]
 		if ch == nil {
-			ch = &gateChannel{}
+			ch = &gateChannel{group: group}
 			g.channels[name] = ch
 			g.order = append(g.order, name)
 		}
-		ch.buf = append(ch.buf, text...)
+		ch.buf = append(ch.buf, p.value...)
 		f.deltas = append(f.deltas, gateDelta{channel: name, end: len(ch.buf)})
-		touched = append(touched, name)
-	}
-	for _, c := range chunk.Choices {
-		base := "c" + itoa(c.Index)
-		if c.Delta.Content != nil {
-			add(base, *c.Delta.Content)
-		}
-		add(base, c.Text)
-		if c.Delta.ReasoningContent != nil {
-			add(base+":r", *c.Delta.ReasoningContent)
-		}
-		if c.Delta.Reasoning != nil {
-			add(base+":r", *c.Delta.Reasoning)
-		}
+		touched[name] = true
 	}
 	return touched
 }

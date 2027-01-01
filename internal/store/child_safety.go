@@ -109,8 +109,8 @@ type ChildProfile struct {
 	// and names that match no single model stay names. Names saved by
 	// earlier versions are turned into ids when they resolve to one model.
 	BlockedModels []string `json:"blocked_models"`
-	// Media is which media tools the age range may use (all off unless
-	// switched on).
+	// Media is which media tools the age range may use, and whose web
+	// search (all off unless switched on).
 	Media     ChildMedia `json:"media"`
 	SortOrder int        `json:"sort_order"`
 }
@@ -119,12 +119,21 @@ type ChildProfile struct {
 // default) means the gateway refuses the endpoint and Chat does not offer
 // the tool: pictures (image generation), videos, music, and turning sound
 // or video into text (transcription, which also covers attached sound and
-// video files).
+// video files). Voice is live voice calls, which are checked while they are
+// spoken: a child may hear part of a sentence before a call is cut.
+//
+// ProviderSearch lets the model's own provider search the web and X and open
+// pages in Chat. Janus does not see what it finds there; off, Janus searches
+// the web and opens the pages itself, judges both before the model reads them,
+// and there is no X search.
 type ChildMedia struct {
 	Image         bool `json:"image"`
 	Video         bool `json:"video"`
 	Music         bool `json:"music"`
 	Transcription bool `json:"transcription"`
+	Voice         bool `json:"voice"`
+
+	ProviderSearch bool `json:"provider_search"`
 }
 
 // ChildBuiltinText is what a built-in profile would use with no edits.
@@ -301,6 +310,25 @@ func (p *ChildProfile) Tutoring() bool {
 // TutorRule is the homework rule text.
 func TutorRule() string { return childTutorRule }
 
+// CallInstructions is all the profile tells a model, for a live call. In
+// chat a category's text goes along with the message it is about. Speech is
+// answered before it was judged, so here every text is there from the start,
+// with what it is for.
+func (p *ChildProfile) CallInstructions() string {
+	parts := []string{p.BaseText()}
+	if p.Tutoring() {
+		parts = append(parts, childTutorRule)
+	}
+	for _, slug := range ChildSafetyCategorySlugs {
+		c, ok := ChildCategory(slug)
+		text := strings.TrimSpace(p.InstructionsFor(slug))
+		if ok && text != "" && p.Outcome(slug) == ChildOutcomeAnswer {
+			parts = append(parts, "When it is about \""+c.Name+"\" ("+c.Includes+"): "+text)
+		}
+	}
+	return strings.Join(parts, "\n\n")
+}
+
 // Asks is every slug the ingress check asks for this profile: its
 // categories that are not off, then the fixed safety categories.
 func (p *ChildProfile) Asks() []string {
@@ -351,19 +379,26 @@ func mergeChildProfiles(ps []*ChildProfile) *ChildProfile {
 	if len(ps) == 1 {
 		return ps[0]
 	}
-	sort.SliceStable(ps, func(i, j int) bool { return ps[i].SortOrder < ps[j].SortOrder })
+	sort.SliceStable(ps, func(i, j int) bool {
+		if ps[i].SortOrder != ps[j].SortOrder {
+			return ps[i].SortOrder < ps[j].SortOrder
+		}
+		return ps[i].ID < ps[j].ID // the same result on every read
+	})
 	names := make([]string, len(ps))
 	for i, p := range ps {
 		names[i] = p.Name
 	}
 	out := &ChildProfile{ID: ps[0].ID, Name: strings.Join(names, " + "), Base: ps[0].BaseText(), Categories: map[string]ChildCategorySetting{}, SortOrder: ps[0].SortOrder}
 	// A media tool is on only when every range allows it (strictest wins).
-	out.Media = ChildMedia{Image: true, Video: true, Music: true, Transcription: true}
+	out.Media = ChildMedia{Image: true, Video: true, Music: true, Transcription: true, Voice: true, ProviderSearch: true}
 	for _, p := range ps {
 		out.Media.Image = out.Media.Image && p.Media.Image
 		out.Media.Video = out.Media.Video && p.Media.Video
 		out.Media.Music = out.Media.Music && p.Media.Music
 		out.Media.Transcription = out.Media.Transcription && p.Media.Transcription
+		out.Media.Voice = out.Media.Voice && p.Media.Voice
+		out.Media.ProviderSearch = out.Media.ProviderSearch && p.Media.ProviderSearch
 	}
 	blocked := map[string]bool{}
 	for _, slug := range ChildSafetyCategorySlugs {
@@ -439,11 +474,14 @@ func (s *Store) ChildProfiles(ctx context.Context) ([]*ChildProfile, error) {
 		}
 		p.Builtin = builtin == 1
 		var c childProfileConfig
-		_ = json.Unmarshal([]byte(cfg), &c)
+		broken := json.Unmarshal([]byte(cfg), &c) != nil
 		p.Base, p.Categories, p.BlockedModels = c.Base, c.Categories, c.BlockedModels
 		stored[p.ID] = c.BlockedModels
 		if c.Media != nil {
 			p.Media = *c.Media
+		}
+		if broken {
+			p.Media.ProviderSearch = false // what cannot be read allows nothing unchecked
 		}
 		if err := p.normalize(); err != nil {
 			// A stored profile is never refused at read time.
@@ -471,7 +509,7 @@ func (s *Store) ChildProfiles(ctx context.Context) ([]*ChildProfile, error) {
 		}
 		p.BlockedModels = resolveBlockedModels(p.BlockedModels, resolve)
 		if !equalStrings(p.BlockedModels, stored[p.ID]) {
-			cfg, _ := json.Marshal(childProfileConfig{Base: p.Base, Categories: p.Categories, BlockedModels: p.BlockedModels})
+			cfg, _ := json.Marshal(childProfileConfig{Base: p.Base, Categories: p.Categories, BlockedModels: p.BlockedModels, Media: &p.Media})
 			_ = s.exec(ctx, `UPDATE child_safety_profile SET config = ? WHERE id = ?`, string(cfg), p.ID)
 		}
 	}
@@ -620,6 +658,32 @@ func setChildProfiles(ctx context.Context, ts *Store, in []ChildProfile, existin
 	return keep, nil
 }
 
+// keepChildrenOfDeletedRanges adds to assign the users and teams whose stored
+// range is being deleted and who are given no other: they go to the strictest
+// built-in range, the one childCoverage uses for a range that is gone. Without
+// this a document that leaves out a range and its children would take them out
+// of Child Safety.
+func keepChildrenOfDeletedRanges(ctx context.Context, ts *Store, kept map[string]bool, assign map[string]SecgwFamilyAssignment) error {
+	rows, err := ts.query(ctx, `SELECT scope_type, scope_id, profile_id FROM secgw_family_assignment`)
+	if err != nil {
+		return err
+	}
+	defer func() { _ = rows.Close() }()
+	for rows.Next() {
+		var a SecgwFamilyAssignment
+		if err := rows.Scan(&a.ScopeType, &a.ScopeID, &a.ProfileID); err != nil {
+			return err
+		}
+		key := a.ScopeType + "\x00" + a.ScopeID
+		if _, given := assign[key]; given || kept[a.ProfileID] {
+			continue
+		}
+		a.ProfileID = ChildProfileLittle
+		assign[key] = a
+	}
+	return rows.Err()
+}
+
 // childCoverage resolves every covered user's effective profile: a direct
 // user assignment wins; otherwise the profiles of their assigned, live
 // teams are merged (strictest per category).
@@ -632,8 +696,15 @@ func (s *Store) childCoverage(ctx context.Context, profiles []*ChildProfile) (ma
 		if p := byID[id]; p != nil {
 			return p
 		}
-		// A profile that no longer exists: the strictest built-in.
-		return byID[ChildProfileLittle]
+		// A profile that no longer exists: the strictest built-in, and
+		// Janus searches whatever that one allows.
+		little := byID[ChildProfileLittle]
+		if little == nil || !little.Media.ProviderSearch {
+			return little
+		}
+		p := *little
+		p.Media.ProviderSearch = false
+		return &p
 	}
 	direct := map[string]*ChildProfile{}
 	rows, err := s.query(ctx, `SELECT scope_id, profile_id FROM secgw_family_assignment WHERE scope_type = ?`, SecgwFamilyScopeUser)

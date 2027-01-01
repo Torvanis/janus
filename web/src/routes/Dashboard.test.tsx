@@ -103,6 +103,21 @@ beforeEach(() => {
   vi.clearAllMocks();
 });
 
+it('says how much of the spend is for classifier runs, only when there are any', async () => {
+  mockApi(
+    personal({
+      totals: totals({ cost_nanousd: 5_000_000_000, request_count: 3, classifier_runs: 9, classifier_cost_nanousd: 20_000_000 }),
+    }),
+  );
+  renderDashboard();
+  expect(await screen.findByText('$0.02 of it for 9 classifier runs')).toBeTruthy();
+  cleanup();
+  mockApi(personal({ totals: totals({ cost_nanousd: 5_000_000_000, request_count: 3, classifier_runs: 0 }) }));
+  renderDashboard();
+  expect(await screen.findByText('At the rates in force when each request ran')).toBeTruthy();
+  expect(screen.queryByText(/classifier run/)).toBeNull();
+});
+
 it('labels previews, ranks quotas by utilization, and links to complete collections', async () => {
   const snapshot = personal();
   const quotaRows = [10, 20, 30, 90].map((percent, i) => ({

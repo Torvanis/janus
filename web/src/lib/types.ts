@@ -16,6 +16,18 @@ export interface Totals {
   cost_nanousd: number;
   request_count: number;
   error_count: number;
+  /** Calls Janus made for itself; in tokens and cost, never in request_count or error_count. */
+  classifier_runs?: number;
+  classifier_cost_nanousd?: number;
+}
+
+/** The classifier runs added to a person's requests, for a whole request log. */
+export interface ChargedRuns {
+  runs: number;
+  cost_nanousd: number;
+  /** The part that belongs to no request in the log. */
+  unlisted_runs: number;
+  unlisted_cost_nanousd: number;
 }
 
 export interface Breakdown {
@@ -84,6 +96,8 @@ export interface Me {
   /** Why Chat is unavailable, when it is (instance off, not in the allowed groups). */
   chat_unavailable_reason?: string;
   personal_subscriptions?: boolean;
+  /** Set while an administrator records prompts or answers that may include this person's; until is null without an end. */
+  content_capture?: { until: string | null } | null;
   /** The inspecting proxy is on, so the "Connect a subscription tool" page is offered. */
   inspect_proxy?: boolean;
   /** Coding tools sent built-in checks in the last 30 days, so "Connect a tool" explains JANUS_API_KEY. */
@@ -96,6 +110,8 @@ export interface Me {
   license?: LicenseSummary;
   /** The caller's session limits (absent for token callers and older servers). */
   session?: { idle_timeout_seconds?: number; ends_at?: string };
+  /** Signed in with a temporary or expired password: only changing it and signing out work. */
+  password_change_required?: boolean;
   /** Rules local passwords must meet. */
   password_policy?: PasswordPolicy;
 }
@@ -621,6 +637,9 @@ export interface UsageEvent {
    * for it.
    */
   estimated_cost_nanousd?: number;
+  /** Classifier runs whose cost was added to this request, in a person's own log; never part of cost_nanousd. */
+  classifier_runs?: number;
+  classifier_cost_nanousd?: number;
   finish_reason: string;
   http_status: number;
   latency_ms: number;
@@ -719,6 +738,37 @@ export interface BillingDetail {
   search_cost_nanousd?: number;
   /** The line that priced the searches, 'provider' for the provider's own fee, absent when unpriced. */
   search_line?: string;
+  /** Requests billed at the model's price per request, what that came to and its line. */
+  requests?: number;
+  request_cost_nanousd?: number;
+  request_line?: string;
+  /** What a live voice call was; absent for anything else. */
+  voice?: VoiceDetail;
+}
+
+export interface VoiceDetail {
+  call_seconds: number;
+  /** Session length a duration-billed model charges for. */
+  billed_seconds?: number;
+  /** Who measured it: the provider's closing total, or Janus's clock. */
+  seconds_from?: 'provider' | 'janus' | string;
+  responses?: number;
+  /** Answers that began but whose usage the provider never reported. */
+  unreported?: number;
+  /** Text messages the provider bills one by one. */
+  messages?: number;
+  messages_cost_nanousd?: number;
+  messages_unpriced?: boolean;
+  /** The provider ran tools it may bill and does not report. */
+  unreported_tools?: boolean;
+  transcription?: {
+    model: string;
+    tokens_in?: number;
+    tokens_out?: number;
+    seconds?: number;
+    cost_nanousd: number;
+    unpriced?: boolean;
+  }[];
 }
 
 export interface Upstream {
@@ -988,6 +1038,7 @@ export interface AdminUserDetail {
     http_status: number;
     created_at: string;
     cost_nanousd: number;
+    token_accounting_method: string;
     latency_ms: number;
     tokens_in: number;
     tokens_out: number;
@@ -1543,6 +1594,8 @@ export interface SecgwPolicy {
   capture: { prompt_injection_bodies?: boolean };
   synthetic_refusal: boolean;
   refusal_text?: string;
+  /** Refuse live voice calls this policy applies to. */
+  refuse_voice?: boolean;
   created_by_user_id: string;
   created_at: string;
   updated_at: string;
@@ -1620,12 +1673,14 @@ export interface SecgwViolation {
   rule_names?: string[];
 }
 
-type SecgwResolvedCheck = SecgwCheck & {
+export type SecgwResolvedCheck = SecgwCheck & {
   policy_id: string;
   policy_name: string;
   binding_id: string;
   scope_type: SecgwScopeType;
   floor: boolean;
+  /** The policies' own checks when several are combined, the strictest mode first. */
+  parts?: SecgwResolvedCheck[];
 };
 
 interface SecgwTraceEntry {
@@ -1694,6 +1749,11 @@ export interface ChildMedia {
   video: boolean;
   music: boolean;
   transcription: boolean;
+  /** Live voice calls, checked while they are spoken. */
+  voice: boolean;
+  /** The model's own provider may search the web and X and open pages in Chat
+   * (off: Janus searches the web and opens pages, and there is no X search). */
+  provider_search: boolean;
 }
 
 export interface ChildBuiltinText {
@@ -1741,6 +1801,10 @@ export interface FamilyDoc {
   recent: SecgwViolation[];
   support_message: string;
   withheld_note: string;
+  /** Web search in Chat: on for everyone, the providers' own search allowed
+   * for everyone, Janus's own search set up. */
+  /** `others`: X search or reading web pages is on for everyone. */
+  web_search?: { on: boolean; provider: boolean; janus: boolean; others?: boolean };
   /** Image safety status (always on for children). */
   image_safety?: { state: 'ready' | 'not_configured' | 'unavailable'; classifier: string; classifier_model_id: string };
   /** Video safety status (children's videos need it). */
@@ -1792,13 +1856,24 @@ export interface SecgwClassifierRun {
   direction?: string;
   latency_ms: number;
   http_status: number;
+  cost_nanousd?: number;
   findings: SecgwViolation[];
+}
+
+/** Who pays for classifier runs: nobody, or the request that caused them. */
+export type ClassifierCostMode = 'separate' | 'request';
+
+/** GET and PUT /api/v1/admin/system/classifier-cost */
+export interface ClassifierCostSetting {
+  mode: ClassifierCostMode;
 }
 
 /** GET /admin/requests/{id}/security */
 export interface RequestSecurity {
   request_id: string;
   classifier_runs: SecgwClassifierRun[];
+  /** Every classifier run the request caused; on_request is the part counted on the caller. */
+  classifier_cost?: { runs: number; cost_nanousd: number; on_request_nanousd: number };
   other_violations: SecgwViolation[];
   /** Completeness of the newest request-violation sample, BEFORE excluding classifier findings. */
   violations_has_more: boolean;

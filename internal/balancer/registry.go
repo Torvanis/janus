@@ -376,7 +376,9 @@ type MemberInput struct {
 	Watched bool
 }
 
-// Members builds balancer members with live load for one pool.
+// Members builds balancer members with live load for one pool. It only
+// looks: a member due a half-open trial is listed as healthy, and the trial
+// is claimed (Breaker.Claim) by the request that is then sent to it.
 func (r *Registry) Members(poolID string, in []MemberInput, now time.Time) []Member {
 	out := make([]Member, 0, len(in))
 	for _, m := range in {
@@ -385,7 +387,7 @@ func (r *Registry) Members(poolID string, in []MemberInput, now time.Time) []Mem
 		member.Load.InFlight = int(l.requests.Load())
 		member.Load.PendingContext = float64(l.context.Load())
 		healthy := m.Servable && !m.Ejected
-		if healthy && !r.Breaker(poolID, m.ModelID).Allow(now) {
+		if healthy && !r.Breaker(poolID, m.ModelID).Healthy(now) {
 			healthy = false
 		}
 		if p, ok := r.ProbeOf(m.UpstreamID); ok && m.Watched && now.Sub(p.At) <= r.Stale {

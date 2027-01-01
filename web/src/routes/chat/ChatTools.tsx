@@ -74,6 +74,18 @@ const FAILED: Record<string, string> = {
   watch: 'Couldn’t watch the video',
 };
 
+/** Who searched the web: "with Grok", "with Janus". */
+function searchedWith(calls: ChatActivity[]): string {
+  const by = [...new Set(calls.map((a) => a.by).filter((b): b is string => !!b))];
+  return by.length > 0 ? ` with ${by.join(' and ')}` : '';
+}
+
+/** A provider refused to search, so Janus did: said in the summary. */
+function searchedInstead(activity: ChatActivity[]): string {
+  const who = activity.find((a) => a.instead_of)?.instead_of;
+  return who ? `, because ${who} would not search for this model` : '';
+}
+
 function finished(a: ChatActivity): boolean {
   return a.status !== 'searching';
 }
@@ -82,12 +94,19 @@ function finished(a: ChatActivity): boolean {
 function outcome(type: string, calls: ChatActivity[]): { text: string; failed: number } {
   const failed = calls.filter((a) => a.status === 'failed').length;
   const stopped = calls.filter((a) => a.status === 'stopped').length;
-  if (failed + stopped < calls.length) return { text: label(type, true), failed };
+  if (failed + stopped < calls.length)
+    return {
+      text:
+        label(type, true) +
+        searchedWith(calls.filter((a) => a.status !== 'failed' && a.status !== 'stopped')) +
+        searchedInstead(calls),
+      failed,
+    };
   if (failed === 0) {
     const doing = label(type, false);
     return { text: `Stopped ${doing.charAt(0).toLowerCase()}${doing.slice(1)}`, failed: 0 };
   }
-  return { text: FAILED[type] ?? 'Couldn’t finish', failed: calls.length > 1 ? failed : 0 };
+  return { text: (FAILED[type] ?? 'Couldn’t finish') + searchedWith(calls), failed: calls.length > 1 ? failed : 0 };
 }
 
 /** Long-running tools: say how long they take while they run. */
@@ -118,6 +137,7 @@ export function SearchActivity({ activity, streaming }: { activity?: ChatActivit
         <span className="chat-activity-spinner" aria-hidden="true" />
         <span>
           {label(a.type, false)}
+          {searchedWith([a])}
           {last?.query && !WAIT[a.type] && !SHOWS_NAME.has(a.type) ? (
             <span className="chat-activity-query"> for “{last.query}”</span>
           ) : null}
@@ -192,6 +212,25 @@ export function SearchActivity({ activity, streaming }: { activity?: ChatActivit
         </ul>
       ) : null}
     </details>
+  );
+}
+
+/**
+ * Google wants its Search Suggestions shown, as it made them, with an answer
+ * that rests on its search. They are Google's HTML, so they go into a frame
+ * that runs no scripts and is cut off from this page; only its links work, and
+ * they open in a new tab.
+ */
+export function SearchSuggestions({ html }: { html?: string }): ReactNode {
+  if (!html) return null;
+  return (
+    <iframe
+      className="chat-search-suggestions"
+      title="Google Search Suggestions"
+      sandbox="allow-popups allow-popups-to-escape-sandbox"
+      referrerPolicy="no-referrer"
+      srcDoc={html.replace(/<a\s(?![^>]*\btarget=)/gi, '<a target="_blank" rel="noopener noreferrer" ')}
+    />
   );
 }
 

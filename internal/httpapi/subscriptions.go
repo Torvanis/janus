@@ -81,6 +81,12 @@ func (s *Server) enabledSubscriptionProviders(ctx context.Context) (map[string]b
 // for the calling user. It never consults grants: the grant is "this is your
 // own connected plan and your administrator allows the provider".
 func (s *Server) resolvePersonalRoute(ctx context.Context, user *store.User, serviceToken *store.ServiceToken, modelName string) (*personalRoute, *APIError) {
+	return s.personalRouteTo(ctx, user, serviceToken, modelName, false)
+}
+
+// personalRouteTo is resolvePersonalRoute. live is set for a voice call to one
+// of the provider's LiveVoiceModels: those are in no list to select from.
+func (s *Server) personalRouteTo(ctx context.Context, user *store.User, serviceToken *store.ServiceToken, modelName string, live bool) (*personalRoute, *APIError) {
 	providerID, native, ok := subscription.ParseModel(modelName)
 	if !ok {
 		return nil, ErrInvalidRequest("Personal subscription models are addressed as my/<provider>/<model>, for example my/xai/grok-4.3. Call /v1/models to list yours.").WithParam("model")
@@ -119,7 +125,7 @@ func (s *Server) resolvePersonalRoute(ctx context.Context, user *store.User, ser
 	if conn.Status != store.SubscriptionActive {
 		return nil, subscriptionReauthError(provider, conn.LastError)
 	}
-	if !slices.Contains(conn.SelectedModels, native) {
+	if !slices.Contains(conn.SelectedModels, native) && !live {
 		// Same code as any model the caller cannot use, with the one step
 		// that fixes it: the model exists on their plan but is switched off.
 		return nil, newError(http.StatusForbidden, CodeModelNotGranted, "permission_error",
@@ -174,6 +180,11 @@ func (s *Server) subscriptionAccessToken(ctx context.Context, route *personalRou
 		s.Logger.ErrorContext(ctx, "decrypt subscription access token", "subscription_id", conn.ID, "error", err.Error())
 		return "", ErrUpstreamUnavailable(route.provider.DisplayName())
 	}
+	// A renewal, once begun, is finished and stored whatever happens to the
+	// request that needed it: the vendor swaps the refresh token on use, so
+	// giving up halfway would lose the new one and disconnect the plan.
+	ctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), subscriptionRenewTimeout)
+	defer cancel()
 	lock, _ := subscriptionRefreshLocks.LoadOrStore(conn.ID, &sync.Mutex{})
 	mu := lock.(*sync.Mutex)
 	mu.Lock()
@@ -207,7 +218,19 @@ func (s *Server) subscriptionAccessToken(ctx context.Context, route *personalRou
 	tokens, err := route.provider.Refresh(ctx, s.ownPersonalClient(ctx, route.provider), refresh)
 	var reauth *subscription.ReauthError
 	if errors.As(err, &reauth) {
-		s.markSubscriptionReauth(ctx, fresh, route.provider.DisplayName(), reauth.Reason)
+		if token := s.renewedElsewhere(ctx, fresh); token != "" {
+			return token, nil
+		}
+		changed, merr := s.Store.MarkSubscriptionRefreshRefused(ctx, fresh.ID, fresh.EncryptedRefreshToken(), reauth.Reason)
+		if merr != nil {
+			s.Logger.ErrorContext(ctx, "mark subscription for reconnect", "subscription_id", fresh.ID, "error", merr.Error())
+		}
+		if changed {
+			s.alertSubscriptionReauth(ctx, fresh, route.provider.DisplayName(), reauth.Reason)
+		} else if latest, lerr := s.Store.SubscriptionByID(ctx, fresh.ID); lerr != nil || latest.Status == store.SubscriptionActive {
+			// Renewed elsewhere after all, but not usable yet: try again.
+			return "", ErrUpstreamUnavailable(route.provider.DisplayName())
+		}
 		s.Logger.WarnContext(ctx, "subscription needs reconnect", "subscription_id", fresh.ID, "provider", route.provider.ID(), "reason", reauth.Reason)
 		return "", subscriptionReauthError(route.provider, reauth.Reason)
 	}
@@ -239,6 +262,41 @@ func (s *Server) subscriptionAccessToken(ctx context.Context, route *personalRou
 		return token, nil
 	}
 	return tokens.AccessToken, nil
+}
+
+const (
+	// subscriptionRenewTimeout bounds one renewal, waiting for another
+	// request's renewal on this replica included.
+	subscriptionRenewTimeout = 45 * time.Second
+	// renewedElsewhereWait is how long a refused renewal waits for the
+	// replica that won to store its tokens.
+	renewedElsewhereWait = time.Second
+)
+
+// renewedElsewhere returns the access token another replica stored while
+// this one's refresh token was being refused, or "" when nobody renewed: two
+// replicas renewed at once, the vendor takes a refresh token only once, and
+// the winner stores the new ones a moment after it gets them.
+func (s *Server) renewedElsewhere(ctx context.Context, refused *store.SubscriptionConnection) string {
+	for deadline := time.Now().Add(renewedElsewhereWait); ; time.Sleep(100 * time.Millisecond) {
+		latest, err := s.Store.SubscriptionByID(ctx, refused.ID)
+		if err != nil {
+			return ""
+		}
+		if latest.EncryptedRefreshToken() != refused.EncryptedRefreshToken() {
+			if latest.Status != store.SubscriptionActive || accessExpiring(latest) {
+				return ""
+			}
+			token, err := s.Cipher.Decrypt(latest.EncryptedAccessToken())
+			if err != nil {
+				return ""
+			}
+			return token
+		}
+		if time.Now().After(deadline) {
+			return ""
+		}
+	}
 }
 
 // personalCatalog lists the caller's my/<provider>/<model> names for
@@ -300,6 +358,17 @@ func (s *Server) personalCatalog(ctx context.Context, user *store.User) ([]map[s
 			// organization model's capabilities.
 			entry["janus"].(map[string]any)["capabilities"] = c.Capabilities[m].ResolveWith(subscription.PlanDefaults(c.Provider, m))
 			out = append(out, entry)
+		}
+		for _, m := range s.livePlanModels(ctx, user, p) {
+			out = append(out, map[string]any{
+				"id": subscription.ModelName(c.Provider, m), "object": "model", "created": c.CreatedAt.Unix(), "owned_by": p.DisplayName(),
+				"janus": map[string]any{
+					"upstream": p.DisplayName(), "adapter_type": p.AdapterType(), "native_name": m,
+					"grant_source": "personal_subscription", "managed": false, "experimental": true,
+					"personal_subscription": map[string]any{"provider": c.Provider, "subscription_id": c.ID},
+					"modalities":            []string{adapter.ModalityRealtime},
+				},
+			})
 		}
 	}
 	return out, nil

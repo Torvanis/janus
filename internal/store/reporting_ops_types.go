@@ -154,31 +154,26 @@ func (s *Store) reportSecgwFilter(ctx context.Context, d reporting.Definition, f
 		case "service_token":
 			in("service_token_id", values)
 		case "model":
-			// Findings record the model name; the report's model key is
-			// the catalog id when there is one.
-			names := append([]string(nil), values...)
-			ids := []any{}
-			for _, v := range values {
-				ids = append(ids, v)
-			}
-			rows, qerr := s.query(ctx, `SELECT name FROM model WHERE id IN (`+placeholders(len(ids))+`)`, ids...)
-			if qerr != nil {
-				return "", nil, nil, qerr
-			}
-			for rows.Next() {
-				var name string
-				if err := rows.Scan(&name); err != nil {
-					rows.Close()
-					return "", nil, nil, err
+			// Findings record the name callers used; the report's model key
+			// is the catalog id when there is one. The finding's request says
+			// which model served it, whatever the model was called then.
+			names, ids := append([]string(nil), values...), reportUnique(values)
+			if err := s.scanIn(ctx, ids, func(scan func(...any) error) error {
+				var name, display string
+				if err := scan(&name, &display); err != nil {
+					return err
 				}
 				names = append(names, name)
-			}
-			err = rows.Err()
-			rows.Close()
-			if err != nil {
+				if display != "" {
+					names = append(names, display)
+				}
+				return nil
+			}, `SELECT name, display_name FROM model WHERE id IN (`, ``); err != nil {
 				return "", nil, nil, err
 			}
 			in("model_name", names)
+			clauses[len(clauses)-1] = "(" + clauses[len(clauses)-1] + " OR EXISTS (SELECT 1 FROM usage_event e WHERE e.id = secgw_violation.usage_event_id AND e.model_id IN (" + placeholders(len(ids)) + ")))"
+			args = append(args, toArgs(ids)...)
 		default:
 			ignored = append(ignored, k)
 		}
@@ -310,6 +305,9 @@ func (s *Store) reportSecurity(ctx context.Context, r *reporting.Result, src rep
 	from, to := r.Start, reportQueryEnd(r)
 	where, args, ignored, err := s.reportSecgwFilter(ctx, d, from, to)
 	if err != nil {
+		return err
+	}
+	if err := s.reportSecgwRetentionWarnings(ctx, r, from, to); err != nil {
 		return err
 	}
 	common := []string{"Counts and categories only. Matched text, prompts and replies are never included."}
@@ -452,10 +450,32 @@ func (s *Store) reportSecurity(ctx context.Context, r *reporting.Result, src rep
 // reportSLAGroupings are the questions the SLA family asks the source; the
 // planner prefetches them (reportSectionGroupings).
 var reportSLAGroupings = [][2][]string{
-	{{"upstream", "status"}, {"requests"}},
-	{{"upstream"}, {"requests", "latency_p95_ms"}},
-	{{"upstream", "day", "status"}, {"requests"}},
-	{{"upstream", "day"}, {"requests", "latency_p95_ms"}},
+	{{"upstream", reportHandledDim, "status"}, {"requests"}},
+	{{"upstream", reportHandledDim}, {"requests", "latency_p95_ms"}},
+	{{"upstream", "day", reportHandledDim, "status"}, {"requests"}},
+	{{"upstream", "day", reportHandledDim}, {"requests", "latency_p95_ms"}},
+}
+
+// reportHandledDim is an internal dimension (not offered in the catalog):
+// whether a request says anything about its provider. Janus's own refusals
+// carry the id of the provider they were meant for, and a request the caller
+// stopped neither succeeded nor failed.
+const reportHandledDim = "provider_handled"
+
+const (
+	reportHandledYes = "yes"
+	reportHandledNo  = "no"
+)
+
+// reportProviderHandled is false for a request Janus refused itself (policy
+// codes: quota, rate limit, security, access), could not check (its own
+// server_error) or that the caller stopped. A stream Janus cut after the
+// provider answered keeps its 200 and stays in.
+func reportProviderHandled(status int, code string) bool {
+	if status == HTTPStatusStopped {
+		return false
+	}
+	return status < 400 || (!strings.HasPrefix(code, "policy.") && code != "server_error")
 }
 
 type reportSLAGroup struct {
@@ -466,13 +486,14 @@ type reportSLAGroup struct {
 }
 
 // reportSLAGroups folds the (dims + status) request counts and the dims
-// p95 rows into SLA groups, leaving out requests no provider handled.
+// p95 rows into SLA groups, leaving out requests no provider handled: those
+// without a provider and those reportProviderHandled rejects.
 func reportSLAGroups(ctx context.Context, src reportSource, dims []string) ([]*reportSLAGroup, float64, error) {
-	counts, err := src.rows(ctx, append(append([]string{}, dims...), "status"), []string{"requests"})
+	counts, err := src.rows(ctx, append(append([]string{}, dims...), reportHandledDim, "status"), []string{"requests"})
 	if err != nil {
 		return nil, 0, err
 	}
-	lat, err := src.rows(ctx, dims, []string{"requests", "latency_p95_ms"})
+	lat, err := src.rows(ctx, append(append([]string{}, dims...), reportHandledDim), []string{"requests", "latency_p95_ms"})
 	if err != nil {
 		return nil, 0, err
 	}
@@ -490,7 +511,7 @@ func reportSLAGroups(ctx context.Context, src reportSource, dims []string) ([]*r
 		if v := row.Values["requests"]; v != nil {
 			n = *v
 		}
-		if row.Dimensions["upstream"] == reportUnknown {
+		if row.Dimensions["upstream"] == reportUnknown || row.Dimensions[reportHandledDim] != reportHandledYes {
 			skipped += n
 			continue
 		}
@@ -517,6 +538,9 @@ func reportSLAGroups(ctx context.Context, src reportSource, dims []string) ([]*r
 		}
 	}
 	for _, row := range lat {
+		if row.Dimensions[reportHandledDim] != reportHandledYes {
+			continue
+		}
 		if g := groups[key(row)]; g != nil {
 			g.p95 = row.Values["latency_p95_ms"]
 			if a, ok := row.Approx["latency_p95_ms"]; ok {
@@ -606,7 +630,7 @@ func reportProviderSLA(ctx context.Context, r *reporting.Result, src reportSourc
 		return err
 	}
 	if skipped > 0 {
-		notes = append(notes, "Requests Janus answered without a provider (for example a refused or blocked request) are left out.")
+		notes = append(notes, "Requests Janus refused itself (for example over a quota or blocked by a security check) and requests the caller stopped are left out: they say nothing about the provider.")
 	}
 	rows := []reporting.Row{}
 	breaching := 0

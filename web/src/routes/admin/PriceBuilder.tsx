@@ -482,7 +482,7 @@ function AddLine({
   // The model's own units first, in the order that matters for its type.
   const units = [
     ...relevant.map((b) => priceUnit(b)).filter((u): u is NonNullable<typeof u> => !!u),
-    ...(more ? PRICE_UNITS.filter((u) => !relevant.includes(u.base)) : []),
+    ...(more ? PRICE_UNITS.filter((u) => !u.unused && !relevant.includes(u.base)) : []),
   ];
   const [base, setBase] = useState(units[0]?.base ?? 'rate_in_nanousd');
   const [conds, setConds] = useState<Record<string, string>>({});

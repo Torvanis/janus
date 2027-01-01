@@ -346,8 +346,8 @@ func TestExportRejectsLossyInputs(t *testing.T) {
 	}
 	r = fixture()
 	r.Rows[0].Dimensions["user"] = "NUL\x00text"
-	if Export(&b, r, "xlsx") == nil {
-		t.Fatal("XML NUL silently replaced")
+	if err := Export(&b, r, "xlsx"); err != nil {
+		t.Fatal("one control character refuses the whole workbook", err)
 	}
 	r = fixture()
 	r.Rows[0].Dimensions["user"] = strings.Repeat("😀", 20000)

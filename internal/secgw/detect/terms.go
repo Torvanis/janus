@@ -4,6 +4,7 @@ import (
 	"fmt"
 	"regexp"
 	"strings"
+	"unicode"
 	"unicode/utf8"
 )
 
@@ -116,6 +117,43 @@ func (d *TermsDetector) MaxSpan() int {
 	return d.maxSpan
 }
 
+// LookBack is how far before new text a scan must begin to find every match
+// that reaches into it, when that is known: a letter takes up to three bytes
+// more than its lower case. A regular expression and a fuzzy term can match
+// text much longer than they are, so with such a list ok is false.
+func (d *TermsDetector) LookBack() (n int, ok bool) {
+	for i := range d.lists {
+		if m := d.lists[i].mode; m != ModeExact && m != ModeSubstring {
+			return 0, false
+		}
+	}
+	return d.maxSpan * utf8.UTFMax, true
+}
+
+// Begun is how many bytes at the end of text may be the beginning of a term
+// that the words still to come complete. A regular expression cannot say, so
+// regex lists are left out.
+func (d *TermsDetector) Begun(text string) int {
+	if d == nil {
+		return 0
+	}
+	longest := 0
+	for i := range d.lists {
+		cl := &d.lists[i]
+		switch cl.mode {
+		case ModeRegex:
+		case ModeFuzzy:
+			norm, mapping := Normalize(text)
+			if n := cl.auto.Begun(norm); n > 0 {
+				longest = max(longest, len(text)-mapping[len(norm)-n])
+			}
+		default:
+			longest = max(longest, min(len(text), cl.auto.Begun(strings.ToLower(text))))
+		}
+	}
+	return longest
+}
+
 // Detect scans text against every list and returns all matches. Offsets are
 // always in the original text, even for fuzzy lists that scan a normalized
 // copy.
@@ -124,9 +162,8 @@ func (d *TermsDetector) Detect(text string) []Match {
 		return nil
 	}
 	var out []Match
-	var lower string
-	var norm string
-	var mapping []int
+	var lower, norm string
+	var lowerMap, mapping []int
 	for i := range d.lists {
 		cl := &d.lists[i]
 		rep := "[REDACTED:" + cl.list.Name + "]"
@@ -169,26 +206,50 @@ func (d *TermsDetector) Detect(text string) []Match {
 			}
 		default: // exact, substring
 			if lower == "" {
-				lower = strings.ToLower(text)
+				lower, lowerMap = lowerCase(text)
 			}
-			sameLen := len(lower) == len(text)
 			for _, h := range cl.auto.Find(lower) {
 				if cl.mode == ModeExact && !wordBounded(lower, h.Offset, h.Length) {
 					continue
 				}
 				off, ln := h.Offset, h.Length
-				if !sameLen {
-					// ToLower changed byte lengths (rare non-ASCII cases);
-					// fall back to a bounds-safe clamp.
-					if off+ln > len(text) {
-						continue
-					}
+				if lowerMap != nil {
+					off, ln = originalSpan(lowerMap, text, h.Offset, h.Offset+h.Length)
 				}
 				emit(off, ln)
 			}
 		}
 	}
 	return out
+}
+
+// lowerCase is strings.ToLower with, for each byte of the result, the offset
+// in text of the character it came from: a few letters take more or fewer
+// bytes in lower case. The mapping is nil when every offset is the same.
+func lowerCase(text string) (string, []int) {
+	same := true
+	for i, r := range text {
+		if r < utf8.RuneSelf {
+			continue
+		}
+		_, size := utf8.DecodeRuneInString(text[i:])
+		if utf8.RuneLen(unicode.ToLower(r)) != size {
+			same = false
+			break
+		}
+	}
+	if same {
+		return strings.ToLower(text), nil
+	}
+	out := make([]byte, 0, len(text)+utf8.UTFMax)
+	mapping := make([]int, 0, len(text)+utf8.UTFMax)
+	for i, r := range text {
+		out = utf8.AppendRune(out, unicode.ToLower(r))
+		for len(mapping) < len(out) {
+			mapping = append(mapping, i)
+		}
+	}
+	return string(out), mapping
 }
 
 // allowed reports whether span is suppressed by the list's allow entries.

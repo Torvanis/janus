@@ -93,7 +93,7 @@ func (s *Store) AddAdminGroup(ctx context.Context, name, actorUserID string) (*A
 // were administrators only through this group lose it at once.
 func (s *Store) RemoveAdminGroup(ctx context.Context, name string) error {
 	normalized := strings.ToLower(strings.TrimSpace(name))
-	if err := s.exec(ctx, `DELETE FROM admin_group WHERE name = ?`, normalized); err != nil {
+	if err := s.execOne(ctx, `DELETE FROM admin_group WHERE name = ?`, normalized); err != nil {
 		return fmt.Errorf("remove admin group: %w", err)
 	}
 	return nil

@@ -44,3 +44,8 @@ describe('the builder rules', () => {
     expect(relevantBases('')).toContain('rate_out_nanousd');
   });
 });
+
+it('does not offer a unit Janus never bills, and still names it', () => {
+  expect(relevantBases('ocr')).not.toContain('price_kpage_nanousd');
+  expect(priceLineLabel('price_kpage_nanousd')).toBe('per 1,000 pages');
+});

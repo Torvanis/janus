@@ -28,6 +28,10 @@ const (
 
 	ChatAttachmentReady  = "ready"
 	ChatAttachmentFailed = "failed"
+	// ChatAttachmentDeleting is a file its owner no longer has, whose
+	// object file storage could not delete yet. The row is the only record
+	// of where the object is, so it stays, unseen, until a sweep succeeds.
+	ChatAttachmentDeleting = "deleting"
 )
 
 var chatAttachmentMigration = migration{name: "0057_chat_attachments", stmt: []string{
@@ -150,7 +154,7 @@ func (s *Store) SetChatAttachmentText(ctx context.Context, userID, id, ref strin
 // ChatAttachment loads one attachment owned by userID.
 func (s *Store) ChatAttachment(ctx context.Context, userID, id string) (*ChatAttachment, error) {
 	a, err := scanChatAttachment(s.queryRow(ctx, `SELECT `+chatAttachmentColumns+` FROM chat_attachment
-		WHERE id = ? AND user_id = ?`, id, userID).Scan)
+		WHERE id = ? AND user_id = ? AND status <> ?`, id, userID, ChatAttachmentDeleting).Scan)
 	if errors.Is(err, sql.ErrNoRows) {
 		return nil, ErrNotFound
 	}
@@ -163,11 +167,11 @@ func (s *Store) ChatAttachmentsByIDs(ctx context.Context, userID string, ids []s
 	if len(ids) == 0 {
 		return []*ChatAttachment{}, nil
 	}
-	args := []any{userID}
+	args := []any{userID, ChatAttachmentDeleting}
 	for _, id := range ids {
 		args = append(args, id)
 	}
-	return s.listChatAttachments(ctx, `WHERE user_id = ? AND id IN (`+placeholders(len(ids))+`) ORDER BY created_at, id`, args...)
+	return s.listChatAttachments(ctx, `WHERE user_id = ? AND status <> ? AND id IN (`+placeholders(len(ids))+`) ORDER BY created_at, id`, args...)
 }
 
 // ChatAttachmentsForMessages returns the attachments bound to any of the
@@ -231,12 +235,6 @@ func (s *Store) DeleteChatAttachment(ctx context.Context, userID, id string) (bo
 
 // DeleteChatAttachmentRows removes attachment rows by id (blobs are the
 // caller's job, before this).
-// DeleteBoundChatAttachment removes one of userID's attachments whatever it
-// is bound to (a reply replacing a file it made).
-func (s *Store) DeleteBoundChatAttachment(ctx context.Context, userID, id string) error {
-	return s.execOne(ctx, `DELETE FROM chat_attachment WHERE id = ? AND user_id = ?`, id, userID)
-}
-
 func (s *Store) DeleteChatAttachmentRows(ctx context.Context, ids []string) error {
 	if len(ids) == 0 {
 		return nil
@@ -248,8 +246,25 @@ func (s *Store) DeleteChatAttachmentRows(ctx context.Context, ids []string) erro
 	return s.exec(ctx, `DELETE FROM chat_attachment WHERE id IN (`+placeholders(len(ids))+`)`, args...)
 }
 
-// StaleUnboundChatAttachments lists uploads never sent with a message and
-// older than before, oldest first, at most limit.
+// DetachChatAttachments keeps the rows of files storage could not delete:
+// they leave their conversation and their owner's reach, and
+// StaleUnboundChatAttachments lists them again a day from now (the clock
+// restarts, so files that keep failing never hold up the others).
+func (s *Store) DetachChatAttachments(ctx context.Context, ids []string) error {
+	if len(ids) == 0 {
+		return nil
+	}
+	args := []any{ChatAttachmentDeleting, FormatTime(nowUTC())}
+	for _, id := range ids {
+		args = append(args, id)
+	}
+	return s.exec(ctx, `UPDATE chat_attachment SET conversation_id = '', message_id = '', status = ?, created_at = ?
+		WHERE id IN (`+placeholders(len(ids))+`)`, args...)
+}
+
+// StaleUnboundChatAttachments lists uploads never sent with a message, and
+// files whose deletion failed (DetachChatAttachments), older than before,
+// oldest first, at most limit.
 func (s *Store) StaleUnboundChatAttachments(ctx context.Context, before time.Time, limit int) ([]*ChatAttachment, error) {
 	if limit <= 0 {
 		limit = 200

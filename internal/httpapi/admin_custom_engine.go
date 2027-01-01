@@ -35,7 +35,7 @@ import (
 
 func (s *Server) mountCustomEngineAdminRoutes(r chi.Router) {
 	r.Get("/admin/upstreams/{id}/custom-engine/models", s.handleListCustomEngineModels)
-	r.Post("/admin/upstreams/{id}/custom-engine/models", s.handleCreateCustomEngineModel)
+	r.Post("/admin/upstreams/{id}/custom-engine/models", s.gateCreate("model", s.handleCreateCustomEngineModel))
 	r.Put("/admin/upstreams/{id}/custom-engine/models/{mid}", s.handleUpdateCustomEngineModel)
 	r.Delete("/admin/upstreams/{id}/custom-engine/models/{mid}", s.handleDeleteCustomEngineModel)
 	r.Post("/admin/upstreams/{id}/custom-engine/models/{mid}/test", s.handleTestCustomEngineModel)

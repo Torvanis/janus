@@ -28,7 +28,7 @@ func TestTeamUnreadableRequestRetainsAttribution(t *testing.T) {
 	req.Header.Set("Authorization", "Bearer "+key)
 	rec := httptest.NewRecorder()
 	h.server.Handler().ServeHTTP(rec, req)
-	h.server.pending.Wait()
+	h.server.pending.Wait(context.Background())
 	events, _, err := h.store.ListRequests(ctx, store.RequestFilter{UserID: h.user.ID})
 	if err != nil {
 		t.Fatal(err)

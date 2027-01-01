@@ -167,6 +167,30 @@ beforeEach(() => {
 });
 
 describe('request security preview completeness', () => {
+  it('shows 10,000+ and pages on when the count stopped there', async () => {
+    mocked.get.mockImplementation((path: string) =>
+      Promise.resolve(
+        path.startsWith('/api/v1/requests/facets')
+          ? { facets: [] }
+          : path.startsWith('/api/v1/requests')
+            ? { requests: [eventMine], total_count: 10_000, total_is_more: true }
+            : {},
+      ),
+    );
+    render(
+      <QueryClientProvider client={new QueryClient({ defaultOptions: { queries: { retry: false } } })}>
+        <MemoryRouter initialEntries={['/admin/requests?page=10000']}>
+          <AdminRequestsPage />
+        </MemoryRouter>
+      </QueryClientProvider>,
+    );
+    expect(await screen.findByText(/of 10,000\+/)).toBeTruthy();
+    expect(screen.getByText('Page 201 of 200+')).toBeTruthy();
+    expect((screen.getByRole('button', { name: 'Next' }) as HTMLButtonElement).disabled).toBe(false);
+    const asked = mocked.get.mock.calls.map(([p]) => p as string).filter((p) => p.startsWith('/api/v1/requests?'));
+    expect(asked.every((p) => p.includes('count_up_to=10000') && p.includes('offset=10000'))).toBe(true);
+  });
+
   it.each([true, false])('labels request violation scope (has_more=%s)', async (hasMore) => {
     const get = mocked.get.getMockImplementation()!;
     mocked.get.mockImplementation((path: string) =>
@@ -514,6 +538,31 @@ describe('admin requests — security gateway', () => {
 
     await userEvent.click(screen.getByRole('button', { name: /show gateway internals/i }));
     await waitFor(() => expect(requestCalls().some((path) => path.includes('include_internal=true'))).toBe(true));
+  });
+
+  it('does not call a request checked when part of its reply could not be read', async () => {
+    const event = { ...eventMine, secgw_action: 'partly_checked' };
+    const answer = mocked.get.getMockImplementation();
+    mocked.get.mockImplementation((path: string) => {
+      if (path.startsWith('/api/v1/requests') && !path.startsWith('/api/v1/requests/facets')) {
+        return Promise.resolve({ requests: [event], total_count: 1 });
+      }
+      if (path === '/api/v1/admin/requests/evt-mine/security') {
+        return Promise.resolve({
+          request_id: 'req-a',
+          action: 'partly_checked',
+          classifier_runs: [],
+          other_violations: [],
+          violations_scope_available: true,
+        });
+      }
+      return answer ? answer(path) : Promise.reject(new Error(path));
+    });
+    renderAt();
+    await userEvent.click(await screen.findByText('Partly checked'));
+    expect(screen.queryByText('Checked')).toBeNull();
+    const drawer = await screen.findByRole('dialog');
+    await waitFor(() => expect(within(drawer).getByText(/part of the reply could not be read/)).toBeTruthy());
   });
 
   it('breaks down the classifiers that ran on one request in its drawer', async () => {

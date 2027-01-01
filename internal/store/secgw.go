@@ -22,16 +22,16 @@ type SecgwCipher interface {
 
 // --- policies -----------------------------------------------------------------
 
-const secgwPolicyColumns = `id, name, description, enabled, mandatory, checks, capture, synthetic_refusal, refusal_text, created_by, created_at, updated_at`
+const secgwPolicyColumns = `id, name, description, enabled, mandatory, checks, capture, synthetic_refusal, refusal_text, created_by, created_at, updated_at, refuse_voice`
 
 func scanSecgwPolicy(scan func(...any) error) (*SecgwPolicy, error) {
 	var p SecgwPolicy
-	var enabled, mandatory, synth int
+	var enabled, mandatory, synth, refuseVoice int
 	var checks, capture, created, updated string
-	if err := scan(&p.ID, &p.Name, &p.Description, &enabled, &mandatory, &checks, &capture, &synth, &p.RefusalText, &p.CreatedBy, &created, &updated); err != nil {
+	if err := scan(&p.ID, &p.Name, &p.Description, &enabled, &mandatory, &checks, &capture, &synth, &p.RefusalText, &p.CreatedBy, &created, &updated, &refuseVoice); err != nil {
 		return nil, err
 	}
-	p.Enabled, p.Mandatory, p.SyntheticRefusal = enabled == 1, mandatory == 1, synth == 1
+	p.Enabled, p.Mandatory, p.SyntheticRefusal, p.RefuseVoice = enabled == 1, mandatory == 1, synth == 1, refuseVoice == 1
 	if err := json.Unmarshal([]byte(checks), &p.Checks); err != nil {
 		return nil, fmt.Errorf("decode policy checks: %w", err)
 	}
@@ -100,9 +100,9 @@ func (s *Store) CreateSecgwPolicy(ctx context.Context, p *SecgwPolicy) error {
 	if err != nil {
 		return err
 	}
-	return s.exec(ctx, `INSERT INTO secgw_policy (`+secgwPolicyColumns+`) VALUES (`+placeholders(12)+`)`,
+	return s.exec(ctx, `INSERT INTO secgw_policy (`+secgwPolicyColumns+`) VALUES (`+placeholders(13)+`)`,
 		p.ID, p.Name, p.Description, boolInt(p.Enabled), boolInt(p.Mandatory), checks, capture,
-		boolInt(p.SyntheticRefusal), p.RefusalText, p.CreatedBy, FormatTime(p.CreatedAt), FormatTime(p.UpdatedAt))
+		boolInt(p.SyntheticRefusal), p.RefusalText, p.CreatedBy, FormatTime(p.CreatedAt), FormatTime(p.UpdatedAt), boolInt(p.RefuseVoice))
 }
 
 // UpdateSecgwPolicy replaces a policy's editable fields in place, so its
@@ -122,9 +122,9 @@ func (s *Store) UpdateSecgwPolicy(ctx context.Context, p *SecgwPolicy) error {
 	if err != nil {
 		return err
 	}
-	return s.exec(ctx, `UPDATE secgw_policy SET name = ?, description = ?, enabled = ?, mandatory = ?, checks = ?, capture = ?, synthetic_refusal = ?, refusal_text = ?, updated_at = ? WHERE id = ?`,
+	return s.exec(ctx, `UPDATE secgw_policy SET name = ?, description = ?, enabled = ?, mandatory = ?, checks = ?, capture = ?, synthetic_refusal = ?, refusal_text = ?, refuse_voice = ?, updated_at = ? WHERE id = ?`,
 		p.Name, p.Description, boolInt(p.Enabled), boolInt(p.Mandatory), checks, capture,
-		boolInt(p.SyntheticRefusal), p.RefusalText, FormatTime(p.UpdatedAt), p.ID)
+		boolInt(p.SyntheticRefusal), p.RefusalText, boolInt(p.RefuseVoice), FormatTime(p.UpdatedAt), p.ID)
 }
 
 // DeleteSecgwPolicy removes a policy. It refuses while bindings exist so
@@ -902,7 +902,7 @@ func (s *Store) SecgwClassifierRunsForRequest(ctx context.Context, requestID str
 		return nil, nil
 	}
 	rows, err := s.query(ctx,
-		`SELECT model_name, latency_ms, http_status FROM usage_event
+		`SELECT `+ranModelName+`, latency_ms, http_status, cost_nanousd FROM usage_event
 		 WHERE request_id = ? AND client_app = ? ORDER BY created_at`, requestID, InternalClientApp)
 	if err != nil {
 		return nil, err
@@ -911,7 +911,7 @@ func (s *Store) SecgwClassifierRunsForRequest(ctx context.Context, requestID str
 	runs := []*SecgwClassifierRun{}
 	for rows.Next() {
 		var r SecgwClassifierRun
-		if err := rows.Scan(&r.ModelName, &r.LatencyMs, &r.HTTPStatus); err != nil {
+		if err := rows.Scan(&r.ModelName, &r.LatencyMs, &r.HTTPStatus, &r.CostNano); err != nil {
 			return nil, err
 		}
 		r.Findings = []*SecgwViolation{}

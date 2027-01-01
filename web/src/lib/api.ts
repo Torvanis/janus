@@ -62,6 +62,8 @@ interface RequestOptions {
   timeoutMs?: number;
   /** Abort the request (a superseded preview); the abort error is rethrown as is. */
   signal?: AbortSignal;
+  /** Query parameters of a GET. */
+  params?: Record<string, string>;
 }
 
 function requestSignal(opts: RequestOptions): AbortSignal | undefined {
@@ -84,6 +86,10 @@ async function request<T>(method: Method, path: string, body?: unknown, opts: Re
     // Double-submit CSRF: the cookie is readable, the header is not forgeable
     // cross-origin. Bearer-token callers do not need this.
     Object.assign(headers, csrfHeaders());
+  }
+  if (method === 'POST' && path.startsWith('/api/v1/chat/')) {
+    // The date where the person is, for the chat model.
+    headers['X-Janus-Time-Zone'] = Intl.DateTimeFormat().resolvedOptions().timeZone ?? '';
   }
   if (method === 'GET' && !personActive()) {
     // The app refreshing by itself: not activity for the idle sign-out.
@@ -123,32 +129,59 @@ async function request<T>(method: Method, path: string, body?: unknown, opts: Re
     return undefined as T;
   }
 
-  const text = await response.text();
-  let parsed: unknown = null;
-  if (text) {
-    try {
-      parsed = JSON.parse(text);
-    } catch {
-      parsed = null;
-    }
-  }
-
-  if (!response.ok) {
-    const envelope = (parsed as { error?: ApiErrorPayload } | null)?.error;
-    throw new ApiError(
-      response.status,
-      envelope ?? {
-        message: `The gateway returned an unexpected response (HTTP ${response.status}).`,
-        code: 'server_error',
-        type: 'server_error',
-      },
-    );
-  }
+  const parsed = readJson(await response.text());
+  if (!response.ok) throw refusal(response.status, parsed);
   return parsed as T;
 }
 
+function readJson(text: string): unknown {
+  try {
+    return text ? JSON.parse(text) : null;
+  } catch {
+    return null;
+  }
+}
+
+function refusal(status: number, parsed: unknown): ApiError {
+  const envelope = (parsed as { error?: ApiErrorPayload } | null)?.error;
+  return new ApiError(
+    status,
+    envelope ?? {
+      message: `The gateway returned an unexpected response (HTTP ${status}).`,
+      code: 'server_error',
+      type: 'server_error',
+    },
+  );
+}
+
+/**
+ * Posts and hands over the answer line by line as it comes: one JSON object a
+ * line. A refusal is thrown as an ApiError, like everywhere else.
+ */
+export async function postLines<T>(path: string, body: unknown, signal: AbortSignal, onLine: (line: T) => void): Promise<void> {
+  markForegroundRequest();
+  const response = await fetch(path, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json', ...csrfHeaders() },
+    credentials: 'same-origin',
+    body: JSON.stringify(body),
+    signal,
+  });
+  if (!response.ok || !response.body) throw refusal(response.status, readJson(await response.text()));
+  const reader = response.body.getReader();
+  const text = new TextDecoder();
+  let rest = '';
+  for (;;) {
+    const { done, value } = await reader.read();
+    if (done) return;
+    const lines = (rest + text.decode(value, { stream: true })).split('\n');
+    rest = lines.pop() ?? '';
+    for (const line of lines) if (line) onLine(JSON.parse(line) as T);
+  }
+}
+
 export const api = {
-  get: <T>(path: string, opts?: RequestOptions) => request<T>('GET', path, undefined, opts),
+  get: <T>(path: string, opts?: RequestOptions) => request<T>('GET', path + qs(opts?.params ?? {}), undefined, opts),
   post: <T>(path: string, body?: unknown) => request<T>('POST', path, body ?? {}),
   patch: <T>(path: string, body?: unknown) => request<T>('PATCH', path, body ?? {}),
   put: <T>(path: string, body?: unknown) => request<T>('PUT', path, body ?? {}),

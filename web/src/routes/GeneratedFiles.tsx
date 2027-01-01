@@ -158,7 +158,7 @@ function mediaForm(s: MediaStorageSetting): MediaForm {
   return {
     storeFiles: s.store_files,
     retentionDays: String(s.retention_days),
-    capGiB: String(Math.round((s.owner_cap_bytes / GiB) * 100) / 100),
+    capGiB: String(Math.round((s.owner_cap_bytes / GiB) * 1000) / 1000),
     linkMinutes: String(s.link_ttl_minutes),
     videoJobs: s.video_jobs,
   };
@@ -174,6 +174,7 @@ export function MediaStorageCard(): ReactNode {
   const queryClient = useQueryClient();
   const toast = useToast();
   const data = useQuery({ queryKey: ['admin', 'media'], queryFn: () => api.get<AdminMediaDocument>('/api/v1/admin/media') });
+  const stored = data.data?.setting;
   const [form, setForm] = useState<MediaForm | null>(null);
   useEffect(() => {
     if (data.data && form === null) setForm(mediaForm(data.data.setting));
@@ -183,7 +184,9 @@ export function MediaStorageCard(): ReactNode {
       api.put<AdminMediaDocument>('/api/v1/admin/media', {
         store_files: f.storeFiles,
         retention_days: Number(f.retentionDays),
-        owner_cap_bytes: Math.round(Number(f.capGiB) * GiB),
+        // The box shows a rounded number: an untouched one sends back the exact limit.
+        owner_cap_bytes:
+          stored && f.capGiB === mediaForm(stored).capGiB ? stored.owner_cap_bytes : Math.round(Number(f.capGiB) * GiB),
         link_ttl_minutes: Number(f.linkMinutes),
         video_jobs: f.videoJobs,
       }),

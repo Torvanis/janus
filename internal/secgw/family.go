@@ -11,6 +11,8 @@ import (
 	dec "github.com/torvanis/janus/internal/classify"
 	"github.com/torvanis/janus/internal/secgw/classify"
 	"github.com/torvanis/janus/internal/secgw/detect"
+	"github.com/torvanis/janus/internal/secgw/jsontext"
+	"github.com/torvanis/janus/internal/secgw/stream"
 	"github.com/torvanis/janus/internal/store"
 )
 
@@ -519,28 +521,13 @@ func toolOutputText(msgs []Message) string {
 	return strings.Join(parts, "\n\n")
 }
 
-// FamilyReplyText is the reply text a buffered response shows the user:
-// every choice's content and reasoning, and legacy completions text.
+// FamilyReplyText is the reply text a buffered response shows the user: of
+// every choice the content, the reasoning, the transcript of a spoken answer
+// and any other text that is not a tool call.
 func FamilyReplyText(body []byte) string {
-	var parts []string
-	if texts, ok := responseTexts(body); ok {
-		for _, t := range texts {
-			if t.Path == "content" || t.Path == "reasoning" {
-				parts = append(parts, t.Text)
-			}
-		}
+	doc, ok := jsontext.Parse(body)
+	if !ok {
+		return ""
 	}
-	var legacy struct {
-		Choices []struct {
-			Text string `json:"text"`
-		} `json:"choices"`
-	}
-	if json.Unmarshal(body, &legacy) == nil {
-		for _, c := range legacy.Choices {
-			if c.Text != "" {
-				parts = append(parts, c.Text)
-			}
-		}
-	}
-	return strings.Join(parts, "\n\n")
+	return strings.Join(stream.Answers(doc), "\n\n")
 }

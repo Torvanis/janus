@@ -53,7 +53,7 @@ func Export(w io.Writer, r Result, format string) error {
 	if ContentType(format) == "" {
 		return fmt.Errorf("unsupported export format %q", format)
 	}
-	if err := validText(reflect.ValueOf(r), strings.EqualFold(format, "xlsx")); err != nil {
+	if err := validText(reflect.ValueOf(r)); err != nil {
 		return err
 	}
 	// Marshal preflight rejects nonfinite numbers instead of lossy metadata.
@@ -103,47 +103,43 @@ func (w checkedWriter) Write(p []byte) (int, error) {
 	}
 	return n, err
 }
-func validText(v reflect.Value, xmlOnly bool) error {
+
+// validText refuses text that is not UTF-8. Characters a workbook cannot
+// hold (control characters) become U+FFFD when the cell is written (xmlText).
+func validText(v reflect.Value) error {
 	switch v.Kind() {
 	case reflect.String:
 		s := v.String()
 		if !utf8.ValidString(s) {
 			return fmt.Errorf("report contains invalid UTF-8")
 		}
-		if xmlOnly {
-			for _, r := range s {
-				if (r < 32 && r != '\t' && r != '\n' && r != '\r') || r == 0xFFFE || r == 0xFFFF {
-					return fmt.Errorf("report contains character U+%04X unsupported by XML", r)
-				}
-			}
-		}
 	case reflect.Struct:
 		for i := 0; i < v.NumField(); i++ {
 			if v.Type().Field(i).IsExported() {
-				if err := validText(v.Field(i), xmlOnly); err != nil {
+				if err := validText(v.Field(i)); err != nil {
 					return err
 				}
 			}
 		}
 	case reflect.Slice, reflect.Array:
 		for i := 0; i < v.Len(); i++ {
-			if err := validText(v.Index(i), xmlOnly); err != nil {
+			if err := validText(v.Index(i)); err != nil {
 				return err
 			}
 		}
 	case reflect.Map:
 		iter := v.MapRange()
 		for iter.Next() {
-			if err := validText(iter.Key(), xmlOnly); err != nil {
+			if err := validText(iter.Key()); err != nil {
 				return err
 			}
-			if err := validText(iter.Value(), xmlOnly); err != nil {
+			if err := validText(iter.Value()); err != nil {
 				return err
 			}
 		}
 	case reflect.Pointer, reflect.Interface:
 		if !v.IsNil() {
-			return validText(v.Elem(), xmlOnly)
+			return validText(v.Elem())
 		}
 	}
 	return nil
@@ -543,7 +539,7 @@ func summarySheet(r Result) xsheet {
 	}
 	add(txt("Filters", xsLabel), txt(strings.Join(filters, "; "), xsText))
 	add(txt("Generated", xsLabel), txt(r.GeneratedAt.In(loc).Format("Jan 2, 2006 15:04 MST"), xsText))
-	add(txt("Data through", xsLabel), txt(r.DataCutoff.In(loc).Format("Jan 2, 2006 15:04 MST"), xsText))
+	add(txt("Data through", xsLabel), txt(r.DataThrough().In(loc).Format("Jan 2, 2006 15:04 MST"), xsText))
 	add(txt("Source records", xsLabel), num(float64(r.SourceRows), xsInt))
 	add()
 	add(txt("Headline totals", xsSubtitle))
@@ -625,7 +621,13 @@ func aboutLines(r Result) []string {
 		lines = append(lines, "Teams are grouped by current membership.")
 	}
 	if r.Definition.Compare {
-		lines = append(lines, "Prior-period values cover the same length of time immediately before this period.")
+		if c := r.Comparison; c != nil && c.CompareTo != "" && c.CompareTo != CompareToPrevious {
+			prior := r
+			prior.Start, prior.End = c.Start, c.End
+			lines = append(lines, "Prior-period values cover "+periodText(prior)+".")
+		} else {
+			lines = append(lines, "Prior-period values cover the same length of time immediately before this period.")
+		}
 	}
 	return lines
 }

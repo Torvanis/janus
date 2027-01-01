@@ -11,6 +11,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"net/url"
+	"slices"
 	"strings"
 	"sync"
 	"testing"
@@ -57,6 +58,11 @@ type fakeXAI struct {
 	// imageEdits records each /v1/images/edits request: Content-Type and
 	// body (xAI takes JSON only).
 	imageEdits []recordedRequest
+	// voice, when set, serves /v1/realtime for the live sign-in, and
+	// voiceStatus refuses it with that status.
+	voice       http.HandlerFunc
+	voiceStatus int
+	voiceAuth   []string
 }
 
 func newFakeXAI(t *testing.T) *fakeXAI {
@@ -88,6 +94,21 @@ func (f *fakeXAI) mint() map[string]any {
 }
 
 func (f *fakeXAI) serve(w http.ResponseWriter, r *http.Request) {
+	if r.URL.Path == "/v1/realtime" && f.voice != nil {
+		f.mu.Lock()
+		bearer, status := strings.TrimPrefix(r.Header.Get("Authorization"), "Bearer "), f.voiceStatus
+		f.voiceAuth = append(f.voiceAuth, bearer)
+		if bearer != f.liveAccess {
+			status = http.StatusUnauthorized
+		}
+		f.mu.Unlock()
+		if status != 0 {
+			http.Error(w, `{"error":"no"}`, status)
+			return
+		}
+		f.voice(w, r)
+		return
+	}
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	body, _ := io.ReadAll(r.Body)
@@ -302,7 +323,7 @@ func TestPersonalSubscriptionEndToEnd(t *testing.T) {
 		t.Fatalf("connect did not complete: %v", out)
 	}
 	conn, err := h.store.SubscriptionByID(ctx, connID)
-	if err != nil || conn.UserID != h.user.ID || conn.AccountEmail != "owner@example.com" || len(conn.Models) != 2 || len(conn.SelectedModels) != 0 {
+	if err != nil || conn.UserID != h.user.ID || conn.AccountEmail != "owner@example.com" || !slices.Equal(conn.Models, []string{"grok-test", "grok-test-fast", "grok-voice-latest"}) || len(conn.SelectedModels) != 0 {
 		t.Fatalf("stored connection: %+v err=%v", conn, err)
 	}
 	// A new connection offers nothing until the owner picks models.

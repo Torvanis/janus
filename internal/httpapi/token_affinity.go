@@ -36,5 +36,8 @@ func (s *Server) handleChangeTokenTeam(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	s.InvalidateTokenCache()
+	if moved > 0 && s.Quota != nil {
+		s.Quota.ForgetCounters()
+	}
 	WriteJSON(w, http.StatusOK, map[string]any{"token": token, "reattributed_requests": moved})
 }

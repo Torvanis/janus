@@ -44,6 +44,35 @@ func (p inspectPolicy) Check(ctx context.Context, req inspectproxy.PolicyRequest
 	return res.Decision, nil
 }
 
+// Applies reports whether any Security Gateway check covers the caller's
+// requests (inspectproxy.UpgradePolicy).
+func (p inspectPolicy) Applies(ctx context.Context, principal inspectproxy.Principal) (bool, error) {
+	_, eff, err := p.s.outsideChecks(ctx, principal)
+	return !eff.Empty(), err
+}
+
+// outsideChecks resolves the checks that cover a caller outside /v1. The
+// result is nil when no policy is bound anywhere.
+func (s *Server) outsideChecks(ctx context.Context, principal inspectproxy.Principal) (*secgw.Engine, *secgw.Effective, error) {
+	eng, err := s.secgwEngine(ctx)
+	if err != nil {
+		// A policy that does not compile: /v1 fails closed on it; here the
+		// caller's fail mode decides.
+		return nil, nil, fmt.Errorf("security policy engine: %w", err)
+	}
+	if eng.Snapshot().Empty() {
+		// No policy is bound anywhere: nothing to look up.
+		return eng, nil, nil
+	}
+	sub := secgw.Subject{UserID: principal.UserID, ServiceTokenID: principal.ServiceTokenID}
+	if sub.UserID != "" {
+		if sub.GroupIDs, err = s.Store.GroupIDsForUser(ctx, sub.UserID); err != nil {
+			return eng, nil, fmt.Errorf("groups of the caller: %w", err)
+		}
+	}
+	return eng, eng.Resolve(sub), nil
+}
+
 // outsideCheck is content Janus did not relay through /v1 (a call the
 // inspecting proxy holds, or a prompt or tool call a coding tool's
 // built-in check sent) to judge with the caller's Security Gateway policy.
@@ -77,23 +106,10 @@ type outsideResult struct {
 // means the check could not be made; the caller's fail mode decides.
 func (s *Server) outsideContentCheck(ctx context.Context, req outsideCheck) (outsideResult, error) {
 	res := outsideResult{}
-	eng, err := s.secgwEngine(ctx)
+	eng, eff, err := s.outsideChecks(ctx, req.Principal)
 	if err != nil {
-		// A policy that does not compile: /v1 fails closed on it; here the
-		// caller's fail mode decides.
-		return res, fmt.Errorf("security policy engine: %w", err)
+		return res, err
 	}
-	if eng.Snapshot().Empty() {
-		// No policy is bound anywhere: nothing to look up.
-		return res, nil
-	}
-	sub := secgw.Subject{UserID: req.Principal.UserID, ServiceTokenID: req.Principal.ServiceTokenID}
-	if sub.UserID != "" {
-		if sub.GroupIDs, err = s.Store.GroupIDsForUser(ctx, sub.UserID); err != nil {
-			return res, fmt.Errorf("groups of the caller: %w", err)
-		}
-	}
-	eff := eng.Resolve(sub)
 	if eff.Empty() {
 		return res, nil
 	}
@@ -106,12 +122,17 @@ func (s *Server) outsideContentCheck(ctx context.Context, req outsideCheck) (out
 	}
 	// Classifier calls made for this request carry its event id.
 	ctx = context.WithValue(ctx, ctxRequestID, req.EventID)
+	var user *store.User
+	if req.Principal.UserID != "" {
+		user = &store.User{ID: req.Principal.UserID}
+	}
+	ctx = s.withCallerRuns(ctx, store.UsageEvent{UserID: req.Principal.UserID, TokenID: req.Principal.TokenID, ServiceTokenID: req.Principal.ServiceTokenID}, user)
 	dec, err := eng.Ingress(ctx, eff, secgw.Request{Body: req.Body, IsServiceToken: req.Principal.ServiceTokenID != "",
 		ClientAccountContext: req.ClientAccountContext})
 	if err != nil {
 		return res, fmt.Errorf("security policy check: %w", err)
 	}
-	vs, kind := proxyEnforcement(eff, dec)
+	vs, kind := proxyEnforcement(dec)
 	res.Policy, res.Violations = eff.Policy, vs
 	if kind == "" {
 		res.Decision = inspectproxy.PolicyDecision{Reason: observedKinds(vs)}
@@ -129,7 +150,7 @@ func (s *Server) outsideContentCheck(ctx context.Context, req outsideCheck) (out
 // redact-mode hit blocks, because the proxy never rewrites a request. It
 // returns the violations with their recorded action and the kind that
 // blocks ("" = forward).
-func proxyEnforcement(eff *secgw.Effective, dec secgw.Decision) ([]secgw.Violation, store.SecgwCheckKind) {
+func proxyEnforcement(dec secgw.Decision) ([]secgw.Violation, store.SecgwCheckKind) {
 	vs := dec.Violations
 	var kind store.SecgwCheckKind
 	if dec.Action == store.SecgwActionBlocked {
@@ -137,9 +158,9 @@ func proxyEnforcement(eff *secgw.Effective, dec secgw.Decision) ([]secgw.Violati
 	}
 	for i := range vs {
 		// Ingress reports a redact-mode hit as "redacted", or as
-		// "observed" when the body could not be rewritten; the check's
-		// mode is what counts.
-		if c, ok := eff.Checks[vs[i].Kind]; ok && c.Mode == store.SecgwModeRedact &&
+		// "observed" when the body could not be rewritten; the mode of
+		// the policy it belongs to is what counts.
+		if vs[i].Mode == store.SecgwModeRedact &&
 			(vs[i].Action == store.SecgwActionRedacted || vs[i].Action == store.SecgwActionObserved) {
 			vs[i].Action = store.SecgwActionBlocked
 			if kind == "" {
@@ -190,10 +211,7 @@ func (s *Server) recordOutsideViolations(ctx context.Context, source, eventID st
 	if len(vs) == 0 {
 		return
 	}
-	var capture store.SecgwCaptureConfig
-	if policy != nil {
-		capture = policy.Capture
-	}
+	captureOf := s.secgwCapture(ctx, policy)
 	var encrypt func(string) (string, error)
 	if s.Cipher != nil {
 		encrypt = func(text string) (string, error) { return s.Cipher.Encrypt(text) }
@@ -203,7 +221,7 @@ func (s *Server) recordOutsideViolations(ctx context.Context, source, eventID st
 		if !v.Record {
 			continue
 		}
-		row := v.ToStore(capture, encrypt, s.matchHashKey())
+		row := v.ToStore(captureOf(v), encrypt, s.matchHashKey())
 		row.RequestID, row.Source = eventID, source
 		row.UserID, row.ServiceTokenID, row.ModelName = principal.UserID, principal.ServiceTokenID, model
 		rows = append(rows, row)

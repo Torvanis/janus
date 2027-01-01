@@ -22,11 +22,12 @@ interface LocalStatus {
  * Settings → Sign-in security. Password change (or add — an SSO user can
  * add a password as a break-glass), TOTP enrollment with QR + recovery
  * codes, TOTP removal. `?password=change` (set by a temporary password)
- * opens the password form with a notice and no "current password" field.
+ * opens the password form with a notice and no "current password" field;
+ * `passwordOnly` does the same and shows nothing else (PasswordChangePage).
  */
-export function SecurityCard(): ReactNode {
+export function SecurityCard({ passwordOnly = false }: { passwordOnly?: boolean }): ReactNode {
   const [params, setParams] = useSearchParams();
-  const forced = params.get('password') === 'change';
+  const forced = passwordOnly || params.get('password') === 'change';
   const queryClient = useQueryClient();
   const toast = useToast();
   const status = useQuery({ queryKey: ['me', 'local'], queryFn: () => api.get<LocalStatus>('/api/v1/me/local') });
@@ -190,7 +191,7 @@ export function SecurityCard(): ReactNode {
         ) : null}
 
         {/* TOTP */}
-        {s?.has_password ? (
+        {s?.has_password && !passwordOnly ? (
           <div
             className="stack"
             style={{ borderTop: '1px solid var(--janus-color-border-default)', paddingTop: 'var(--janus-space-4)' }}

@@ -140,6 +140,15 @@ func reportingBulkRequests(t *testing.T, h *harness, user string, at time.Time, 
 	}
 }
 
+// reportingRowLimit lowers the row limit of a report for one test: writing
+// 250,000 requests to be over the real one takes two minutes under -race. The
+// value itself is checked in internal/store (TestReportRowLimit).
+func reportingRowLimit(t *testing.T) int {
+	t.Helper()
+	t.Cleanup(store.LowerReportRowLimit(3000))
+	return 3000
+}
+
 func TestReportingHTTPPreflightRefusesOversizedRun(t *testing.T) {
 	h := newHarness(t)
 	d := reporting.GetCatalog().Templates[0] // self scope
@@ -152,12 +161,13 @@ func TestReportingHTTPPreflightRefusesOversizedRun(t *testing.T) {
 	}
 	// Heavy raw traffic (no cube yet) just before the current period: only
 	// the comparison period is too large.
-	reportingBulkRequests(t, h, h.user.ID, start.Add(-3*24*time.Hour), 250005, "prev")
+	limit := reportingRowLimit(t)
+	reportingBulkRequests(t, h, h.user.ID, start.Add(-3*24*time.Hour), limit+5, "prev")
 	d.Compare = true
 	rr := reportingRequest(t, h, h.user, "POST", "/reports/runs", map[string]any{"definition": d})
 	var e reportErrorBody
 	_ = json.Unmarshal(rr.Body.Bytes(), &e)
-	if rr.Code != 422 || e.Error.Code != store.ReportCauseTooLarge || e.Error.SuggestedFix != store.ReportFixTurnOffCompare || e.Error.Estimate == nil || *e.Error.Estimate.PreviousRequests != 250001 {
+	if rr.Code != 422 || e.Error.Code != store.ReportCauseTooLarge || e.Error.SuggestedFix != store.ReportFixTurnOffCompare || e.Error.Estimate == nil || *e.Error.Estimate.PreviousRequests != int64(limit+1) {
 		t.Fatalf("compare preflight: %d %s", rr.Code, rr.Body)
 	}
 	d.Compare = false
@@ -245,10 +255,11 @@ func TestReportingHTTPEstimate(t *testing.T) {
 		t.Fatalf("anonymous: %d", rr.Code)
 	}
 	// Over the limit: admitted=false with the refusal a run would get.
-	reportingBulkRequests(t, h, member.ID, start.Add(30*time.Hour), 250000, "bulk")
+	limit := reportingRowLimit(t)
+	reportingBulkRequests(t, h, member.ID, start.Add(30*time.Hour), limit, "bulk")
 	d.Timezone = "Europe/Paris" // a new definition: not cached
 	code, b, raw = post(member, d)
-	if code != 200 || b.Admitted || b.Cause != store.ReportCauseTooLarge || b.SuggestedFix == "" || b.Message == "" || b.Estimate.CurrentRequests != 250001 || b.Estimate.EstimatedSeconds != nil {
+	if code != 200 || b.Admitted || b.Cause != store.ReportCauseTooLarge || b.SuggestedFix == "" || b.Message == "" || b.Estimate.CurrentRequests != int64(limit+1) || b.Estimate.EstimatedSeconds != nil {
 		t.Fatalf("refused estimate: %d %s", code, raw)
 	}
 }

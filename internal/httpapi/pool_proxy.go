@@ -50,6 +50,13 @@ type poolRoute struct {
 	tried   int // members actually tried (skipped ineligible ones excluded)
 	release func()
 	tokens  float64
+	reg     *balancer.Registry
+	// trial is the half-open trial this request took on the current member's
+	// breaker, 0 when the breaker was closed.
+	trial uint64
+	// unclaim gives back the half-open trial this request holds on the
+	// current member's breaker; nil when it holds none.
+	unclaim func()
 }
 
 // balancer returns the replica's pool registry, creating it on first use so
@@ -148,7 +155,7 @@ func (s *Server) choosePoolMember(ctx context.Context, r *http.Request, body []b
 	if len(pick.Order) == 0 {
 		return nil
 	}
-	route := &poolRoute{poolID: managed.ID, reason: pick.Reason, tokens: balancer.EstimatePromptTokens(body), tried: 1}
+	route := &poolRoute{poolID: managed.ID, reason: pick.Reason, tokens: balancer.EstimatePromptTokens(body), tried: 1, reg: reg}
 	for _, m := range pick.Order {
 		if model := byID[m.ID]; model != nil {
 			route.order = append(route.order, model)
@@ -163,14 +170,56 @@ func (s *Server) choosePoolMember(ctx context.Context, r *http.Request, body []b
 // current is the member being tried.
 func (p *poolRoute) current() *store.Model { return p.order[p.next] }
 
-// begin marks the current member as carrying this request.
-func (p *poolRoute) begin(reg *balancer.Registry) {
-	p.end()
-	p.release = reg.Acquire(p.current().ID, p.tokens)
+// claim settles which member serves first: the best one whose breaker lets
+// a request through now. A recovering member takes one trial request at a
+// time, so another request may have just taken it. It returns nil when no
+// member can be tried. The caller must end the route on every exit, which
+// gives back a trial that got no verdict.
+func (p *poolRoute) claim() *poolRoute {
+	if p == nil {
+		return nil
+	}
+	for i := range p.order {
+		if p.claimMember(i) {
+			p.next = i
+			return p
+		}
+	}
+	return nil
 }
 
-// end releases the in-flight slot of the member last begun.
+// claimMember asks member i's breaker to let this request through.
+func (p *poolRoute) claimMember(i int) bool {
+	b := p.reg.Breaker(p.poolID, p.order[i].ID)
+	trial, ok := b.Claim(time.Now())
+	if !ok {
+		return false
+	}
+	p.end() // the member tried before this one, if any
+	p.trial = trial
+	if trial != 0 {
+		p.unclaim = func() { b.Release(trial) }
+	}
+	return true
+}
+
+// begin marks the current member as carrying this request.
+func (p *poolRoute) begin() {
+	p.endLoad()
+	p.release = p.reg.Acquire(p.current().ID, p.tokens)
+}
+
+// end releases what the request holds on the current member: its in-flight
+// slot, and a half-open trial that ended without a verdict.
 func (p *poolRoute) end() {
+	p.endLoad()
+	if p.unclaim != nil {
+		p.unclaim()
+		p.unclaim = nil
+	}
+}
+
+func (p *poolRoute) endLoad() {
 	if p.release != nil {
 		p.release()
 		p.release = nil
@@ -181,14 +230,20 @@ func (p *poolRoute) end() {
 // rest, when a retry is allowed. When none is left the route stays on the
 // member that just failed, exactly as when the pool is exhausted.
 func (p *poolRoute) advanceTo(eligible func(*store.Model) bool) bool {
-	if p == nil || p.tried >= maxPoolAttempts {
+	if p == nil || p.tried >= maxPoolAttempts || !p.passOver(eligible) {
 		return false
 	}
+	p.tried++
+	p.reason = balancer.ReasonRetry
+	return true
+}
+
+// passOver moves to the next member that eligible accepts when the current
+// one cannot carry the request. Nothing was sent to it, so it is not a try.
+func (p *poolRoute) passOver(eligible func(*store.Model) bool) bool {
 	for i := p.next + 1; i < len(p.order); i++ {
-		if eligible(p.order[i]) {
+		if eligible(p.order[i]) && p.claimMember(i) {
 			p.next = i
-			p.tried++
-			p.reason = balancer.ReasonRetry
 			return true
 		}
 	}
@@ -227,7 +282,6 @@ func chatPoolMembers(p *poolRoute) *poolRoute {
 // poolRetry switches the request to the route's next member and restamps
 // the usage event, which records the member that finally served.
 func (s *Server) poolRetry(ctx context.Context, p *poolRoute, event *store.UsageEvent) *store.Model {
-	p.end()
 	next := p.current()
 	s.Logger.InfoContext(ctx, "pool retry on next member", "pool_id", p.poolID, "model", next.PublicName(), "upstream", next.UpstreamName, "attempt", p.attempts())
 	s.stampServedModel(ctx, event, next)
@@ -259,7 +313,7 @@ func slowBufferedReply(event *store.UsageEvent, err error) bool {
 
 func (s *Server) poolFailure(ctx context.Context, p *poolRoute, why string) {
 	model := p.current()
-	until := s.poolRegistry().Breaker(p.poolID, model.ID).Failure(time.Now())
+	until := s.poolRegistry().Breaker(p.poolID, model.ID).FailureOf(p.trial, time.Now())
 	if until.IsZero() {
 		return
 	}
@@ -302,6 +356,15 @@ func (s *Server) poolSuccess(ctx context.Context, p *poolRoute) {
 func retryableUpstreamStatus(code int) bool {
 	return code == http.StatusBadGateway || code == http.StatusServiceUnavailable ||
 		code == http.StatusGatewayTimeout || code == http.StatusTooManyRequests
+}
+
+// errMemberStatus is what a caller is told when the member that answered with
+// code was the only one that could have served.
+func errMemberStatus(upstream string, code int) *APIError {
+	if code == http.StatusTooManyRequests {
+		return newError(code, CodeUpstreamLimit, "rate_limit_error", "The upstream provider "+upstream+" is limiting requests right now. Try again shortly.")
+	}
+	return ErrUpstreamUnavailable(upstream)
 }
 
 // memberFaultStatus reports statuses that count against a member's health

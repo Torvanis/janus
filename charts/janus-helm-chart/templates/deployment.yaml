@@ -145,9 +145,9 @@ spec:
             {{- toYaml .Values.resources | nindent 12 }}
           startupProbe:
             httpGet: {path: /healthz, port: http}
-            periodSeconds: 5
+            periodSeconds: {{ int .Values.startupProbe.periodSeconds }}
             timeoutSeconds: 2
-            failureThreshold: 60
+            failureThreshold: {{ int .Values.startupProbe.failureThreshold }}
           # /readyz fails only on database loss or shutdown (draining). An
           # identity-provider outage does NOT fail it: the IdP is shared by every
           # replica, so /readyz stays 200 with "degraded": true (sign-in

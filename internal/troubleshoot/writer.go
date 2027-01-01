@@ -3,6 +3,7 @@ package troubleshoot
 import (
 	"bytes"
 	"context"
+	"fmt"
 	"net/http"
 )
 
@@ -12,7 +13,12 @@ import (
 // streaming: Flush is forwarded when the underlying writer supports it.
 type CapturingWriter struct {
 	http.ResponseWriter
-	Limit     int64
+	Limit int64
+	// LeaveOutSound is set for an answer that is speech: the copy then says
+	// how much there was, and holds none of it. An error is copied as usual.
+	LeaveOutSound bool
+
+	sound     int64
 	body      bytes.Buffer
 	status    int
 	truncated bool
@@ -35,6 +41,10 @@ func (c *CapturingWriter) WriteHeader(status int) {
 func (c *CapturingWriter) Write(p []byte) (int, error) {
 	if c.status == 0 {
 		c.status = http.StatusOK
+	}
+	if c.LeaveOutSound && c.status < http.StatusMultipleChoices {
+		c.sound += int64(len(p))
+		return c.ResponseWriter.Write(p)
 	}
 	if remaining := c.Limit - int64(c.body.Len()); remaining > 0 {
 		if int64(len(p)) <= remaining {
@@ -63,7 +73,18 @@ func (c *CapturingWriter) Unwrap() http.ResponseWriter { return c.ResponseWriter
 func (c *CapturingWriter) Status() int { return c.status }
 
 // Body is the captured prefix of the response body.
-func (c *CapturingWriter) Body() []byte { return c.body.Bytes() }
+func (c *CapturingWriter) Body() []byte {
+	if c.sound > 0 {
+		return SoundLeftOut(c.sound)
+	}
+	return c.body.Bytes()
+}
+
+// SoundLeftOut stands in a capture for a body that is a voice:
+// of a person, or of a model.
+func SoundLeftOut(size int64) []byte {
+	return fmt.Appendf(nil, "[The sound was left out of this recording: %d bytes. Janus never stores the sound of voice calls, voice samples and Read aloud.]", size)
+}
 
 // Truncated reports whether the body exceeded the capture budget.
 func (c *CapturingWriter) Truncated() bool { return c.truncated }

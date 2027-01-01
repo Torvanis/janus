@@ -77,13 +77,14 @@ func (s *Store) ChatsToName(ctx context.Context, idleBefore, notBefore time.Time
 // the Security Gateway: a reply it blocked, or any request (the replies,
 // their tool rounds and sub-calls) where a policy matched, whether it
 // observed, redacted, blocked or cut the stream, or Child Safety stepped
-// in. "checked" (a policy ran and found nothing) is not a finding.
+// in. "checked" and "partly_checked" (a policy ran and found nothing) are
+// not findings.
 func (s *Store) ChatHadSecurityFindings(ctx context.Context, conversationID string) (bool, error) {
 	var n int
 	err := s.queryRow(ctx, `SELECT
 		(SELECT COUNT(*) FROM chat_message WHERE conversation_id = ? AND status = ?) +
 		(SELECT COUNT(*) FROM usage_event u JOIN chat_message m ON m.id = u.chat_message_id
-		  WHERE m.conversation_id = ? AND (u.secgw_violations > 0 OR u.secgw_action NOT IN ('', ?)))`,
-		conversationID, ChatStatusBlocked, conversationID, SecgwActionChecked).Scan(&n)
+		  WHERE m.conversation_id = ? AND (u.secgw_violations > 0 OR u.secgw_action NOT IN ('', ?, ?)))`,
+		conversationID, ChatStatusBlocked, conversationID, SecgwActionChecked, SecgwActionPartlyChecked).Scan(&n)
 	return n > 0, err
 }

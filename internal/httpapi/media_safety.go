@@ -40,7 +40,8 @@ import (
 // The pictures are never stored; a violation keeps a keyed hash of the
 // image bytes (the same picture again links to the same hash).
 //
-// Not covered yet (see docs): streamed replies. Videos are judged by the
+// Not covered yet (see docs): streamed replies, except that a child gets no
+// picture in one (streamedPicture). Videos are judged by the
 // video check (video_safety.go), which rides on the same state.
 
 // Notices for image safety.
@@ -48,6 +49,7 @@ const (
 	childImageBlockedNotice = "Sorry, I can't show that picture because it isn't something I can show here. You could try asking for a different picture."
 	childImageUnavailable   = "Sorry, I can't check pictures right now, so I can't show this one. Please try again in a little while."
 	childImageNotConfigured = "Sorry, pictures aren't available on this account yet."
+	childImageStreamed      = "Sorry, I can't show a picture while it is still being made. Ask for it without streaming."
 	imageWithheldMessage    = "The generated image was withheld: it matched your organization's content policy for images."
 	imageUncheckedMessage   = "The generated image was withheld: it could not be checked by the image safety classifier and the policy is configured to fail closed. Retry shortly, or contact a Janus administrator."
 )
@@ -69,7 +71,11 @@ type mediaSafety struct {
 // blocks reports whether this check can block (and so must fail closed on
 // what it cannot read).
 func (m *mediaSafety) blocks() bool {
-	return m.child || (m.adult != nil && m.adult.Mode == store.SecgwModeBlock && m.adult.Fail != store.SecgwFailOpen)
+	if m.child || m.adult == nil {
+		return m.child
+	}
+	_, ok := m.adult.Unchecked()
+	return ok
 }
 
 // imageSafetySettings reads the setting through the config cache.
@@ -203,6 +209,53 @@ func extractOutputImages(payload []byte) []outImage {
 	}
 	walk(doc, "")
 	return out
+}
+
+// streamedPicture reports that a piece of a streamed reply carries a picture,
+// or something that names one and cannot be read.
+func streamedPicture(frame []byte) bool {
+	for _, line := range bytes.Split(frame, []byte("\n")) {
+		payload, ok := bytes.CutPrefix(bytes.TrimSpace(line), []byte("data:"))
+		if !ok {
+			payload = line
+		}
+		for _, m := range [][]byte{[]byte(`_b64"`), []byte(`"b64_json"`), []byte(`data:image/`), []byte(`"inlineData"`), []byte(`"inline_data"`)} {
+			if bytes.Contains(payload, m) && (string(m) == `_b64"` || !json.Valid(payload)) {
+				return true
+			}
+		}
+		if len(extractOutputImages(payload)) > 0 {
+			return true
+		}
+	}
+	return false
+}
+
+// mediaWatch notices what a streamed reply carries that an image or video
+// check would judge: those checks read whole replies only, so the reply must
+// not be logged as checked.
+type mediaWatch struct {
+	image, video bool
+	seen         bool
+}
+
+func newMediaWatch(eff *secgw.Effective, h http.Header) *mediaWatch {
+	w := &mediaWatch{}
+	_, w.image = eff.Has(store.SecgwCheckImageSafety, store.SecgwDirectionEgress)
+	_, w.video = eff.Has(store.SecgwCheckVideoSafety, store.SecgwDirectionEgress)
+	kind := strings.ToLower(h.Get("Content-Type"))
+	w.seen = (w.image && strings.HasPrefix(kind, "image/")) || (w.video && strings.HasPrefix(kind, "video/"))
+	return w
+}
+
+func (w *mediaWatch) look(frame []byte) {
+	if w.seen {
+		return
+	}
+	w.seen = w.image && streamedPicture(frame)
+	for _, m := range []string{`data:video/`, `:"video/`, `: "video/`} {
+		w.seen = w.seen || (w.video && bytes.Contains(frame, []byte(m)))
+	}
 }
 
 // imageBytes returns the raw bytes of one picture.
@@ -379,32 +432,28 @@ func (s *Server) checkMediaOutput(ctx context.Context, m *mediaSafety, event *st
 		}
 		answers[id], labels[id] = a, label
 	}
-	record := func(rules secgw.ImageRules, id string, block bool, policyID, bindingID string, child bool) (bool, error) {
-		found := false
+	record := func(c secgw.ResolvedCheck, id string, child bool) error {
 		for i, a := range answers[id] {
 			if a.err != nil {
-				return found, a.err
+				return a.err
 			}
-			v := secgw.JudgeImage(a.answer, rules)
-			if len(v.Found) == 0 {
-				continue
+			for _, v := range secgw.JudgeImageCheck(a.answer, c) {
+				action := store.SecgwActionObserved
+				if v.Blocks {
+					action = store.SecgwActionBlocked
+					out.blocked = true
+					out.child = out.child || child
+				}
+				sev := "high"
+				if v.AlwaysBlocks {
+					sev = "critical"
+				}
+				*m.sink = append(*m.sink, secgw.Violation{Kind: store.SecgwCheckImageSafety, RuleID: secgw.ImageRuleID(v.Found), Severity: sev,
+					Direction: store.SecgwDirectionEgress, Action: action, Record: true, PolicyID: v.Check.PolicyID, BindingID: v.Check.BindingID,
+					Offset: i, Length: a.size, Text: a.hash, ClassifierScore: v.Score, ClassifierModel: labels[id]})
 			}
-			found = true
-			action := store.SecgwActionObserved
-			if block || v.AlwaysBlocks {
-				action = store.SecgwActionBlocked
-				out.blocked = true
-				out.child = out.child || child
-			}
-			sev := "high"
-			if v.AlwaysBlocks {
-				sev = "critical"
-			}
-			*m.sink = append(*m.sink, secgw.Violation{Kind: store.SecgwCheckImageSafety, RuleID: secgw.ImageRuleID(v.Found), Severity: sev,
-				Direction: store.SecgwDirectionEgress, Action: action, Record: true, PolicyID: policyID, BindingID: bindingID,
-				Offset: i, Length: a.size, Text: a.hash, ClassifierScore: v.Score, ClassifierModel: labels[id]})
 		}
-		return found, nil
+		return nil
 	}
 
 	if m.child {
@@ -412,7 +461,7 @@ func (s *Server) checkMediaOutput(ctx context.Context, m *mediaSafety, event *st
 		ask(id)
 		if err := errs[id]; err != nil {
 			unchecked(true, store.SecgwFamilyPolicyID, "", err)
-		} else if _, err := record(secgw.ChildImageRules(), id, true, store.SecgwFamilyPolicyID, "", true); err != nil {
+		} else if err := record(secgw.ChildImageCheck(), id, true); err != nil {
 			unchecked(true, store.SecgwFamilyPolicyID, "", err)
 		}
 	}
@@ -425,11 +474,11 @@ func (s *Server) checkMediaOutput(ctx context.Context, m *mediaSafety, event *st
 		ask(id)
 		err := errs[id]
 		if err == nil {
-			_, err = record(secgw.AdultImageRules(*c), id, c.Mode == store.SecgwModeBlock, c.PolicyID, c.BindingID, false)
+			err = record(*c, id, false)
 		}
 		if err != nil {
-			if c.Mode == store.SecgwModeBlock && c.Fail != store.SecgwFailOpen {
-				unchecked(false, c.PolicyID, c.BindingID, err)
+			if p, ok := c.Unchecked(); ok {
+				unchecked(false, p.PolicyID, p.BindingID, err)
 			} else {
 				s.Logger.WarnContext(ctx, "secgw: image safety could not check a reply (fail open / observe)", "error", err.Error(), "request_id", event.RequestID)
 			}
@@ -495,7 +544,9 @@ func (s *Server) refuseOversizedMedia(w http.ResponseWriter, m *mediaSafety, eve
 	}
 	policyID, bindingID := store.SecgwFamilyPolicyID, ""
 	if !m.child && m.adult != nil {
-		policyID, bindingID = m.adult.PolicyID, m.adult.BindingID
+		if p, ok := m.adult.Unchecked(); ok {
+			policyID, bindingID = p.PolicyID, p.BindingID
+		}
 	}
 	*m.sink = append(*m.sink, secgw.Violation{Kind: store.SecgwCheckImageSafety, RuleID: store.ImageSafetyRuleErr, Severity: "high",
 		Direction: store.SecgwDirectionEgress, Action: store.SecgwActionBlocked, Record: true, PolicyID: policyID, BindingID: bindingID})

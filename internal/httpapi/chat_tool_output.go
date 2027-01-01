@@ -44,6 +44,8 @@ type chatToolJudge struct {
 	live *chatLiveRun
 	eng  *secgw.Engine
 	eff  *secgw.Effective // model-backed ingress checks only; nil when none
+	// bill carries who pays for the runs (classifier_cost.go).
+	bill context.Context
 }
 
 // chatToolJudgeFor prepares the judge, or nil when nothing judges tool
@@ -71,6 +73,14 @@ func (s *Server) chatToolJudgeFor(ctx context.Context, user *store.User, plan ch
 	if j.eff == nil && !eng.FamilyCovers(user.ID) {
 		return nil
 	}
+	owner := store.UsageEvent{UserID: user.ID, ModelName: plan.Model, RequestedModelName: plan.Model}
+	if resolved.Model != nil {
+		owner.ModelID, owner.ModelName = resolved.Model.ID, resolved.Model.PublicName()
+	}
+	if resolved.Managed != nil {
+		owner.ManagedModelID = resolved.Managed.ID
+	}
+	j.bill = s.withCallerRuns(ctx, owner, user)
 	return j
 }
 
@@ -84,6 +94,10 @@ func (j *chatToolJudge) judge(ctx context.Context, what, label, text string) str
 func (j *chatToolJudge) judgeAs(ctx context.Context, what, label, text string, record bool) string {
 	if j == nil || strings.TrimSpace(text) == "" {
 		return text
+	}
+	ctx = withRunBill(ctx, j.bill)
+	if RequestIDFrom(ctx) == "" {
+		ctx = context.WithValue(ctx, ctxRequestID, j.plan.RequestID)
 	}
 	if j.eng.FamilyCovers(j.user.ID) {
 		out := j.eng.FamilyJudgeToolOutput(ctx, j.user.ID, j.plan.Question, text)
@@ -142,10 +156,7 @@ func upperFirst(s string) string {
 // record keeps tool-output violations, marked as tool output, on the
 // reply's request (no usage event: nothing was sent to a model).
 func (j *chatToolJudge) record(ctx context.Context, policy *store.SecgwPolicy, vs []secgw.Violation) {
-	var capture store.SecgwCaptureConfig
-	if policy != nil {
-		capture = policy.Capture
-	}
+	captureOf := j.s.secgwCapture(ctx, policy)
 	encrypt := func(text string) (string, error) { return j.s.Cipher.Encrypt(text) }
 	var rows []*store.SecgwViolation
 	for _, v := range vs {
@@ -153,7 +164,7 @@ func (j *chatToolJudge) record(ctx context.Context, policy *store.SecgwPolicy, v
 			continue
 		}
 		v.Direction = store.SecgwDirectionToolOutput
-		row := v.ToStore(capture, encrypt, j.s.matchHashKey())
+		row := v.ToStore(captureOf(v), encrypt, j.s.matchHashKey())
 		row.RequestID, row.UserID, row.ModelName = j.plan.RequestID, j.user.ID, j.plan.Model
 		rows = append(rows, row)
 	}

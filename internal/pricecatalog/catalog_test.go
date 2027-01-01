@@ -76,7 +76,7 @@ func TestEmbeddedCatalogVerifiesWithBuiltInKey(t *testing.T) {
 	}
 	// Providers in common use are covered.
 	for _, pm := range [][2]string{{"openai", "gpt-6-astra"}, {"anthropic", "claude-opus-5-5"}, {"google", "gemini-3.8-flash"}, {"xai", "grok-4.7"},
-		{"openai", "gpt-5.5-2026-04-23"}, {"anthropic", "claude-sonnet-4-5"}, {"bedrock", "us.anthropic.claude-sonnet-4-5-20250929-v1:0"}} {
+		{"openai", "gpt-5.5-2026-04-23"}, {"anthropic", "claude-sonnet-5"}, {"bedrock", "us.anthropic.claude-sonnet-4-5-20250929-v1:0"}} {
 		if b.Exact(pm[0], pm[1]) == nil {
 			t.Errorf("bundled catalog has no %s/%s", pm[0], pm[1])
 		}

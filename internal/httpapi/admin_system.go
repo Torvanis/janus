@@ -78,7 +78,7 @@ func (s *Server) handleSystemStatus(w http.ResponseWriter, r *http.Request) {
 			"ok": dbOK, "engine": string(s.Store.Dialect()), "migrations": migrations,
 			"backend": backend, "location": location, "defaulted": s.Config.DatabaseURLDefaulted,
 		},
-		"identity_provider": map[string]any{"ok": s.OIDC != nil || s.Config.DevAuth(), "provider": s.providerLabel(), "dev_auth": s.Config.DevAuth()},
+		"identity_provider": map[string]any{"ok": s.Config.DevAuth() || (s.OIDC != nil && s.OIDC.Healthy(r.Context())), "provider": s.providerLabel(), "dev_auth": s.Config.DevAuth()},
 		"quota_ledger":      map[string]any{"ok": true, "mode": "durable ledger with event-log reconciliation"},
 		"email":             map[string]any{"ok": s.Alerts.EmailEnabled(), "detail": smtpDetail(s.Alerts.EmailEnabled())},
 		"telemetry":         map[string]any{"prometheus": s.metricsLocation()},

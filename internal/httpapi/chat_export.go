@@ -15,8 +15,8 @@ import (
 
 // Janus Chat export: the conversation's current branch (what the thread
 // shows) as Markdown or JSON, decrypted for its owner. Attachments are
-// listed by name; their bytes are not embedded. Failed and empty replies
-// are left out, like they are from the model's context.
+// listed by name; their bytes are not embedded. Replies with no text, no
+// file and no question are left out, like they are from the model's context.
 
 type chatExportMessage struct {
 	Role        string   `json:"role"`
@@ -29,6 +29,10 @@ type chatExportMessage struct {
 	TokensOut   int64    `json:"tokens_out,omitempty"`
 	CostUSD     float64  `json:"cost_usd,omitempty"`
 	CreatedAt   string   `json:"created_at"`
+	// Sources are the pages the reply cites, in the order of the numbers in
+	// its text. SearchSuggestions is for the shared page (chatExtras).
+	Sources           []chatSource `json:"sources,omitempty"`
+	SearchSuggestions string       `json:"search_suggestions,omitempty"`
 }
 
 type chatExport struct {
@@ -79,6 +83,9 @@ func (s *Server) handleChatExport(w http.ResponseWriter, r *http.Request) {
 	if err != nil {
 		WriteError(w, r, err)
 		return
+	}
+	for i := range out.Messages {
+		out.Messages[i].SearchSuggestions = "" // a piece of a page, for the page
 	}
 	localOnly := s.Config != nil && s.Config.LocalOnly
 	if localOnly {
@@ -132,12 +139,20 @@ func (s *Server) chatBuildExport(ctx context.Context, c *store.ChatConversation)
 	for i := len(chain) - 1; i >= 0; i-- {
 		m := chain[i]
 		text := s.chatDecrypt(m.ContentEnc)
-		if m.Role == store.ChatRoleAssistant && strings.TrimSpace(text) == "" {
-			continue
+		if m.Role == store.ChatRoleAssistant {
+			if e := s.chatDecodeExtras(m.ExtrasEnc); e != nil && e.Question != nil {
+				text = strings.TrimSpace(text + "\n\n" + chatQuestionText(e.Question))
+			}
+			if strings.TrimSpace(text) == "" && len(atts[m.ID]) == 0 {
+				continue
+			}
 		}
 		em := chatExportMessage{Role: m.Role, Content: text, CreatedAt: m.CreatedAt.UTC().Format(time.RFC3339)}
 		if m.Role == store.ChatRoleAssistant {
 			em.Reasoning = s.chatDecrypt(m.ReasoningEnc)
+			if e := s.chatDecodeExtras(m.ExtrasEnc); e != nil {
+				em.Sources, em.SearchSuggestions = e.Sources, e.SearchSuggestions
+			}
 			em.Model = m.ServedModel
 			if em.Model == "" {
 				em.Model = m.ModelName
@@ -189,7 +204,12 @@ func chatExportMarkdown(e chatExport, withCost bool) string {
 		if m.Reasoning != "" {
 			b.WriteString("<details><summary>Thinking</summary>\n\n" + m.Reasoning + "\n\n</details>\n\n")
 		}
-		b.WriteString(strings.TrimRight(m.Content, "\n") + "\n\n")
+		if m.Content != "" {
+			b.WriteString(strings.TrimRight(m.Content, "\n") + "\n\n")
+		}
+		if len(m.Sources) > 0 {
+			b.WriteString(chatSourcesMarkdown(m.Sources) + "\n")
+		}
 		if m.Status != "" {
 			fmt.Fprintf(&b, "_(%s)_\n\n", m.Status)
 		}
@@ -200,6 +220,32 @@ func chatExportMarkdown(e chatExport, withCost bool) string {
 		}
 	}
 	return b.String()
+}
+
+const chatSourcesHeading = "**Sources**"
+
+// chatSourcesMarkdown is a reply's source list, in the order of the numbers in
+// its text ("" = none).
+func chatSourcesMarkdown(sources []chatSource) string {
+	if len(sources) == 0 {
+		return ""
+	}
+	var b strings.Builder
+	b.WriteString(chatSourcesHeading + "\n\n")
+	for i, src := range sources {
+		name := chatPlainLabel(firstNonEmpty(src.Title, src.Host, src.URL))
+		if link := chatCiteURL(src.URL); link != "" {
+			fmt.Fprintf(&b, "%d. [%s](%s)\n", i+1, name, link)
+		} else {
+			fmt.Fprintf(&b, "%d. %s: %s\n", i+1, name, src.URL)
+		}
+	}
+	return b.String()
+}
+
+// chatPlainLabel makes a page's title safe as the text of a Markdown link.
+func chatPlainLabel(title string) string {
+	return strings.Join(strings.Fields(strings.NewReplacer("[", "(", "]", ")", "<", "", ">", "", "`", "'", "\\", "").Replace(title)), " ")
 }
 
 func firstNonEmpty(v ...string) string {

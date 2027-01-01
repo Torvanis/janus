@@ -341,7 +341,7 @@ func cleanChatTitle(raw string) string {
 // alias first, then the catalog) and returns its context window in tokens;
 // 0 means unknown, and unknown means no trimming.
 func (s *Server) chatContextWindow(ctx context.Context, model string) int64 {
-	resolved, err := s.Store.ResolveModelForRequest(ctx, model)
+	resolved, err := s.cachedResolveModel(ctx, model)
 	if err != nil {
 		return 0
 	}
@@ -367,6 +367,9 @@ func chatEstimateTokens(history []chatWireMessage) int64 {
 
 func chatMessageTokens(m chatWireMessage) int64 {
 	n := int64(chatContextPerMessage)
+	if len(m.ToolCalls) > 0 {
+		n += chatJSONTokens(m.ToolCalls)
+	}
 	switch c := m.Content.(type) {
 	case string:
 		n += int64(len(c)) / 4
@@ -385,9 +388,14 @@ func chatMessageTokens(m chatWireMessage) int64 {
 	return n
 }
 
+// chatContextBudget is how many tokens a request may take: the window minus
+// a fixed reserve (1024 tokens) and room for the reply (max(512, window/8)).
+func chatContextBudget(window int64) int64 {
+	return window - chatContextReserve - max(chatContextMinReply, window/8)
+}
+
 // trimChatHistory drops the oldest messages (after any leading system
-// messages) until the estimate fits the window minus a fixed reserve
-// (1024 tokens) and room for the reply (max(512, window/8) tokens). The
+// messages) until the estimate fits the window (chatContextBudget). The
 // latest message (the user's question) is always kept, even if it alone is
 // too big — the proxy then reports the real error. window <= 0 = unknown:
 // nothing is dropped. Returns the history to send and how many were dropped.
@@ -395,7 +403,7 @@ func trimChatHistory(history []chatWireMessage, window int64) ([]chatWireMessage
 	if window <= 0 || len(history) <= 1 {
 		return history, 0
 	}
-	budget := window - chatContextReserve - max(chatContextMinReply, window/8)
+	budget := chatContextBudget(window)
 	if chatEstimateTokens(history) <= budget {
 		return history, 0
 	}
@@ -405,7 +413,9 @@ func trimChatHistory(history []chatWireMessage, window int64) ([]chatWireMessage
 	}
 	total := chatEstimateTokens(history)
 	drop := 0
-	for head+drop < len(history)-1 && total > budget {
+	// An answer whose question was dropped goes too: the first turn sent is
+	// always the person's (some chat templates refuse any other start).
+	for head+drop < len(history)-1 && (total > budget || drop > 0 && history[head+drop].Role == "assistant") {
 		total -= chatMessageTokens(history[head+drop])
 		drop++
 	}

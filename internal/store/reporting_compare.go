@@ -163,27 +163,31 @@ func (s *Store) reportPreviousTotals(ctx context.Context, start, end time.Time, 
 	}
 	overlap = "(" + overlap + " OR " + contains("u.team_ids", ",") + ")"
 	text := func(expr string) string { return "CAST(COALESCE(" + expr + ", 0) AS TEXT)" }
-	q := `SELECT COUNT(*), ` +
+	run := runSQL("u.client_app")
+	req := "NOT (" + run + ")"
+	q := `SELECT COUNT(CASE WHEN ` + req + ` THEN 1 END), ` +
 		text("SUM(u.tokens_in)") + `, ` + text("SUM(u.tokens_out)") + `, ` + text("SUM(u.tokens_cached)") + `, ` +
 		// Cost is summed in two parts that cannot overflow, then joined
 		// exactly in Go.
 		text("SUM(u.cost_nanousd / 1000000000)") + `, ` + text("SUM(u.cost_nanousd % 1000000000)") + `,
- COUNT(CASE WHEN u.http_status >= 400 AND u.http_status <> 499 THEN 1 END),
- COUNT(CASE WHEN u.http_status > 0 AND u.http_status <> 499 THEN 1 END),
- COUNT(CASE WHEN u.http_status > 0 AND u.http_status <> 499 AND u.http_status < 400 THEN 1 END),
- COUNT(DISTINCT CASE WHEN u.user_id <> '' THEN u.user_id END),
- COUNT(CASE WHEN u.latency_ms > 0 THEN 1 END),
- COUNT(CASE WHEN u.ttfb_ms > 0 THEN 1 END),
- COUNT(CASE WHEN u.quota_violated = 1 THEN 1 END),
- COUNT(CASE WHEN u.secgw_action IN ('block', 'blocked', 'stream_cut') THEN 1 END),
- COUNT(CASE WHEN u.fallback_reason <> '' THEN 1 END),
- COUNT(CASE WHEN u.token_accounting_method = 'byte_count_fallback' OR ` + contains("u.token_accounting_method", "estimat") + ` THEN 1 END),
- COUNT(CASE WHEN COALESCE(f.cost_status, 'unknown') = 'unpriced' THEN 1 END),
+ COUNT(CASE WHEN ` + req + ` AND u.http_status >= 400 AND u.http_status <> 499 THEN 1 END),
+ COUNT(CASE WHEN ` + req + ` AND u.http_status > 0 AND u.http_status <> 499 THEN 1 END),
+ COUNT(CASE WHEN ` + req + ` AND u.http_status > 0 AND u.http_status <> 499 AND u.http_status < 400 THEN 1 END),
+ COUNT(DISTINCT CASE WHEN ` + req + ` AND u.user_id <> '' THEN u.user_id END),
+ COUNT(CASE WHEN ` + req + ` AND u.latency_ms > 0 THEN 1 END),
+ COUNT(CASE WHEN ` + req + ` AND u.ttfb_ms > 0 THEN 1 END),
+ COUNT(CASE WHEN ` + req + ` AND u.quota_violated = 1 THEN 1 END),
+ COUNT(CASE WHEN ` + req + ` AND u.secgw_action IN ('block', 'blocked', 'stream_cut') THEN 1 END),
+ COUNT(CASE WHEN ` + req + ` AND u.fallback_reason <> '' THEN 1 END),
+ COUNT(CASE WHEN ` + req + ` AND (u.token_accounting_method = 'byte_count_fallback' OR ` + contains("u.token_accounting_method", "estimat") + `) THEN 1 END),
+ COUNT(CASE WHEN ` + req + ` AND COALESCE(f.cost_status, 'unknown') = 'unpriced' THEN 1 END),
  MIN(CASE WHEN ` + overlap + ` THEN ` + key + ` END),
  MIN(CASE WHEN ` + groupsUnknown + ` THEN ` + key + ` END),
  MIN(CASE WHEN COALESCE(f.classification_known, 0) = 0 THEN ` + key + ` END),
  MIN(CASE WHEN COALESCE(f.cost_status, 'unknown') NOT IN ('priced', 'known_free') THEN ` + key + ` END),
- MIN(CASE WHEN u.http_status = 0 THEN ` + key + ` END)`
+ MIN(CASE WHEN u.http_status = 0 THEN ` + key + ` END),
+ COUNT(CASE WHEN ` + run + ` THEN 1 END), ` +
+		text("SUM(CASE WHEN "+run+" THEN u.cost_nanousd ELSE 0 END)")
 	wantPercentiles := false
 	for _, m := range metrics {
 		if m == "latency_p50_ms" || m == "latency_p95_ms" || m == "ttfb_p95_ms" {
@@ -193,18 +197,18 @@ func (s *Store) reportPreviousTotals(ctx context.Context, start, end time.Time, 
 	if pg && wantPercentiles {
 		// percentile_disc is the nearest-rank percentile reportPercentile uses.
 		q += `,
- percentile_disc(0.5) WITHIN GROUP (ORDER BY u.latency_ms) FILTER (WHERE u.latency_ms > 0),
- percentile_disc(0.95) WITHIN GROUP (ORDER BY u.latency_ms) FILTER (WHERE u.latency_ms > 0),
- percentile_disc(0.95) WITHIN GROUP (ORDER BY u.ttfb_ms) FILTER (WHERE u.ttfb_ms > 0)`
+ percentile_disc(0.5) WITHIN GROUP (ORDER BY u.latency_ms) FILTER (WHERE u.latency_ms > 0 AND ` + req + `),
+ percentile_disc(0.95) WITHIN GROUP (ORDER BY u.latency_ms) FILTER (WHERE u.latency_ms > 0 AND ` + req + `),
+ percentile_disc(0.95) WITHIN GROUP (ORDER BY u.ttfb_ms) FILTER (WHERE u.ttfb_ms > 0 AND ` + req + `)`
 	}
 	q += from + ` WHERE ` + p.where
 	var t reportTotals
-	var in, out, cached, costHigh, costLow string
+	var in, out, cached, costHigh, costLow, runCost string
 	var keys [len(reportFactWarningTexts)]sql.NullString
 	var p50, p95, ttfb95 sql.NullInt64
 	dest := []any{&t.requests, &in, &out, &cached, &costHigh, &costLow, &t.errors, &t.complete, &t.success, &t.users,
 		&t.latencies, &t.ttfbs, &t.quota, &t.security, &t.fallback, &t.estimated, &t.unpriced,
-		&keys[0], &keys[1], &keys[2], &keys[3], &keys[4]}
+		&keys[0], &keys[1], &keys[2], &keys[3], &keys[4], &t.runs, &runCost}
 	if pg && wantPercentiles {
 		dest = append(dest, &p50, &p95, &ttfb95)
 	}
@@ -214,7 +218,7 @@ func (s *Store) reportPreviousTotals(ctx context.Context, start, end time.Time, 
 	for _, v := range []struct {
 		text string
 		into *int64
-	}{{in, &t.in}, {out, &t.out}, {cached, &t.cached}} {
+	}{{in, &t.in}, {out, &t.out}, {cached, &t.cached}, {runCost, &t.runNano}} {
 		if *v.into, err = strconv.ParseInt(v.text, 10, 64); err != nil {
 			return nil, nil, false, fmt.Errorf("read comparison totals: %w", err)
 		}
@@ -238,7 +242,7 @@ func (s *Store) reportPreviousTotals(ctx context.Context, start, end time.Time, 
 					return nil, nil
 				}
 				var v int64
-				err := s.queryRow(ctx, `SELECT u.`+col+reportFactFrom+` WHERE `+p.where+` AND u.`+col+` > 0 ORDER BY u.`+col+` LIMIT 1 OFFSET ?`,
+				err := s.queryRow(ctx, `SELECT u.`+col+reportFactFrom+` WHERE `+p.where+` AND `+req+` AND u.`+col+` > 0 ORDER BY u.`+col+` LIMIT 1 OFFSET ?`,
 					append(append([]any{}, p.args...), int64(math.Ceil(frac*float64(n)))-1)...).Scan(&v)
 				if err != nil {
 					return nil, fmt.Errorf("read comparison percentile: %w", err)
@@ -267,7 +271,7 @@ func (s *Store) reportPreviousTotals(ctx context.Context, start, end time.Time, 
 type reportTotals struct {
 	requests, errors, complete, success, users, latencies, ttfbs int64
 	quota, security, fallback, estimated, unpriced               int64
-	in, out, cached, nano                                        int64
+	in, out, cached, nano, runs, runNano                         int64
 	costKnown                                                    bool
 	latP50, latP95, ttfbP95                                      *float64
 }
@@ -321,6 +325,10 @@ func (t reportTotals) values(metrics []string) map[string]*float64 {
 			v = reportNumber(float64(t.estimated))
 		case "unpriced_requests":
 			v = reportNumber(float64(t.unpriced))
+		case "classifier_runs":
+			v = reportNumber(float64(t.runs))
+		case "classifier_cost_usd":
+			v = reportNumber(float64(t.runNano) / 1e9)
 		}
 		vals[m] = v
 	}

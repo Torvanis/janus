@@ -3,10 +3,12 @@ package websearch
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"net/http"
 	"net/http/httptest"
 	"strings"
 	"testing"
+	"time"
 )
 
 func TestSearchEachProvider(t *testing.T) {
@@ -54,8 +56,8 @@ func TestSearchEachProvider(t *testing.T) {
 	if _, err := Search(ctx, srv.Client(), Config{Provider: "brave"}, "news"); err != ErrNotConfigured {
 		t.Fatalf("brave without key: %v", err)
 	}
-	if !strings.Contains(FormatForModel("news", r), "[1] T\nhttps://t.test") {
-		t.Fatalf("format = %s", FormatForModel("news", r))
+	if !strings.Contains(FormatForModel("news", r, time.Now()), "[1] T\nhttps://t.test") {
+		t.Fatalf("format = %s", FormatForModel("news", r, time.Now()))
 	}
 }
 
@@ -68,5 +70,46 @@ func TestSearchNamesTheProblem(t *testing.T) {
 	_, err := Search(context.Background(), srv.Client(), Config{Provider: "brave", Key: "bad"}, "news")
 	if err == nil || !strings.Contains(err.Error(), "Brave Search refused the API key") {
 		t.Fatalf("err = %v", err)
+	}
+}
+
+// A long query or result in another script is cut between two letters, and the
+// date is the one the caller goes by.
+func TestSearchTextIsCutBetweenLetters(t *testing.T) {
+	var asked string
+	answer, status := strings.Repeat("東", 300), http.StatusOK
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		asked = r.URL.Query().Get("q")
+		w.WriteHeader(status)
+		if status != http.StatusOK {
+			_, _ = w.Write([]byte(answer))
+			return
+		}
+		_ = json.NewEncoder(w).Encode(map[string]any{"results": []map[string]string{{"title": "T", "url": "https://a.test", "content": answer}}})
+	}))
+	defer srv.Close()
+	search := func(query string) ([]Result, error) {
+		return Search(context.Background(), nil, Config{Provider: "searxng", URL: srv.URL, MaxResults: 1}, query)
+	}
+	res, err := search(strings.Repeat("東", 200))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if asked != strings.Repeat("東", 133) || res[0].Snippet != strings.Repeat("東", 266)+"…" {
+		t.Errorf("asked %q, snippet %q", asked, res[0].Snippet)
+	}
+	if out := FormatForModel("q", res, time.Date(2026, 12, 29, 20, 0, 0, 0, time.FixedZone("", -7*3600))); !strings.Contains(out, "searched 2026-12-29") {
+		t.Errorf("the date: %s", out)
+	}
+	answer = "short 東"
+	if res, _ := search("news"); asked != "news" || res[0].Snippet != answer {
+		t.Errorf("asked %q, snippet %q", asked, res[0].Snippet)
+	}
+	answer, status = strings.Repeat("é", 200), http.StatusBadGateway
+	// The answer is for the administrator's test only, not for the error's text.
+	_, err = search("a" + strings.Repeat("é", 300))
+	var refused *AnswerError
+	if !errors.As(err, &refused) || refused.Body != strings.Repeat("é", 80)+"…" || strings.Contains(err.Error(), "é") || asked != "a"+strings.Repeat("é", 199) {
+		t.Errorf("asked %q, error %v, answer %+v", asked, err, refused)
 	}
 }

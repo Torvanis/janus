@@ -12,6 +12,7 @@ import (
 	"math"
 	"net"
 	"net/http"
+	"slices"
 	"strconv"
 	"strings"
 	"sync/atomic"
@@ -114,6 +115,7 @@ func (s *Server) handleProxy(w http.ResponseWriter, r *http.Request) {
 		RequestID:    RequestIDFrom(r.Context()),
 		Streaming:    isStreamingRequest(body),
 	}
+	event.PromptBytes = promptTextBytes(event, body)
 	if gemini != nil {
 		event.Streaming = gemini.method == adapter.GeminiStreamGenerate
 	}
@@ -155,6 +157,13 @@ func (s *Server) handleProxy(w http.ResponseWriter, r *http.Request) {
 		event.AttachmentCount = countJSONImageParts(body)
 	}
 
+	step := voiceStepFrom(r.Context())
+	if step != nil {
+		event.VoiceCallID, event.SpokenPart = step.callID, true
+	} else if chatCall != nil {
+		event.VoiceCallID = chatCall.origin.voiceCallID
+	}
+
 	// one root span per proxied request. StartTrace returns nil when
 	// no OTLP endpoint is configured, and every call on a nil trace context is
 	// a no-op, so the hot path pays nothing while export is off. Recording is
@@ -171,6 +180,17 @@ func (s *Server) handleProxy(w http.ResponseWriter, r *http.Request) {
 			telemetry.String("http.status_code", strconv.Itoa(event.HTTPStatus)),
 			telemetry.String("error_code", event.ErrorCode),
 		)
+	}()
+	// The classifier runs of this request are settled once it is over.
+	r, closeRuns := s.openRunBill(r, event)
+	defer closeRuns()
+	// A crash further down still leaves its row in the request log, under the
+	// request ID the client is given. The panic goes on to the Recoverer.
+	defer func() {
+		if p := recover(); p != nil {
+			s.recordCrashedRequest(r, event, started)
+			panic(p)
+		}
 	}()
 
 	ctx := r.Context()
@@ -467,9 +487,10 @@ func (s *Server) handleProxy(w http.ResponseWriter, r *http.Request) {
 		// A pool picks its member per request. The per-target runtime
 		// fallback rules don't apply: members are health-checked directly
 		// and the fallback serves only when every member is out.
-		route = chatPoolMembers(s.choosePoolMember(ctx, r, body, event, resolved.Managed))
+		route = chatPoolMembers(s.choosePoolMember(ctx, r, body, event, resolved.Managed)).claim()
 		switch {
 		case route != nil:
+			defer route.end()
 			resolved.Model = route.current()
 		case resolved.Fallback != nil:
 			resolved = resolved.WithFallback(store.FallbackTriggerPoolExhausted)
@@ -527,9 +548,10 @@ func (s *Server) handleProxy(w http.ResponseWriter, r *http.Request) {
 			event.ManagedModelID, event.RequestedModelName = accessID, pin.RequestedModel
 		}
 	}
-	if _, ok := granted[accessID]; !ok && (personal != nil || !chatNamingGrantFree(r, modelName)) {
+	if _, ok := granted[accessID]; !ok && (personal != nil || (!chatNamingGrantFree(r, modelName) && !step.grantFree(r, modelName))) {
 		// Chat naming with the administrator's naming model is a system
 		// task: only that request, for exactly that model, skips the grant.
+		// So do the models of a voice the administrator put together.
 		s.rejectProxyEvent(w, r, ErrModelNotGranted(modelName), event, started)
 		return
 	}
@@ -538,10 +560,15 @@ func (s *Server) handleProxy(w http.ResponseWriter, r *http.Request) {
 		s.rejectProxyEvent(w, r, errObjectNotFound(ep.Family), event, started)
 		return
 	}
-	if personal == nil && !bodyOverflows && strings.Contains(strings.ToLower(r.Header.Get("Content-Type")), "json") {
+	// references keeps watching the part of a large body that is forwarded
+	// without buffering.
+	var references *referenceScan
+	if personal == nil && strings.Contains(strings.ToLower(r.Header.Get("Content-Type")), "json") {
 		// A request may refer to stored objects (a file to read, a stored
 		// response to continue): only the caller's own.
-		if apiErr := s.checkReferences(ctx, ownerType, ownerID, body); apiErr != nil {
+		references = &referenceScan{}
+		references.feed(body)
+		if apiErr := s.checkObjectIDs(ctx, ownerType, ownerID, references.ids); apiErr != nil {
 			s.rejectProxyEvent(w, r, apiErr, event, started)
 			return
 		}
@@ -632,7 +659,7 @@ func (s *Server) handleProxy(w http.ResponseWriter, r *http.Request) {
 		// the router alone would silently drop them.
 		secgwSub = secgwSubjectFor(event, groupIDs, router, resolved)
 	}
-	secgwEff := secgwEng.Resolve(secgwSub)
+	secgwEff := step.checks(secgwEng.Resolve(secgwSub))
 	var secgwViolations []secgw.Violation
 	// A live router's classifier call starts now, in parallel with the
 	// guards, unless it can ride on a guard call to the same classifier, a
@@ -658,6 +685,9 @@ func (s *Server) handleProxy(w http.ResponseWriter, r *http.Request) {
 		classExtra = pendingClass.extra
 	}
 	var guardStats secgw.ModelStats
+	// unredacted is the body before a redaction, nil without one.
+	var unredacted []byte
+	redactions := 0
 	if !secgwEff.Empty() {
 		if bodyOverflows {
 			// The body cannot be inspected in full; a policy applies, so
@@ -666,7 +696,7 @@ func (s *Server) handleProxy(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		secgwStart := time.Now()
-		dec, derr := secgwEng.Ingress(ctx, secgwEff, secgw.Request{Body: body, IsServiceToken: serviceToken != nil, Extra: classExtra, Extras: routeExtras})
+		dec, derr := secgwEng.Ingress(ctx, secgwEff, secgw.Request{Body: body, ContentType: r.Header.Get("Content-Type"), IsServiceToken: serviceToken != nil, Extra: classExtra, Extras: routeExtras})
 		trace.Child("secgw.ingress", telemetry.SpanKindInternal, secgwStart, time.Now())
 		guardStats = dec.Model
 		event.ClassifierMs, event.ClassifierCalls = int(dec.Model.Elapsed.Milliseconds()), dec.Model.Calls
@@ -684,7 +714,7 @@ func (s *Server) handleProxy(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		if dec.Action == store.SecgwActionRedacted {
-			body = dec.Body
+			body, unredacted, redactions = dec.Body, body, dec.Redactions
 		}
 		secgwActionHeader(w, dec.Action, dec.Redactions)
 		// Registered now, so what the checks found is recorded even when
@@ -696,7 +726,7 @@ func (s *Server) handleProxy(w http.ResponseWriter, r *http.Request) {
 	// 3b'. Family safety: the built-in Community policy, for covered users
 	//      only, independent of (and after) every Business policy, so it
 	//      judges the text the upstream will actually see.
-	familyOn := secgwEng.FamilyCovers(event.UserID)
+	familyOn := secgwEng.FamilyCovers(event.UserID) && step == nil
 	if track != nil && ep.Op == endpoints.OpCreate && endpoints.IsJob(ep.Family) {
 		// A job runs on after this call and is metered when it ends.
 		detail := jobDetailFor(event)
@@ -797,9 +827,10 @@ func (s *Server) handleProxy(w http.ResponseWriter, r *http.Request) {
 		for {
 			switch {
 			case isPool(served):
-				route = chatPoolMembers(s.choosePoolMember(ctx, r, body, event, served.Managed))
+				route = chatPoolMembers(s.choosePoolMember(ctx, r, body, event, served.Managed)).claim()
 				switch {
 				case route != nil:
+					defer route.end()
 					served.Model = route.current()
 				case served.Fallback != nil:
 					served = served.WithFallback(store.FallbackTriggerPoolExhausted)
@@ -849,7 +880,19 @@ func (s *Server) handleProxy(w http.ResponseWriter, r *http.Request) {
 			added := addedChecks(secgwEff, eff2)
 			secgwEff = eff2
 			if !added.Empty() {
-				dec, derr := secgwEng.Ingress(ctx, added, secgw.Request{Body: body, IsServiceToken: serviceToken != nil})
+				var dec secgw.Decision
+				var derr error
+				again := secgw.Request{Body: body, ContentType: r.Header.Get("Content-Type"), IsServiceToken: serviceToken != nil}
+				if words := added.ReadsText(); unredacted != nil && !words.Empty() {
+					// What the first pass removed may be what a rule of
+					// these policies blocks.
+					before := again
+					before.Body = unredacted
+					dec, derr = secgwEng.Ingress(ctx, words, before)
+				}
+				if derr == nil && dec.Action != store.SecgwActionBlocked {
+					dec, derr = secgwEng.Ingress(ctx, added, again)
+				}
 				// This pass ran after the first: the request waited for
 				// both, and its classifier calls count too.
 				guardStats.Elapsed += dec.Model.Elapsed
@@ -860,7 +903,7 @@ func (s *Server) handleProxy(w http.ResponseWriter, r *http.Request) {
 					return
 				}
 				secgwViolations = append(secgwViolations, dec.Violations...)
-				if dec.Action != "" {
+				if dec.Action != "" && !(dec.Action == store.SecgwActionObserved && unredacted != nil) {
 					event.SecgwAction = dec.Action
 				}
 				event.SecgwViolations = secgw.Recorded(secgwViolations)
@@ -872,7 +915,7 @@ func (s *Server) handleProxy(w http.ResponseWriter, r *http.Request) {
 				if dec.Action == store.SecgwActionRedacted {
 					body = dec.Body
 				}
-				secgwActionHeader(w, dec.Action, dec.Redactions)
+				secgwActionHeader(w, event.SecgwAction, redactions+dec.Redactions)
 			}
 		}
 		// Router instructions go on the final body, exactly once: after
@@ -880,11 +923,15 @@ func (s *Server) handleProxy(w http.ResponseWriter, r *http.Request) {
 		// and after any fall back to the default chose who serves.
 		insightsBody = body
 		body = s.applyRouteInstructions(w, pendRoute, event, body)
-		if pendRoute.mode == store.RouterModeLive || pendRoute.extra == nil {
+		pendRoute.keepForReply(ctx)
+		switch {
+		case pendRoute.mode != store.RouterModeLive && pendRoute.sameReply:
+			// The reply was counted with its first step.
+		case pendRoute.mode == store.RouterModeLive || pendRoute.extra == nil:
 			defer s.recordRouteDecision(pendRoute, event, model)
-		} else {
+		default:
 			routedBody := body
-			defer s.shadowRoute(pendRoute, event, routedBody)
+			defer s.shadowRoute(ctx, pendRoute, event, routedBody)
 		}
 		w, evalCap = s.evalSample(w, pendRoute, event, body)
 		// Every exit from here on, early refusals included, hands the
@@ -1002,9 +1049,6 @@ func (s *Server) handleProxy(w http.ResponseWriter, r *http.Request) {
 		// mediaReserved: the media quota reservation ran (once).
 		mediaReserved bool
 	)
-	if route != nil {
-		defer route.end()
-	}
 	// poolMemberEligible decides whether a retry may move the request onto
 	// another pool member. Every check the first member passed must hold
 	// for it too: it is skipped (never tried) when the Security Gateway
@@ -1018,17 +1062,47 @@ func (s *Server) handleProxy(w http.ResponseWriter, r *http.Request) {
 		}
 		served := poolBase
 		served.Model = next
-		if effectiveDiffers(secgwEff, secgwEng.Resolve(secgwSubjectFor(event, groupIDs, router, served))) {
+		if effectiveDiffers(secgwEff, step.checks(secgwEng.Resolve(secgwSubjectFor(event, groupIDs, router, served)))) {
 			return false
 		}
-		if familyOn && familyModelBlocked(secgwEng, event.UserID, next.ID, next.PublicName(), next.Name) {
+		if (familyOn || step != nil) && familyModelBlocked(secgwEng, event.UserID, next.ID, next.PublicName(), next.Name) {
 			return false
 		}
 		d, qerr := s.Quota.Check(ctx, quotaSubject, next.ID, quotaAlso...)
 		return qerr == nil && d.Allowed
 	}
+	// callerBody is the request as the checks above left it. Every member's
+	// body is made from it, never from one fitted to the member before.
+	callerBody, firstModel := body, model
+	// refused is the first member's reason for not carrying the request,
+	// failed the last member that could carry it but did not answer.
+	var refused, failed *APIError
+	var failedModel *store.Model
+	// passOver deals with a request the current member cannot carry (tools
+	// on Bedrock, a tool its provider does not run): the next member that may
+	// serve gets it, and nothing counts against this one. It returns false
+	// when none is left and the caller has been answered: with the failure of
+	// a member that could have served, so a client tries again, or else with
+	// the refusal.
+	passOver := func(why *APIError) bool {
+		if refused == nil {
+			refused = why
+		}
+		if route != nil && !bodyOverflows && route.passOver(poolMemberEligible) {
+			model = s.poolRetry(ctx, route, event)
+			return true
+		}
+		if failed != nil {
+			s.stampServedModel(ctx, event, failedModel)
+			s.failProxyEvent(w, r, failed, event, started, quotaSubject, failedModel)
+			return false
+		}
+		s.rejectProxyEvent(w, r, refused, event, started)
+		return false
+	}
 	for {
-		if route != nil && route.attempts() > 1 {
+		body = callerBody
+		if model != firstModel {
 			// Members may have different native names; the body was
 			// rewritten for the first one.
 			if rewritten, ok := rewriteBodyModelField(body, r.Header.Get("Content-Type"), model.Name); ok {
@@ -1068,7 +1142,9 @@ func (s *Server) handleProxy(w http.ResponseWriter, r *http.Request) {
 			providerAdapter = adapter.ForGeminiNative(providerAdapter)
 			if front, ok := providerAdapter.(*adapter.GeminiFront); ok {
 				if verr := front.Validate(body); verr != nil {
-					s.rejectProxyEvent(w, r, ErrInvalidRequest(verr.Error()+"."), event, started)
+					if passOver(ErrInvalidRequest(verr.Error() + ".")) {
+						continue
+					}
 					return
 				}
 				if gemini.method == adapter.GeminiCountTokens {
@@ -1096,12 +1172,28 @@ func (s *Server) handleProxy(w http.ResponseWriter, r *http.Request) {
 			}
 			body, reasoning = fitReasoningBody(body, f)
 		}
+		// A chat reply that may search the web: now that the model is
+		// known, add its provider's search or Janus's (never both).
+		if turn := chatSearchTurnFrom(ctx); turn != nil && isChat && !bodyOverflows {
+			plan := ""
+			if personal != nil {
+				plan = personal.provider.ID()
+			}
+			body = s.placeChatSearch(turn, body, upstream, model, plan, !s.chatAdmin(ctx).ProviderSearch || searchMustBeRead(secgwEng, event.UserID))
+			if fit, ok := turn.raised(); ok && personal != nil {
+				reasoning.sent = fit.sent
+			}
+		}
 		// Catalog models: apply what earlier refusals taught about this
 		// model (a reasoning value it refuses, a sampling hint it refuses,
 		// tools that only work through the Responses API).
 		if personal == nil && !bodyOverflows && isChat {
 			var viaResponses bool
-			body, viaResponses, cfit = s.fitCatalogBody(model, body, catalogFit{})
+			cfit = catalogFit{}
+			if turn := chatSearchTurnFrom(ctx); turn != nil {
+				cfit.reasoning, _ = turn.raised()
+			}
+			body, viaResponses, cfit = s.fitCatalogBody(model, body, cfit)
 			if viaResponses && upstream.AdapterType == "openai_compatible" {
 				providerAdapter = adapter.ResponsesFallback()
 			}
@@ -1116,11 +1208,11 @@ func (s *Server) handleProxy(w http.ResponseWriter, r *http.Request) {
 				if personal != nil {
 					runs = adapter.HostedToolSupport(personal.provider.InferenceBaseURL())
 				}
-				for _, h := range hosted {
-					if !runs[h] {
-						s.rejectProxyEvent(w, r, ErrInvalidRequest(fmt.Sprintf("%s does not run the %s tool, and Janus never runs code or tools itself for a provider. Remove it, or use a model whose provider runs it.", upstream.Name, h)).WithParam("tools"), event, started)
-						return
+				if i := slices.IndexFunc(hosted, func(h string) bool { return !runs[h] }); i >= 0 {
+					if passOver(ErrInvalidRequest(fmt.Sprintf("%s does not run the %s tool, and Janus never runs code or tools itself for a provider. Remove it, or use a model whose provider runs it.", upstream.Name, hosted[i])).WithParam("tools")) {
+						continue
 					}
+					return
 				}
 				if upstream.AdapterType == "openai_compatible" {
 					providerAdapter = adapter.ResponsesFallback()
@@ -1142,6 +1234,9 @@ func (s *Server) handleProxy(w http.ResponseWriter, r *http.Request) {
 		// What a request billed by images, seconds or characters will use,
 		// read from what the caller sent; priced in applyUsage.
 		event.Measured, event.StatusCheck, event.BilledOnResult = measureRequest(r.Method, event.EndpointPath, r.Header.Get("Content-Type"), body, adapter.MetadataProvider(upstream.AdapterType, upstream.BaseURL))
+		if event.StatusCheck && track != nil && track.record != nil {
+			event.ClaimResultBill = func() bool { return s.claimResultBill(ctx, track.record) }
+		}
 		if mediaJob = s.mediaJobAdapterFor(ctx, r.Method, event.EndpointPath, upstream, model, personal != nil); mediaJob != nil {
 			event.BilledOnResult = true // billed when the job finishes
 		}
@@ -1157,6 +1252,9 @@ func (s *Server) handleProxy(w http.ResponseWriter, r *http.Request) {
 					planRates = s.modelRates(ctx, model)
 				}
 				plan := mediaPlan(kind, event.Measured, max(len(body), int(r.ContentLength)), planRates)
+				if event.SpokenPart && kind == store.MediaKindSound {
+					plan.Count = 0
+				}
 				if apiErr := s.reserveMedia(ctx, quotaSubject, model.ID, quotaAlso, plan, event); apiErr != nil {
 					s.rejectProxyEvent(w, r, apiErr, event, started)
 					return
@@ -1197,6 +1295,7 @@ func (s *Server) handleProxy(w http.ResponseWriter, r *http.Request) {
 			// Model is always the native upstream name: adapters that embed the
 			// model in the URL (Bedrock, Vertex) must never see a display name.
 			Body: upstreamBody, Model: model.Name, Streaming: event.Streaming,
+			MaxOutput: model.CapabilityProfile().Int(adapter.CapMaxOutput),
 			// Side-channel calls (e.g. Vertex token minting) must follow the
 			// caller's cancellation and the gateway's CA/proxy configuration.
 			Context: reqCtx, Client: s.upstreamHTTPClient(ctx),
@@ -1207,16 +1306,26 @@ func (s *Server) handleProxy(w http.ResponseWriter, r *http.Request) {
 		var badRequest *adapter.RequestError
 		if errors.As(err, &badRequest) {
 			// The caller asked for something this provider cannot do.
-			s.rejectProxyEvent(w, r, ErrInvalidRequest(badRequest.Message).WithParam(badRequest.Param), event, started)
+			if passOver(ErrInvalidRequest(badRequest.Message).WithParam(badRequest.Param)) {
+				continue
+			}
 			return
 		}
 		if err != nil {
+			// Nothing was sent, but the member cannot be used: its sign-in
+			// failed (Vertex), or its key or address is not usable.
+			if route != nil && !clientGone(ctx, err) {
+				s.poolFailure(ctx, route, "not ready: "+safehttp.WithoutURL(err).Error())
+				if !bodyOverflows && route.advanceTo(poolMemberEligible) {
+					failed, failedModel = ErrUpstreamUnavailable(upstream.Name).WithReason(err.Error()), model
+					model = s.poolRetry(ctx, route, event)
+					continue
+				}
+			}
 			s.rejectProxyEvent(w, r, ErrUpstreamUnavailable(upstream.Name).WithReason(err.Error()), event, started)
 			return
 		}
-		if r.URL.RawQuery != "" {
-			prepared.URL += "?" + r.URL.RawQuery
-		}
+		prepared.AddQuery(r.URL.RawQuery)
 		if isComfyUpstream(upstream) && personal == nil {
 			// A ComfyUI workflow template: Janus runs the prompt itself
 			// (comfyui.go) and answers in the OpenAI shape.
@@ -1280,7 +1389,7 @@ func (s *Server) handleProxy(w http.ResponseWriter, r *http.Request) {
 				s.rejectProxyEvent(w, r, ErrPayloadTooLarge(maxInMemoryBody), event, started)
 				return
 			}
-			outboundBody = io.MultiReader(bytes.NewReader(body), reqModel.guardTail(bodyRemainder))
+			outboundBody = io.MultiReader(bytes.NewReader(body), references.guard(reqModel.guardTail(bodyRemainder)))
 			outboundLength = r.ContentLength // -1 (chunked) when the client did not declare one
 			if outboundLength == 0 {
 				outboundLength = -1
@@ -1301,12 +1410,16 @@ func (s *Server) handleProxy(w http.ResponseWriter, r *http.Request) {
 			event.CostStatus = "unknown"
 		}
 		if route != nil {
-			route.begin(s.poolRegistry())
+			route.begin()
 		}
 		resp, err = s.sendUpstream(ctx, outbound, prepared, event, adapterReq)
 		if errors.Is(err, errModelFieldRepeated) {
 			// The caller's own body was cut off; the upstream is not at fault.
 			s.rejectProxyEvent(w, r, errAmbiguousModel("the \"model\" field appears more than once"), event, started)
+			return
+		}
+		if errors.Is(err, errReferenceInTail) {
+			s.rejectProxyEvent(w, r, ErrInvalidRequest("In a request body this large, put fields that refer to stored objects (such as previous_response_id or file_id) before the large content, so the gateway can check them."), event, started)
 			return
 		}
 		if err != nil {
@@ -1321,13 +1434,14 @@ func (s *Server) handleProxy(w http.ResponseWriter, r *http.Request) {
 			trace.Child("upstream.call", telemetry.SpanKindClient, upstreamStart, time.Now(),
 				telemetry.String("upstream", upstream.Name), telemetry.String("error", reason))
 			if route != nil && !clientGone(ctx, err) && !slowBufferedReply(event, err) {
-				s.poolFailure(ctx, route, "unreachable: "+err.Error())
+				s.poolFailure(ctx, route, "unreachable: "+safehttp.WithoutURL(err).Error())
 				if !bodyOverflows && route.advanceTo(poolMemberEligible) {
+					failed, failedModel = ErrUpstreamUnavailable(upstream.Name), model
 					model = s.poolRetry(ctx, route, event)
 					continue
 				}
 			}
-			s.rejectProxyEvent(w, r, ErrUpstreamUnavailable(upstream.Name), event, started)
+			s.failProxyEvent(w, r, ErrUpstreamUnavailable(upstream.Name), event, started, quotaSubject, model)
 			return
 		}
 		if route != nil && retryableUpstreamStatus(resp.StatusCode) {
@@ -1337,6 +1451,7 @@ func (s *Server) handleProxy(w http.ResponseWriter, r *http.Request) {
 			if !bodyOverflows && route.advanceTo(poolMemberEligible) {
 				_, _ = io.Copy(io.Discard, io.LimitReader(resp.Body, 64<<10))
 				_ = resp.Body.Close()
+				failed, failedModel = errMemberStatus(upstream.Name, resp.StatusCode), model
 				model = s.poolRetry(ctx, route, event)
 				continue
 			}
@@ -1358,8 +1473,15 @@ func (s *Server) handleProxy(w http.ResponseWriter, r *http.Request) {
 	// and resend once, fitted. Nothing has been relayed yet, and a 400 is
 	// not billed, so this is not the "retry is a second bill" case.
 	if personal != nil && resp.StatusCode == http.StatusBadRequest && reasoning.sent != "" && !bodyOverflows {
-		learned, refusal := s.learnReasoningRefusal(ctx, personal, reasoning.sent, resp.Body)
-		resp.Body = io.NopCloser(bytes.NewReader(refusal))
+		var learned *subscription.Reasoning
+		if use, refused := s.higherSearchEffort(ctx, reasoning.sent, readRefusal(resp)); !refused {
+			var refusal []byte
+			learned, refusal = s.learnReasoningRefusal(ctx, personal, reasoning.sent, resp.Body)
+			resp.Body = io.NopCloser(bytes.NewReader(refusal))
+		} else if use != "" {
+			// Only for this request: the plan's model takes the effort.
+			learned = subscription.ReasoningLevels([]string{use}, "")
+		}
 		if learned != nil {
 			refit, fit := fitReasoningBody(body, learned)
 			// body still carries the first fitted value; fit.requested is it.
@@ -1370,9 +1492,7 @@ func (s *Server) handleProxy(w http.ResponseWriter, r *http.Request) {
 				if again, perr := providerAdapter.Prepare(adapter.Upstream{
 					ID: upstream.ID, Name: upstream.Name, BaseURL: upstream.BaseURL, APIKey: apiKey, AdapterType: upstream.AdapterType,
 				}, &retryReq); perr == nil {
-					if r.URL.RawQuery != "" {
-						again.URL += "?" + r.URL.RawQuery
-					}
+					again.AddQuery(r.URL.RawQuery)
 					if out, rerr := http.NewRequestWithContext(ctx, r.Method, again.URL, bytes.NewReader(again.Body)); rerr == nil {
 						out.Header = again.Header
 						out.ContentLength = int64(len(again.Body))
@@ -1393,7 +1513,8 @@ func (s *Server) handleProxy(w http.ResponseWriter, r *http.Request) {
 	if personal == nil && pendRoute != nil && pendRoute.thinkingSent != "" && resp.StatusCode == http.StatusBadRequest && !bodyOverflows {
 		raw, _ := io.ReadAll(io.LimitReader(resp.Body, maxRefusalBody))
 		resp.Body = io.NopCloser(bytes.NewReader(raw))
-		if learned, ok := subscription.LearnFromRefusal(s.modelReasoning(model), pendRoute.thinkingSent, raw); ok {
+		_, besideSearch := s.higherSearchEffort(ctx, pendRoute.thinkingSent, raw) // sent again below
+		if learned, ok := subscription.LearnFromRefusal(s.modelReasoning(model), pendRoute.thinkingSent, raw); ok && !besideSearch {
 			if profileReasoning(model) == nil {
 				s.rememberRoutedReasoning(model.ID, learned)
 			}
@@ -1404,9 +1525,7 @@ func (s *Server) handleProxy(w http.ResponseWriter, r *http.Request) {
 				if again, perr := providerAdapter.Prepare(adapter.Upstream{
 					ID: upstream.ID, Name: upstream.Name, BaseURL: upstream.BaseURL, APIKey: apiKey, AdapterType: upstream.AdapterType,
 				}, &retryReq); perr == nil {
-					if r.URL.RawQuery != "" {
-						again.URL += "?" + r.URL.RawQuery
-					}
+					again.AddQuery(r.URL.RawQuery)
 					if out, rerr := http.NewRequestWithContext(ctx, r.Method, again.URL, bytes.NewReader(again.Body)); rerr == nil {
 						out.Header = again.Header
 						out.ContentLength = int64(len(again.Body))
@@ -1526,6 +1645,9 @@ func (s *Server) handleProxy(w http.ResponseWriter, r *http.Request) {
 	// when the upstream reported no usage: the generated text for a stream
 	// (see streamTextCounter), the whole body for a buffered response.
 	var outputEstimateBytes int64 = -1
+	// replyUnread: a reply check applies and part of the reply was not text
+	// it could read.
+	replyUnread := false
 	if streaming {
 		// The transformer is created before headers are copied: an adapter
 		// whose native stream is not SSE (Bedrock's binary event-stream)
@@ -1535,24 +1657,33 @@ func (s *Server) handleProxy(w http.ResponseWriter, r *http.Request) {
 		hardKill := decision.HardKill || s.Quota.HardKillActive(ctx, quotaSubject, model.ID, quotaAlso...)
 		var hold *stream.Holdback
 		if hasEgressChecks(secgwEff) && resp.StatusCode < 300 {
-			hold = stream.New(secgwHoldBytes(secgwEff), secgwEng.MaxSpan(), secgwStreamScanner(secgwEng, secgwEff))
+			replyUnread = isMediaStream(resp.Header)
+		}
+		if hasEgressChecks(secgwEff) && resp.StatusCode < 300 && !replyUnread {
+			hold = newSecgwHold(secgwEng, secgwEff)
 		}
 		if familyOn && resp.StatusCode < 300 {
 			family = newFamilyEgress(secgwEng, event, r.URL.Path, adapterReq.Body, &secgwViolations)
 		}
+		media := newMediaWatch(secgwEff, resp.Header)
 		// A stream counts as pending work until its usage event is queued
 		// (recordEvent below), so a shutdown that has to cut it (CutStreams)
 		// waits in Drain for the row instead of exiting under it.
 		s.pending.Add(1)
 		defer s.pending.Done()
-		extracted, outputEstimateBytes = s.relayStream(w, r, resp, providerAdapter, transformer, event, hardKill, quotaSubject, rates, hold, &secgwViolations, family)
+		extracted, outputEstimateBytes = s.relayStream(w, r, resp, providerAdapter, transformer, event, hardKill, quotaSubject, rates, hold, &secgwViolations, family, media)
+		// A content guard judges only replies that are not streamed.
+		_, guarded := secgwEff.Has(store.SecgwCheckContentSafety, store.SecgwDirectionEgress)
+		replyUnread = replyUnread || guarded || media.seen || (hold != nil && hold.Unread)
 		if event.ErrorCode == CodeUpstreamInterrupted {
 			s.Metrics.UpstreamErrors.WithLabelValues(upstream.Name, "stream_interrupted").Inc()
 		}
+	} else if step.relaysSpeech(r, resp, upstream.AdapterType) {
+		extracted = s.relaySpeech(ctx, w, resp, event, rates)
 	} else {
 		var egress *secgwEgress
 		if hasEgressChecks(secgwEff) && resp.StatusCode < 300 {
-			egress = &secgwEgress{eng: secgwEng, eff: secgwEff, sink: &secgwViolations, reqBody: adapterReq.Body}
+			egress = &secgwEgress{eng: secgwEng, eff: secgwEff, sink: &secgwViolations, reqBody: adapterReq.Body, unread: &replyUnread}
 		}
 		if familyOn && resp.StatusCode < 300 {
 			family = newFamilyEgress(secgwEng, event, r.URL.Path, adapterReq.Body, &secgwViolations)
@@ -1584,6 +1715,9 @@ func (s *Server) handleProxy(w http.ResponseWriter, r *http.Request) {
 		// A policy covered this request and found nothing. Recorded so the
 		// log can distinguish "inspected, clean" from "never inspected".
 		event.SecgwAction = store.SecgwActionChecked
+		if replyUnread {
+			event.SecgwAction = store.SecgwActionPartlyChecked
+		}
 	}
 
 	event.LatencyMs = int(time.Since(started).Milliseconds())
@@ -1623,7 +1757,11 @@ func (s *Server) handleProxy(w http.ResponseWriter, r *http.Request) {
 			}
 		}
 	} else {
+		stopped := resp.StatusCode < 300 && event.AccountingMode == ""
 		event.AccountingMode = usage.AccountingNone
+		if stopped {
+			s.billStoppedRequest(event, rates)
+		}
 	}
 
 	s.attachSecgwViolations(event, secgwEff.Policy, secgwViolations)
@@ -1767,7 +1905,10 @@ func (s *Server) buildUpstreamClient(timeouts config.UpstreamTimeouts) *http.Cli
 //     its owner) and local-only mode record $0 instead.
 //  2. Provider-reported token counts priced by the rate card.
 //     AccountingUpstream.
-//  3. Text-shaped modality with no usage: ~bytes/4. AccountingBytes.
+//     A stream cut before its final count keeps what was reported and adds
+//     an estimate of the output streamed since (streamMeter). AccountingBytes.
+//  3. Text-shaped modality with no usage: ~bytes/4, files sent inside the
+//     request left out (usage.PromptTextBytes). AccountingBytes.
 //  4. Anything else: zero tokens, zero cost. AccountingUnmetered.
 //
 // The byte fallback is a ~4-bytes-per-token approximation for ENGLISH TEXT. It
@@ -1794,6 +1935,8 @@ func (s *Server) applyUsage(event *store.UsageEvent, extracted adapter.Usage, ra
 	}
 	s.applyUsageMetered(event, extracted, rates, outputBytes)
 	s.meterMusic(event, rates)
+	s.priceRequest(event, rates)
+	settleReportingCost(event, s.Config.LocalOnly)
 	if event.SubscriptionID != "" {
 		// A personal subscription is paid by its owner, not the
 		// organization. Some providers (xAI) still report a list-price
@@ -1811,8 +1954,9 @@ func (s *Server) applyUsage(event *store.UsageEvent, extracted adapter.Usage, ra
 
 func (s *Server) applyUsageMetered(event *store.UsageEvent, extracted adapter.Usage, rates usage.Rates, outputBytes int64) {
 	event.BillingConditions = billingConditions(event.BillingConditions, extracted.BillingConditions)
+	alreadyBilled := event.StatusCheck && extracted.CostReported && event.ClaimResultBill != nil && !event.ClaimResultBill()
 	switch {
-	case extracted.CostReported:
+	case extracted.CostReported && !alreadyBilled:
 		event.TokensIn, event.TokensOut, event.TokensCached = extracted.TokensIn, extracted.TokensOut, extracted.TokensCached
 		event.TokensCacheWrite5m, event.TokensCacheWrite1h = extracted.TokensCacheWrite5m, extracted.TokensCacheWrite1h
 		event.AccountingMode = usage.AccountingUpstreamCost
@@ -1839,7 +1983,7 @@ func (s *Server) applyUsageMetered(event *store.UsageEvent, extracted adapter.Us
 		}
 		// The quote is the bill: the detail keeps only the facts (slices,
 		// conditions, searches), no Janus rates.
-		searches, _, _ := searchCost(extracted, rates, event.BillingConditions)
+		searches, _, _ := searchCost(extracted, rates, event.BillingConditions, event.SearchFeeNano)
 		event.BillingDetail = billingDetail(event, extracted, tokenCounts(event, extracted), nil, searches, 0, "")
 		return
 	case event.StatusCheck:
@@ -1851,13 +1995,19 @@ func (s *Server) applyUsageMetered(event *store.UsageEvent, extracted adapter.Us
 		event.TokensCacheWrite5m, event.TokensCacheWrite1h = 0, 0
 		event.AccountingMode = usage.AccountingNone
 		event.CostNano = 0
+		if alreadyBilled && !s.Config.LocalOnly {
+			event.CostStatus = "known_free"
+		}
 		return
 	case extracted.Reported:
 		event.TokensIn, event.TokensOut, event.TokensCached = extracted.TokensIn, extracted.TokensOut, extracted.TokensCached
 		event.TokensCacheWrite5m, event.TokensCacheWrite1h = extracted.TokensCacheWrite5m, extracted.TokensCacheWrite1h
 		event.AccountingMode = usage.AccountingUpstream
+		if extracted.OutputEstimated {
+			event.AccountingMode = usage.AccountingBytes
+		}
 	case usage.ByteEstimatable(event.Modality):
-		event.TokensIn = usage.EstimateTokensFromBytes(event.RequestBytes)
+		event.TokensIn = usage.EstimateTokensFromBytes(estimatedPromptBytes(event))
 		if event.Modality == adapter.ModalitySTT {
 			// The request is an audio upload: ~bytes/4 of it is tens of
 			// thousands of phantom tokens (a 4-second WAV = 46,586).
@@ -1880,9 +2030,9 @@ func (s *Server) applyUsageMetered(event *store.UsageEvent, extracted adapter.Us
 		// cost formula degrades to exactly the pre-cache-write arithmetic.
 		event.TokensCacheWrite5m, event.TokensCacheWrite1h = 0, 0
 		event.AccountingMode = usage.AccountingBytes
-	case event.Measured != nil:
-		// Billed by a measured unit (images, seconds, characters) and
-		// priced below.
+	case event.Measured != nil || pricedPerRequest(event, rates):
+		// Billed by a measured unit (images, seconds, characters), priced
+		// below, or by the request (priceRequest).
 		event.TokensIn, event.TokensOut, event.TokensCached = 0, 0, 0
 		event.TokensCacheWrite5m, event.TokensCacheWrite1h = 0, 0
 		event.AccountingMode = usage.AccountingMeasured
@@ -1913,30 +2063,34 @@ func (s *Server) applyUsageMetered(event *store.UsageEvent, extracted adapter.Us
 		event.CostNano = 0
 		return
 	}
-	counts := tokenCounts(event, extracted)
+	counts, unit := billOnce(event, extracted, rates)
 	// A provider that charges more for long prompts charges the whole
 	// request at the higher rates once the whole prompt (TokensIn, cache
 	// reads and writes included) passes the threshold; a model without such
 	// lines keeps its rates. Audio, image and video parts the provider
 	// reports bill at their own rates, and the request's service tier and
 	// location pick the lines that name them (usage.TokenPrice).
-	if m := event.Measured; extracted.DurationBilled && m != nil && m.Base == usage.LineAudioMinute {
-		// Speech to text reported as seconds of audio: a per-minute line
-		// prices the audio, so the seconds are not priced again as input
-		// tokens. Without a line the older input-rate pricing stands.
-		if _, _, ok := rates.PriceUnit(m.WithConditions(event.BillingConditions)); ok {
-			counts.In = 0
-		}
-	}
 	var charges []usage.TokenCharge
 	event.CostNano, charges = usage.TokenPriceDetail(counts, rates)
 	// Hosted web searches are part of what the request cost: at the
 	// model's per-search line when it has one, else at the provider's
 	// published per-search fee (searchCost).
-	searches, searchNano, searchLine := searchCost(extracted, rates, event.BillingConditions)
+	searches, searchNano, searchLine := searchCost(extracted, rates, event.BillingConditions, event.SearchFeeNano)
 	event.CostNano += searchNano
 	event.BillingDetail = billingDetail(event, extracted, counts, charges, searches, searchNano, searchLine)
-	s.priceMeasured(event, rates)
+	s.priceMeasured(event, unit, rates)
+}
+
+// claimResultBill makes the first read of a finished job's quoted cost the
+// one that is billed. If that cannot be recorded the read is billed: a
+// repeated charge can be seen and corrected, a missing one cannot.
+func (s *Server) claimResultBill(ctx context.Context, record *store.UpstreamObject) bool {
+	first, err := s.Store.ClaimObjectBill(context.WithoutCancel(ctx), record.UpstreamID, record.ObjectID)
+	if err != nil {
+		s.Logger.WarnContext(ctx, "note that a finished job was billed; a later read may bill it again", "error", err.Error(), "object_id", record.ObjectID)
+		return true
+	}
+	return first
 }
 
 // janusEstimate is what Janus would have charged for a call whose cost the
@@ -1951,14 +2105,63 @@ func janusEstimate(event *store.UsageEvent, extracted adapter.Usage, rates usage
 	if event.StatusCheck && event.Measured == nil && event.TokensIn == 0 && event.TokensOut == 0 {
 		return 0, false
 	}
-	_, searchNano, _ := searchCost(extracted, rates, event.BillingConditions)
-	nano := usage.TokenPrice(tokenCounts(event, extracted), rates) + searchNano
-	if m := event.Measured; m != nil && !event.BilledOnResult {
-		if unit, _, ok := rates.PriceUnit(m.WithConditions(event.BillingConditions)); ok {
+	_, searchNano, _ := searchCost(extracted, rates, event.BillingConditions, event.SearchFeeNano)
+	counts, m := billOnce(event, extracted, rates)
+	nano := usage.TokenPrice(counts, rates) + searchNano
+	if m != nil && !event.BilledOnResult {
+		if unit, _, _, ok := priceUse(rates, m.WithConditions(event.BillingConditions)); ok {
 			nano += unit
 		}
 	}
+	if request, _, ok := requestPrice(event, rates); ok && !event.BilledOnResult {
+		nano += request
+	}
 	return nano, true
+}
+
+// billOnce is what TokenPrice and priceMeasured bill for an event. Speech to
+// text is sold by its tokens or by the time of the audio, and a model can
+// carry both prices (gpt-4o-transcribe): the tokens the provider reports are
+// the bill, and the time is for replies that report none. Seconds reported in
+// place of tokens (Whisper) and tokens Janus only estimated are then not
+// billed beside the time. unit is nil when the tokens pay for the audio.
+func billOnce(event *store.UsageEvent, extracted adapter.Usage, rates usage.Rates) (counts usage.TokenCounts, unit *usage.UnitUse) {
+	counts, unit = tokenCounts(event, extracted), event.Measured
+	if unit != nil && unit.Base == usage.LineCharacters {
+		return counts, speechUnit(event, counts, extracted, rates)
+	}
+	if unit == nil || unit.Base != usage.LineAudioMinute {
+		return counts, unit
+	}
+	if _, _, _, ok := priceUse(rates, unit.WithConditions(event.BillingConditions)); !ok {
+		return counts, unit
+	}
+	switch {
+	case !extracted.Reported || extracted.DurationBilled:
+		counts.In, counts.Out = 0, 0
+	case usage.TokenPrice(counts, rates) > 0:
+		return counts, nil
+	}
+	return counts, unit
+}
+
+// speechUnit is what speech is billed by beside reported tokens: its
+// characters or, when the model has no price for those, the time of the sound.
+// Like the time of a transcription, that is for replies without tokens.
+func speechUnit(event *store.UsageEvent, counts usage.TokenCounts, extracted adapter.Usage, rates usage.Rates) *usage.UnitUse {
+	unit := event.Measured
+	if _, _, ok := rates.PriceUnit(unit.WithConditions(event.BillingConditions)); ok || extracted.Reported && usage.TokenPrice(counts, rates) > 0 {
+		return unit
+	}
+	timed := usage.UnitUse{Base: usage.LineAudioMinute, Quantity: event.SoundSeconds / 60, Attrs: unit.Attrs, Source: usage.MeasureResponse}
+	if event.SoundSeconds == 0 {
+		// A format Janus cannot measure: as long as it takes to say the text.
+		timed.Quantity, timed.Source = math.Ceil(unit.Quantity/soundCharsPerSecond)/60, usage.MeasureDefault
+	}
+	if _, _, _, ok := priceUse(rates, timed.WithConditions(event.BillingConditions)); ok {
+		return &timed
+	}
+	return unit
 }
 
 // tokenCounts is what TokenPrice bills for an event: its token counts,
@@ -2001,9 +2204,9 @@ func billingConditions(known, reported map[string]string) map[string]string {
 // characters) at the model's price line for it. Tokens the provider also
 // reported keep their own price: the line covers the unit, the rates the
 // tokens. A unit the model has no line for is recorded as measured and
-// unpriced when nothing else priced the request.
-func (s *Server) priceMeasured(event *store.UsageEvent, rates usage.Rates) {
-	m := event.Measured
+// unpriced when nothing else priced the request. m is billOnce's: nil when
+// the tokens are the whole bill.
+func (s *Server) priceMeasured(event *store.UsageEvent, m *usage.UnitUse, rates usage.Rates) {
 	if m == nil {
 		return
 	}
@@ -2015,10 +2218,10 @@ func (s *Server) priceMeasured(event *store.UsageEvent, rates usage.Rates) {
 		}
 		return
 	}
-	nano, key, ok := rates.PriceUnit(m.WithConditions(event.BillingConditions))
+	nano, key, use, ok := priceUse(rates, m.WithConditions(event.BillingConditions))
 	if ok {
 		event.CostNano += nano
-		event.BilledLine = key
+		event.BilledUnit, event.BilledQuantity, event.BilledLine = use.Unit(), use.Quantity, key
 		return
 	}
 	if event.AccountingMode == usage.AccountingMeasured {
@@ -2046,6 +2249,10 @@ func chooseGrantedCandidate(preferred *store.Model, alternatives []*store.Model,
 	return preferred
 }
 
+// burstWindow is the time after a stream's first byte below which, when it is
+// also under a tenth of the call, the reply counts as sent in one piece.
+const burstWindow = 20 * time.Millisecond
+
 // applyThroughput fills the event's tokens-per-second figures. Provider-measured
 // throughput is forwarded as-is (ThroughputUpstream). Otherwise the gateway
 // derives it from its own clock (ThroughputCalculated): for a stream, prompt
@@ -2071,8 +2278,13 @@ func applyThroughput(event *store.UsageEvent, extracted adapter.Usage, upstreamE
 	// Unstreamed reasoning (Gemini thinking) is generated before the first
 	// visible byte: splitting at TTFB would credit it to prompt processing
 	// and divide all output by the last few milliseconds. Both phases then
-	// share the whole call, as for a buffered response.
-	if event.Streaming && ttfb > 0 && ttfb < upstreamElapsed && !extracted.HiddenReasoning {
+	// share the whole call, as for a buffered response. The same goes for a
+	// reply that arrived in one burst (a tool call, sent whole once it was
+	// written): the time after its first byte is network timing, and dividing
+	// by it showed tens of thousands of tokens per second.
+	after := upstreamElapsed - ttfb
+	burst := after < burstWindow && after < upstreamElapsed/10
+	if event.Streaming && ttfb > 0 && ttfb < upstreamElapsed && !extracted.HiddenReasoning && !burst {
 		inWindow, outWindow = ttfb, upstreamElapsed-ttfb
 	}
 	// Input speed counts only what the provider processed: cache reads are
@@ -2150,11 +2362,12 @@ func (s *Server) refuseOversizedGuarded(w http.ResponseWriter, resp *http.Respon
 		refuse(errFamily(familyReplyStopNotice), store.SecgwActionBlocked, *family.sink)
 		return true
 	}
+	*egress.unread = true // what is over the limit is not looked at
 	vs := egress.eng.ScanEgressText(egress.eff, string(payload), 0)
 	stop := store.SecgwCheckKind("")
 	for i := range vs {
 		vs[i].Action = store.SecgwActionObserved
-		if c, ok := egress.eff.Has(vs[i].Kind, store.SecgwDirectionEgress); ok && (c.Mode == store.SecgwModeBlock || c.Mode == store.SecgwModeRedact) {
+		if vs[i].Mode != store.SecgwModeObserve {
 			vs[i].Action = store.SecgwActionBlocked
 			if stop == "" {
 				stop = vs[i].Kind
@@ -2193,8 +2406,14 @@ func (s *Server) relayBuffered(w http.ResponseWriter, resp *http.Response, provi
 			// as stopped, not as the upstream's status.
 			event.HTTPStatus = StatusClientClosedRequest
 			event.ErrorCode = CodeRequestStopped
+			w.WriteHeader(http.StatusBadGateway)
+			return adapter.Usage{}
 		}
-		w.WriteHeader(http.StatusBadGateway)
+		// The connection broke, or the time limit passed, partway through
+		// the reply. The caller gets none of it, so none of it is billed.
+		s.Logger.Warn("upstream reply broke off", "error", err.Error(), "bytes_read", len(payload), "model", event.ModelName, "request_id", event.RequestID)
+		event.ResponseBytes = int64(len(payload))
+		s.refuseCutReply(w, event)
 		return adapter.Usage{}
 	}
 	if int64(len(payload)) > s.Config.MaxResponseBytes {
@@ -2244,6 +2463,10 @@ func (s *Server) relayBuffered(w http.ResponseWriter, resp *http.Response, provi
 	translated, err := providerAdapter.TransformResponse(adapterReq, payload)
 	if err != nil {
 		s.Logger.Warn("translate proxied response", "error", err.Error(), "adapter", providerAdapter.Type(), "request_id", event.RequestID)
+		if errors.Is(err, errReplyCut) {
+			s.refuseCutReply(w, event)
+			return adapter.Usage{}
+		}
 		apiErr := replyError(err)
 		if apiErr != nil {
 			// The provider said yes and sent nothing: the log shows the
@@ -2307,8 +2530,12 @@ func (s *Server) relayBuffered(w http.ResponseWriter, resp *http.Response, provi
 	// header. Tokens the upstream generated are metered regardless: the
 	// spend happened, and hiding it would misstate what the filter costs.
 	if egress != nil && resp.StatusCode < 300 {
-		res := egress.eng.Egress(egress.eff, payload)
+		res := secgw.EgressResult{Body: payload, Unread: true}
+		if !isMediaStream(resp.Header) || utf8.Valid(payload) { // sound, a picture
+			res = egress.eng.Egress(egress.eff, payload)
+		}
 		*egress.sink = append(*egress.sink, res.Violations...)
+		*egress.unread = res.Unread
 		// Content safety on egress is observe-only (v1 ruling): judged and
 		// recorded, never withheld. Streaming responses are not judged at
 		// all — this is the buffered path only.
@@ -2336,6 +2563,7 @@ func (s *Server) relayBuffered(w http.ResponseWriter, resp *http.Response, provi
 		case store.SecgwActionRedacted:
 			payload = res.Body
 			event.SecgwAction = store.SecgwActionRedacted
+			chatSearchTurnFrom(adapterReq.Context).replyRedacted()
 			secgwActionHeader(w, res.Action, res.Redactions)
 		case store.SecgwActionObserved:
 			if event.SecgwAction == "" {
@@ -2418,6 +2646,22 @@ func (s *Server) relayBuffered(w http.ResponseWriter, resp *http.Response, provi
 	return extracted
 }
 
+// errReplyCut marks a buffered reply folded from a stream that ended before
+// it was finished.
+var errReplyCut = errors.New("the stream ended before the reply was finished")
+
+// refuseCutReply answers a request whose buffered reply broke off: a 502 the
+// caller can read, logged as one and not billed (nothing was delivered).
+func (s *Server) refuseCutReply(w http.ResponseWriter, event *store.UsageEvent) {
+	apiErr := newError(http.StatusBadGateway, CodeUpstreamDown, "server_error",
+		"The provider's reply broke off before it was complete. Try again.")
+	apiErr.RequestID = event.RequestID
+	event.HTTPStatus, event.ErrorCode, event.AccountingMode = apiErr.Status(), apiErr.Code, usage.AccountingNone
+	w.Header().Set("Content-Type", "application/json")
+	w.WriteHeader(apiErr.Status())
+	_ = json.NewEncoder(w).Encode(map[string]any{"error": apiErr})
+}
+
 // hardKillRecheckInterval bounds how often a hard-kill stream re-evaluates its
 // quotas. Without a floor, every relayed SSE line triggers a quota check —
 // several DB queries each — once the collector has usage (Anthropic reports
@@ -2441,17 +2685,20 @@ const hardKillRecheckInterval = 250 * time.Millisecond
 //
 // A stream the UPSTREAM ends early is recorded as a failure: the read fails
 // (connection reset, truncated chunked body) or the body ends with no
-// terminal signal at all (no [DONE], no finish_reason, no usage), or the
-// transformer knows it was cut short (adapter.StreamOutcome). The client
+// terminal signal at all (no [DONE], no finish_reason, no closing usage; a
+// count sent along with or before the text closes nothing), or the provider
+// sends an error event, or the transformer knows it was cut short
+// (adapter.StreamOutcome). The client
 // already has a 200, so the event keeps that status but carries
 // upstream.stream_interrupted, and the client gets the same in-band error
 // frame as every other cut instead of a stream that just stops.
-func (s *Server) relayStream(w http.ResponseWriter, r *http.Request, resp *http.Response, providerAdapter adapter.Adapter, transformer adapter.StreamTransformer, event *store.UsageEvent, hardKill bool, subject quota.Subject, rates usage.Rates, hold *stream.Holdback, violations *[]secgw.Violation, family *familyEgress) (adapter.Usage, int64) {
+func (s *Server) relayStream(w http.ResponseWriter, r *http.Request, resp *http.Response, providerAdapter adapter.Adapter, transformer adapter.StreamTransformer, event *store.UsageEvent, hardKill bool, subject quota.Subject, rates usage.Rates, hold *stream.Holdback, violations *[]secgw.Violation, family *familyEgress, media *mediaWatch) (adapter.Usage, int64) {
 	s.Metrics.StreamsActive.Inc()
 	defer s.Metrics.StreamsActive.Dec()
 
 	w.WriteHeader(resp.StatusCode)
 	flusher, _ := w.(http.Flusher)
+	w = &sseStream{ResponseWriter: w, anthropic: event.EndpointPath == anthropicMessagesPath}
 	collector := providerAdapter.NewStreamCollector()
 	if transformer == nil {
 		transformer = adapter.PassthroughStream{}
@@ -2487,7 +2734,11 @@ func (s *Server) relayStream(w http.ResponseWriter, r *http.Request, resp *http.
 	}
 	familyCut := func() {
 		s.Logger.InfoContext(r.Context(), "stream cut by family safety", "request_id", event.RequestID)
-		s.writeFamilyStreamCut(w, flusher, event, family.notice != nil && family.notice.failed, family.withheld)
+		msg := familyReplyStopNotice
+		if family.notice != nil && family.notice.failed {
+			msg = familyUnavailableNotice
+		}
+		s.writeFamilyStreamCut(w, flusher, event, msg, family.withheld)
 	}
 	// emit writes frames the Business hold-back released, through the
 	// family gate when one applies. Returns false when the stream must stop.
@@ -2495,6 +2746,13 @@ func (s *Server) relayStream(w http.ResponseWriter, r *http.Request, resp *http.
 		if gate != nil {
 			var out [][]byte
 			for _, f := range frames {
+				if streamedPicture(f) {
+					// The image check reads whole replies only, so a child
+					// gets no picture from a stream.
+					s.Logger.InfoContext(r.Context(), "stream cut by family safety: a picture in a streamed reply cannot be checked", "request_id", event.RequestID)
+					s.writeFamilyStreamCut(w, flusher, event, childImageStreamed, false)
+					return false
+				}
 				gr := gate.Feed(f)
 				if gr.Cut {
 					familyCut()
@@ -2522,11 +2780,9 @@ func (s *Server) relayStream(w http.ResponseWriter, r *http.Request, resp *http.
 		}
 		return true
 	}
-	write := func(out []byte) bool {
-		if hold == nil {
-			return emit([][]byte{out}, false)
-		}
-		res := hold.Feed(out)
+	// deliver acts on what the hold-back decided. Returns false when the
+	// stream must stop.
+	deliver := func(res stream.Result, final bool) bool {
 		if violations != nil {
 			secgwCollectStreamViolations(res, violations)
 		}
@@ -2542,12 +2798,44 @@ func (s *Server) relayStream(w http.ResponseWriter, r *http.Request, resp *http.
 			s.writeStreamSecurityError(w, flusher, kind, event.RequestID)
 			return false
 		}
-		if res.Redactions > 0 && event.SecgwAction == "" {
+		if res.Redactions > 0 {
+			chatSearchTurnFrom(r.Context()).replyRedacted()
+		}
+		if res.Redactions > 0 && (event.SecgwAction == "" || event.SecgwAction == store.SecgwActionObserved) {
 			event.SecgwAction = store.SecgwActionRedacted
 		}
-		return emit(res.Release, false)
+		return emit(res.Release, final)
 	}
-	cutByPolicy := false
+	write := func(out []byte) bool {
+		media.look(out)
+		if hold == nil {
+			return emit([][]byte{out}, false)
+		}
+		return deliver(hold.Feed(out), false)
+	}
+	// finish releases what is still held: the hold-back decides its last
+	// words, the family gate judges its last chunk. Returns false when the
+	// stream was stopped there instead.
+	finish := func() bool {
+		var res stream.Result
+		if hold != nil {
+			res = hold.Finish()
+			hold = nil
+		}
+		ok := deliver(res, true)
+		gate = nil
+		return ok
+	}
+	// finishHeld is finish for a stream Janus itself is about to end with an
+	// error: the held text comes before the error, where clients still read.
+	// With a family gate nothing unjudged is ever released.
+	finishHeld := func() bool {
+		if gate != nil {
+			hold, gate = nil, nil
+			return true
+		}
+		return finish()
+	}
 
 	// The response cap must hold even when the upstream never emits a
 	// newline: ReadBytes accumulates until it sees one, so without this
@@ -2559,7 +2847,7 @@ func (s *Server) relayStream(w http.ResponseWriter, r *http.Request, resp *http.
 	reader := bufio.NewReaderSize(io.LimitReader(resp.Body, s.Config.MaxResponseBytes+1), 32<<10)
 	var total int64
 	var nextQuotaCheck time.Time
-	var text streamTextCounter
+	meter := &streamMeter{collector: collector}
 	// stopped is set when the gateway itself ended the relay (cut, cap,
 	// client gone); only a stream nobody here stopped can be an upstream
 	// truncation.
@@ -2570,12 +2858,15 @@ func (s *Server) relayStream(w http.ResponseWriter, r *http.Request, resp *http.
 		line, err := reader.ReadBytes('\n')
 		if len(line) > 0 {
 			total += int64(len(line))
+			if err != nil && cutLine(resp.Header, line, err) {
+				line = nil // half an event is never valid; the error below says why it stops
+			}
 			collector.Feed(line)
 			if bytes.Equal(bytes.TrimSpace(line), []byte("data: [DONE]")) {
 				sawDone = true
 			}
 			out, transformErr := transformer.TransformStreamLine(line)
-			text.Feed(out)
+			meter.feed(out)
 			if transformErr != nil {
 				// The provider's stream can no longer be translated; relaying
 				// its raw frames would hand the client something unreadable.
@@ -2586,20 +2877,21 @@ func (s *Server) relayStream(w http.ResponseWriter, r *http.Request, resp *http.
 				if apiErr := replyError(transformErr); apiErr != nil {
 					event.ErrorCode = apiErr.Code
 				}
-				s.writeStreamTranslateError(w, flusher, transformErr, event.RequestID)
+				if finishHeld() {
+					s.writeStreamTranslateError(w, flusher, transformErr, event.RequestID)
+				}
 				stopped = true
 				break
 			}
 			if len(out) > 0 {
 				if !write(out) {
-					cutByPolicy = event.SecgwAction == store.SecgwActionStreamCut
 					stopped = true
 					break // client disconnected or policy cut; stop relaying but still meter
 				}
 			}
 			if hardKill && !time.Now().Before(nextQuotaCheck) {
 				nextQuotaCheck = time.Now().Add(hardKillRecheckInterval)
-				if breached := s.streamExceededLimit(r.Context(), event, collector, text.estimateBase(total), subject, rates); breached != nil {
+				if breached := s.streamExceededLimit(r.Context(), event, meter, meter.text.estimateBase(total), subject, rates); breached != nil {
 					// A hard-kill quota cuts the stream the moment the limit
 					// falls. The cut must be attributable: the recorded event
 					// carries quota_violated + error_code (the troubleshooting
@@ -2609,7 +2901,9 @@ func (s *Server) relayStream(w http.ResponseWriter, r *http.Request, resp *http.
 					event.QuotaViolated = true
 					event.ErrorCode = CodeQuotaExceeded
 					s.Logger.InfoContext(r.Context(), "stream cut by hard-kill quota", "request_id", event.RequestID)
-					s.writeStreamQuotaError(w, flusher, breached, event.RequestID)
+					if finishHeld() {
+						s.writeStreamQuotaError(w, flusher, breached, event.RequestID)
+					}
 					stopped = true
 					break
 				}
@@ -2621,7 +2915,9 @@ func (s *Server) relayStream(w http.ResponseWriter, r *http.Request, resp *http.
 				// network failure.
 				s.Logger.WarnContext(r.Context(), "stream exceeded response cap", "request_id", event.RequestID)
 				event.ErrorCode = CodeResponseTooLarge
-				s.writeStreamCapError(w, flusher, event.RequestID)
+				if finishHeld() {
+					s.writeStreamCapError(w, flusher, event.RequestID)
+				}
 				stopped = true
 				break
 			}
@@ -2630,7 +2926,9 @@ func (s *Server) relayStream(w http.ResponseWriter, r *http.Request, resp *http.
 			s.Logger.WarnContext(r.Context(), "stream cut: shutdown grace period ended",
 				"request_id", event.RequestID, "model", event.ModelName, "relayed_bytes", total)
 			event.ErrorCode = CodeServerError
-			s.writeStreamShutdownError(w, flusher, event.RequestID)
+			if finishHeld() {
+				s.writeStreamShutdownError(w, flusher, event.RequestID)
+			}
 			stopped = true
 			break
 		}
@@ -2643,28 +2941,38 @@ func (s *Server) relayStream(w http.ResponseWriter, r *http.Request, resp *http.
 				// stream itself (Gemini native).
 				if fin, ok := transformer.(adapter.StreamFinisher); ok {
 					if out := fin.FinishStream(); len(out) > 0 {
-						text.Feed(out)
+						meter.feed(out)
 						sawDone = true
-						_ = write(out)
+						stopped = !write(out)
 					}
 				}
 			}
 			break
 		}
 	}
-	got := collector.Usage()
+	got := meter.Usage()
 	outcome, _ := transformer.(adapter.StreamOutcome)
 	if outcome != nil {
 		event.SoundSeconds = outcome.SoundSeconds()
 	}
 	if !stopped && resp.StatusCode < 300 && r.Context().Err() == nil {
-		finished := sawDone || got.FinishReason != "" || got.Reported || got.CostReported
-		if readErr == nil && outcome != nil && outcome.Interrupted() {
-			// The transformer has already told the client. A policy cut on
-			// that last frame keeps its own code.
+		if sawDone || meter.text.closed {
+			// The whole answer arrived; how the connection was closed
+			// after it does not matter.
+			readErr = nil
+		}
+		finished := sawDone || got.FinishReason != "" || meter.ended(got)
+		if meter.text.failed || (readErr == nil && outcome != nil && outcome.Interrupted()) {
+			// The client has already been told, by the provider's own error
+			// event or by the transformer. A policy cut on that last frame
+			// keeps its own code.
+			cause := "the upstream closed the stream before it finished"
+			if meter.text.failed {
+				cause = "the upstream sent an error event"
+			}
 			s.Logger.WarnContext(r.Context(), "upstream stream interrupted",
 				"request_id", event.RequestID, "upstream_id", event.UpstreamID, "model", event.ModelName,
-				"relayed_bytes", total, "cause", "the upstream closed the stream before it finished")
+				"relayed_bytes", total, "cause", cause)
 			if event.ErrorCode == "" {
 				event.ErrorCode = CodeUpstreamInterrupted
 			}
@@ -2680,52 +2988,23 @@ func (s *Server) relayStream(w http.ResponseWriter, r *http.Request, resp *http.
 			// Release what the hold window still holds before the error so
 			// the client sees everything the model actually produced (that
 			// Family safety, when it applies, has judged).
-			var held [][]byte
-			if hold != nil {
-				held = hold.Flush()
-				hold = nil
-			}
-			released := true
-			if gate != nil {
-				released = emit(held, true)
-				gate = nil
-			} else {
-				for _, f := range held {
-					if _, err := w.Write(f); err != nil {
-						break
-					}
-				}
-			}
-			if released {
+			if finish() {
 				s.writeStreamInterruptedError(w, flusher, cause, event.RequestID)
-			} else {
-				cutByPolicy = event.SecgwAction == store.SecgwActionStreamCut
 			}
+			stopped = true
 		}
 	}
-	if (hold != nil || gate != nil) && !cutByPolicy && !stopped {
+	if !stopped {
 		// End of stream: release whatever the hold window still holds,
 		// and judge what the family gate still holds.
-		var held [][]byte
-		if hold != nil {
-			held = hold.Flush()
-		}
-		_ = emit(held, true)
-	} else if hold != nil && gate == nil && !cutByPolicy {
-		// The gateway stopped the stream (quota, cap, client gone): the
-		// Business hold-back releases what it holds as before. With a
-		// family gate nothing unjudged is ever released.
-		for _, f := range hold.Flush() {
-			if _, err := w.Write(f); err != nil {
-				break
-			}
-		}
-		if flusher != nil {
-			flusher.Flush()
-		}
+		_ = finish()
+	} else if hold != nil && violations != nil {
+		// The client is gone: nothing more is sent, but what the last words
+		// matched is recorded.
+		secgwCollectStreamViolations(hold.Finish(), violations)
 	}
 	event.ResponseBytes = total
-	return got, text.estimateBase(total)
+	return got, meter.text.estimateBase(total)
 }
 
 // rateLimitExceeded consults the configured requests-per-minute rules for this
@@ -2746,16 +3025,16 @@ func (s *Server) rateLimitExceeded(ctx context.Context, userID, path string) (bo
 		s.Logger.WarnContext(ctx, "list rate limit rules", "error", err.Error())
 		return false, time.Time{}
 	}
-	now := time.Now()
+	// Every rule that applies is asked first; the request counts against them
+	// only when all of them allow it.
+	var rates []quota.Rate
 	for _, rule := range rules {
-		if !quota.MatchRateLimitRule(rule, userID, path) {
-			continue
-		}
-		if allowed, resetAt := s.RateLimits.Allow(rule.ID+"|"+userID, rule.RequestsPerMinute, now); !allowed {
-			return true, resetAt
+		if quota.MatchRateLimitRule(rule, userID, path) {
+			rates = append(rates, quota.Rate{Key: rule.ID + "|" + userID, RPM: rule.RequestsPerMinute})
 		}
 	}
-	return false, time.Time{}
+	allowed, resetAt := s.RateLimits.AllowAll(rates, time.Now())
+	return !allowed, resetAt
 }
 
 // streamExceededLimit re-evaluates quotas mid-stream for hard-kill rules only.
@@ -2780,12 +3059,15 @@ func (s *Server) rateLimitExceeded(ctx context.Context, userID, path string) (bo
 // (speech.audio.done carries exact counts), so the re-check still cuts the
 // stream for consumption recorded by OTHER requests but never on invented
 // tokens.
-func (s *Server) streamExceededLimit(ctx context.Context, event *store.UsageEvent, collector adapter.StreamCollector, relayedBytes int64, subject quota.Subject, rates usage.Rates) *quota.Status {
-	u := collector.Usage()
+//
+// running is the stream's streamMeter: an early count (Anthropic's first
+// event) has the text streamed since added to it.
+func (s *Server) streamExceededLimit(ctx context.Context, event *store.UsageEvent, running interface{ Usage() adapter.Usage }, relayedBytes int64, subject quota.Subject, rates usage.Rates) *quota.Status {
+	u := running.Usage()
 	if !u.Reported && !u.CostReported {
 		u.TokensIn, u.TokensOut, u.TokensCached = 0, 0, 0
 		if usage.ByteEstimatable(event.Modality) {
-			u.TokensIn = usage.EstimateTokensFromBytes(event.RequestBytes)
+			u.TokensIn = usage.EstimateTokensFromBytes(estimatedPromptBytes(event))
 			u.TokensOut = usage.EstimateTokensFromBytes(relayedBytes)
 		}
 	}
@@ -2796,10 +3078,14 @@ func (s *Server) streamExceededLimit(ctx context.Context, event *store.UsageEven
 		if u.CostReported {
 			pendingCost = u.CostNano
 		} else {
-			pendingCost = usage.ComputeCostAll(usage.TokenCounts{
+			// Priced like the final bill (long-prompt prices, tiers).
+			pendingCost = usage.TokenPrice(usage.TokenCounts{
 				In: u.TokensIn, Out: u.TokensOut, Cached: u.TokensCached,
 				CacheWrite5m: u.TokensCacheWrite5m, CacheWrite1h: u.TokensCacheWrite1h,
+				Conditions: billingConditions(event.BillingConditions, u.BillingConditions),
 			}, rates)
+			perRequest, _, _ := requestPrice(event, rates)
+			pendingCost += perRequest
 		}
 	}
 	pending := quota.Delta{
@@ -2848,7 +3134,7 @@ func (s *Server) writeStreamQuotaError(w http.ResponseWriter, flusher http.Flush
 		s.Logger.Warn("encode stream quota error frame", "error", err.Error(), "request_id", requestID)
 		return
 	}
-	if _, err := w.Write(append(append([]byte("data: "), payload...), '\n', '\n')); err != nil {
+	if err := writeStreamError(w, payload); err != nil {
 		return // client already gone; nothing left to tell it
 	}
 	if flusher != nil {
@@ -2889,7 +3175,7 @@ func (s *Server) writeStreamCapError(w http.ResponseWriter, flusher http.Flusher
 		s.Logger.Warn("encode stream cap error frame", "error", err.Error(), "request_id", requestID)
 		return
 	}
-	if _, err := w.Write(append(append([]byte("data: "), payload...), '\n', '\n')); err != nil {
+	if err := writeStreamError(w, payload); err != nil {
 		return // client already gone; nothing left to tell it
 	}
 	if flusher != nil {
@@ -2909,7 +3195,7 @@ func (s *Server) writeStreamInterruptedError(w http.ResponseWriter, flusher http
 		s.Logger.Warn("encode stream interrupted error frame", "error", err.Error(), "request_id", requestID)
 		return
 	}
-	if _, err := w.Write(append(append([]byte("data: "), payload...), '\n', '\n')); err != nil {
+	if err := writeStreamError(w, payload); err != nil {
 		return
 	}
 	if flusher != nil {
@@ -2929,7 +3215,7 @@ func (s *Server) writeStreamShutdownError(w http.ResponseWriter, flusher http.Fl
 		s.Logger.Warn("encode stream shutdown error frame", "error", err.Error(), "request_id", requestID)
 		return
 	}
-	if _, err := w.Write(append(append([]byte("data: "), payload...), '\n', '\n')); err != nil {
+	if err := writeStreamError(w, payload); err != nil {
 		return
 	}
 	if flusher != nil {
@@ -2965,7 +3251,7 @@ func (s *Server) writeStreamTranslateError(w http.ResponseWriter, flusher http.F
 		s.Logger.Warn("encode stream translate error frame", "error", err.Error(), "request_id", requestID)
 		return
 	}
-	if _, err := w.Write(append(append([]byte("data: "), payload...), '\n', '\n')); err != nil {
+	if err := writeStreamError(w, payload); err != nil {
 		return
 	}
 	if flusher != nil {
@@ -2984,7 +3270,34 @@ func (s *Server) recordEvent(ctx context.Context, event *store.UsageEvent, subje
 	// counts what was made) is written, so the two never both miss.
 	holdRef := event.QuotaHoldRef
 	event.QuotaHoldRef = ""
-	s.writeUsage(ctx, event, "write usage event", func(bg context.Context) {
+	counted := s.Quota != nil && (subject.UserID != "" || subject.ServiceTokenID != "")
+	modelID := ""
+	if model != nil {
+		modelID = model.ID
+	}
+	requests := int64(1)
+	if event.ChatSubcall {
+		requests = 0 // counted once, on the reply's first call
+	}
+	used := quota.Delta{
+		TokensIn: event.TokensIn, TokensOut: event.TokensOut, CostNano: event.CostNano, Requests: requests,
+		Media: mediaDelta(event),
+	}
+	if event.CreatedAt.IsZero() {
+		event.CreatedAt = time.Now().UTC()
+	}
+	s.writeUsageWith(ctx, event, "write usage event", func(bg context.Context) {
+		if !counted {
+			return
+		}
+		// The quota counters go into the event's own transaction, so a
+		// counter rebuilt from the log at the same moment is never off by
+		// this request. If the rules cannot be read, Recorded repairs it.
+		var err error
+		if event.Ledger, err = s.Quota.LedgerAdds(bg, subject, modelID, used, event.CreatedAt, event.ManagedModelID, event.ServedManagedModelID); err != nil {
+			s.Logger.WarnContext(bg, "read quota rules for a usage event", "error", err.Error(), "request_id", event.RequestID)
+		}
+	}, func(bg context.Context) {
 		// In performance mode this span includes the time queued for the batch.
 		trace.Child("db.usage_event.insert", telemetry.SpanKindInternal, writeStart, time.Now())
 		event.RunAfterInsert(bg)
@@ -2996,29 +3309,22 @@ func (s *Server) recordEvent(ctx context.Context, event *store.UsageEvent, subje
 				s.Logger.WarnContext(bg, "release media quota hold (it expires on its own)", "error", err.Error(), "request_id", event.RequestID)
 			}
 		}
-		if subject.UserID == "" && subject.ServiceTokenID == "" {
+		if !counted {
 			return
 		}
-		modelID := ""
-		if model != nil {
-			modelID = model.ID
-		}
-		requests := int64(1)
-		if event.ChatSubcall {
-			requests = 0 // counted once, on the reply's first call
-		}
-		if err := s.Quota.Record(bg, subject, modelID, quota.Delta{
-			TokensIn: event.TokensIn, TokensOut: event.TokensOut, CostNano: event.CostNano, Requests: requests,
-			Media: mediaDelta(event),
-		}, event.ManagedModelID, event.ServedManagedModelID); err != nil {
+		if err := s.Quota.Recorded(bg, subject, modelID, used, event.Ledger, event.ManagedModelID, event.ServedManagedModelID); err != nil {
 			s.Logger.ErrorContext(bg, "record quota consumption", "error", err.Error(), "request_id", event.RequestID)
 		}
 	})
 }
 
 func (s *Server) observeProxyMetrics(event *store.UsageEvent, upstreamName string, started time.Time) {
+	if started.IsZero() { // a conversation: its length is not a latency
+		s.Metrics.CountGateway("/v1/*", event.Modality, upstreamName, event.HTTPMethod, event.HTTPStatus)
+	} else {
+		s.Metrics.ObserveGateway("/v1/*", event.Modality, upstreamName, event.HTTPMethod, event.HTTPStatus, time.Since(started))
+	}
 	statusClass := telemetry.StatusClass(event.HTTPStatus)
-	s.Metrics.ObserveGateway("/v1/*", event.Modality, upstreamName, event.HTTPMethod, event.HTTPStatus, time.Since(started))
 	s.Metrics.ModelRequestsTotal.WithLabelValues(event.ModelName, event.Modality, upstreamName, statusClass).Inc()
 	s.Metrics.TokensIn.WithLabelValues(event.ModelName, event.Modality, upstreamName).Add(float64(event.TokensIn))
 	s.Metrics.TokensOut.WithLabelValues(event.ModelName, event.Modality, upstreamName).Add(float64(event.TokensOut))
@@ -3044,6 +3350,22 @@ func (s *Server) rejectProxy(w http.ResponseWriter, r *http.Request, apiErr *API
 // rejectProxyEvent answers a refused request and still records the attempt, so
 // blocked traffic is visible in analytics and audit.
 func (s *Server) rejectProxyEvent(w http.ResponseWriter, r *http.Request, apiErr *APIError, event *store.UsageEvent, started time.Time) {
+	s.answerRejected(w, r, apiErr, event, started)
+	event.Refused = true
+	s.writeUsage(r.Context(), event, "write rejected usage event", func(bg context.Context) {
+		event.RunAfterInsert(bg)
+		s.finishCapture(bg, event)
+	})
+}
+
+// failProxyEvent answers a request whose provider could not be reached or
+// broke off. Unlike a refusal it was sent on, so it uses request quotas.
+func (s *Server) failProxyEvent(w http.ResponseWriter, r *http.Request, apiErr *APIError, event *store.UsageEvent, started time.Time, subject quota.Subject, model *store.Model) {
+	s.answerRejected(w, r, apiErr, event, started)
+	s.recordEvent(r.Context(), event, subject, model, nil)
+}
+
+func (s *Server) answerRejected(w http.ResponseWriter, r *http.Request, apiErr *APIError, event *store.UsageEvent, started time.Time) {
 	// A failure caused only by the caller stopping (a Chat reply stopped,
 	// a client that hung up) is recorded as stopped (499), not as a 5xx.
 	apiErr = stoppedInstead(r.Context(), apiErr)
@@ -3064,11 +3386,26 @@ func (s *Server) rejectProxyEvent(w http.ResponseWriter, r *http.Request, apiErr
 	// troubleshooting capture (which runs after the insert) sees the
 	// response the client actually received.
 	WriteError(w, r, apiErr)
+}
 
-	s.writeUsage(r.Context(), event, "write rejected usage event", func(bg context.Context) {
-		event.RunAfterInsert(bg)
-		s.finishCapture(bg, event)
-	})
+// recordCrashedRequest writes the usage event of a request whose handling
+// panicked, unless it was written before the panic. The status stays what the
+// client saw when a response had already begun.
+func (s *Server) recordCrashedRequest(r *http.Request, event *store.UsageEvent, started time.Time) {
+	if event.WriteQueued {
+		return
+	}
+	if event.HTTPStatus == 0 {
+		event.HTTPStatus = http.StatusInternalServerError
+	}
+	event.ErrorCode = CodeServerError
+	event.LatencyMs = int(time.Since(started).Milliseconds())
+	event.Refused = true // Janus failed, not the provider: nobody's quota pays
+	if event.AccountingMode == "" {
+		event.AccountingMode = usage.AccountingNone
+	}
+	s.Metrics.ObserveGateway("/v1/*", event.Modality, "", r.Method, event.HTTPStatus, time.Since(started))
+	s.writeUsage(r.Context(), event, "write usage event of a crashed request", event.RunAfterInsert)
 }
 
 // handleProxyModels answers GET /v1/models in the OpenAI list shape, filtered
@@ -3347,10 +3684,13 @@ func countJSONImageParts(body []byte) int {
 	return count
 }
 
+// copyResponseHeaders relays the upstream's headers. Its cookies stay behind:
+// the browser would file them under Janus's own address.
 func copyResponseHeaders(w http.ResponseWriter, src http.Header) {
+	hop := adapter.HopHeaders(src)
 	for key, values := range src {
-		switch strings.ToLower(key) {
-		case "content-length", "connection", "transfer-encoding", "content-encoding":
+		switch lower := strings.ToLower(key); {
+		case hop[lower], lower == "content-length", lower == "content-encoding", lower == "set-cookie":
 			continue
 		}
 		for _, v := range values {
@@ -3402,6 +3742,10 @@ func truncate(v string, n int) string {
 	}
 	return v[:n]
 }
+
+// FormatQuotaAmount renders a stored quota figure for people: dollars for a
+// spend, minutes for a time, a plain count otherwise.
+func FormatQuotaAmount(metric string, v int64) string { return formatLimit(metric, v) }
 
 func formatLimit(metric string, limit int64) string {
 	if store.IsCostMetric(metric) {

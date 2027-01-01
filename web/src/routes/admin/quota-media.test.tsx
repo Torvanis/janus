@@ -130,7 +130,8 @@ describe('media quotas', () => {
     expect(limit.value).toBe('30');
     await user.clear(limit);
     await user.type(limit, '2.5');
-    await user.selectOptions(within(dialog).getAllByRole('combobox')[1] as HTMLElement, 'u-1');
+    await user.type(within(dialog).getByRole('combobox', { name: 'Person' }), 'ada');
+    await user.click(await within(dialog).findByRole('option', { name: /Ada/ }));
     await user.click(within(dialog).getByRole('button', { name: 'Create quota' }));
     expect(mocked.post).toHaveBeenCalledWith(
       '/api/v1/admin/quotas',

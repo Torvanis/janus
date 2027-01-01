@@ -26,6 +26,11 @@ export interface PriceUnit {
   conditions: readonly ConditionName[];
   /** The PATCH field for the unconditional rate (the five token rates only). */
   ratePatch?: RatePatchField;
+  /**
+   * Janus sends no request that is billed by this unit, so the builder does
+   * not offer it. A price that is there is shown and can be changed.
+   */
+  unused?: true;
 }
 
 const TOKEN_DIRECTIONS: readonly [string, string][] = [
@@ -76,7 +81,8 @@ export const PRICE_UNITS: readonly PriceUnit[] = [
   { base: 'price_video_second_nanousd', per: 'per second of video', conditions: ['resolution', 'audio'] },
   { base: 'price_audio_minute_nanousd', per: 'per minute of audio', conditions: [] },
   { base: 'price_mchar_nanousd', per: 'per 1M characters', conditions: [] },
-  { base: 'price_kpage_nanousd', per: 'per 1,000 pages', conditions: [] },
+  // Text recognition (OCR) of documents, which Janus has no endpoint for.
+  { base: 'price_kpage_nanousd', per: 'per 1,000 pages', conditions: [], unused: true },
   { base: 'price_request_nanousd', per: 'per request', conditions: [] },
   { base: 'price_item_nanousd', per: 'per generated item', conditions: [] },
   { base: 'price_audio_second_nanousd', per: 'per second of audio', conditions: [] },
@@ -258,8 +264,15 @@ const RELEVANT: Record<string, readonly string[]> = {
   tts: ['price_mchar_nanousd', 'rate_in_nanousd', 'rate_out_nanousd', 'price_request_nanousd'],
   stt: ['price_audio_minute_nanousd', 'rate_in_nanousd', 'rate_out_nanousd', 'price_request_nanousd'],
   music: ['price_item_nanousd', 'price_audio_second_nanousd', 'price_request_nanousd'],
-  realtime: [...TOKENS, 'rate_in_audio_nanousd', 'rate_out_audio_nanousd', 'price_audio_minute_nanousd', 'price_hour_nanousd'],
-  ocr: ['price_kpage_nanousd', 'rate_in_nanousd', 'rate_out_nanousd', 'price_request_nanousd'],
+  realtime: [
+    ...TOKENS,
+    'rate_in_audio_nanousd',
+    'rate_out_audio_nanousd',
+    'price_audio_minute_nanousd',
+    'price_hour_nanousd',
+    'price_item_nanousd',
+  ],
+  ocr: ['rate_in_nanousd', 'rate_out_nanousd', 'price_request_nanousd'],
   search: [...TOKENS, 'price_ksearch_nanousd', 'price_request_nanousd'],
 };
 

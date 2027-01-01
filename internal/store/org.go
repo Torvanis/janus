@@ -100,7 +100,7 @@ func (s *Store) DeleteGroup(ctx context.Context, id string) error {
 			return err
 		}
 		if fromIDP != 0 {
-			return errors.New("cannot delete an IdP-managed group")
+			return &ValidationError{Field: "id", Message: "Groups mirrored from the identity provider are read-only. Change them in the identity provider"}
 		}
 		if err := s.SetGroupMembers(ctx, id, nil); err != nil {
 			return err
@@ -210,6 +210,21 @@ func (s *Store) GroupNamesForUser(ctx context.Context, userID string) ([]string,
 		out = append(out, n)
 	}
 	return out, rows.Err()
+}
+
+// GroupNamesByUser is GroupNamesForUser for a page of people in one read.
+// People in no group are absent.
+func (s *Store) GroupNamesByUser(ctx context.Context, userIDs []string) (map[string][]string, error) {
+	out := map[string][]string{}
+	err := s.scanIn(ctx, userIDs, func(scan func(...any) error) error {
+		var id, name string
+		if err := scan(&id, &name); err != nil {
+			return fmt.Errorf("scan group name: %w", err)
+		}
+		out[id] = append(out[id], name)
+		return nil
+	}, `SELECT m.user_id, g.name FROM user_group g JOIN group_member m ON m.group_id = g.id WHERE m.user_id IN (`, ` ORDER BY g.name`)
+	return out, err
 }
 
 // --- Teams ------------------------------------------------------------------
@@ -646,6 +661,9 @@ func (s *Store) UpdateUserAndTeams(ctx context.Context, userID, role string, act
 		if _, err := tx.UserByID(ctx, userID); err != nil {
 			return err
 		}
+		if err := tx.keepOneAdmin(ctx, userID, role, active); err != nil {
+			return err
+		}
 		if teamIDs != nil {
 			for _, id := range *teamIDs {
 				if err := tx.activeTeam(ctx, id); err != nil {
@@ -844,6 +862,20 @@ func (s *Store) TeamsForUser(ctx context.Context, userID string) ([]*Team, error
 		}
 	}
 	return out, nil
+}
+
+// AllTeamMemberIDs is TeamMemberIDs for every team in one read.
+func (s *Store) AllTeamMemberIDs(ctx context.Context) (map[string][]string, error) {
+	out := map[string][]string{}
+	err := s.scanAll(ctx, func(scan func(...any) error) error {
+		var team, user string
+		if err := scan(&team, &user); err != nil {
+			return fmt.Errorf("scan team member: %w", err)
+		}
+		out[team] = append(out[team], user)
+		return nil
+	}, `SELECT team_id, user_id FROM team_member`)
+	return out, err
 }
 
 // TeamMemberIDs lists the user ids in a team.

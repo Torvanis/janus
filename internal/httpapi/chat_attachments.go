@@ -234,14 +234,14 @@ func (s *Server) handleChatUpload(w http.ResponseWriter, r *http.Request) {
 	if res.Kind == chatfile.KindDocument {
 		textKey := chatAttachmentKey(user.ID, id, "text")
 		if err := st.Put(ctx, textKey, []byte(res.Text), "text/plain; charset=utf-8"); err != nil {
-			s.chatDeleteBlobs(ctx, a.StorageRef)
+			_ = s.chatDeleteBlobs(ctx, a.StorageRef)
 			s.chatStoreError(w, r, err, limit)
 			return
 		}
 		a.TextRef = blobstore.Ref(st.Kind(), textKey)
 	}
 	if err := s.Store.InsertChatAttachment(ctx, a); err != nil {
-		s.chatDeleteBlobs(ctx, a.StorageRef, a.TextRef)
+		_ = s.chatDeleteBlobs(ctx, a.StorageRef, a.TextRef)
 		WriteError(w, r, err)
 		return
 	}
@@ -329,7 +329,13 @@ func (s *Server) handleChatAttachmentDelete(w http.ResponseWriter, r *http.Reque
 		WriteError(w, r, ErrConflict("That file was already sent with a message. Delete the conversation to remove it."))
 		return
 	}
-	s.chatDeleteBlobs(ctx, a.StorageRef, a.TextRef)
+	if failed := s.chatDeleteBlobs(ctx, a.StorageRef, a.TextRef); len(failed) > 0 {
+		// Remember the object, or nothing would ever remove it.
+		a.Status, a.CreatedAt = store.ChatAttachmentDeleting, time.Time{}
+		if err := s.Store.InsertChatAttachment(context.WithoutCancel(ctx), a); err != nil {
+			s.Logger.Warn("chat attachment: keep a file to delete later", "error", err.Error(), "attachment_id", a.ID)
+		}
+	}
 	w.WriteHeader(http.StatusNoContent)
 }
 
@@ -346,9 +352,9 @@ func (s *Server) chatReadBlob(ctx context.Context, ref string) ([]byte, error) {
 	return st.Get(ctx, key)
 }
 
-// chatDeleteBlobs removes objects best effort; failures are logged (an
-// orphaned object is encrypted and harmless, a failed chat delete is not).
-func (s *Server) chatDeleteBlobs(ctx context.Context, refs ...string) {
+// chatDeleteBlobs removes objects. Failures are logged, and returned as the
+// set of refs still in storage.
+func (s *Server) chatDeleteBlobs(ctx context.Context, refs ...string) (failed map[string]bool) {
 	bg, cancel := context.WithTimeout(context.WithoutCancel(ctx), 30*time.Second)
 	defer cancel()
 	for _, ref := range refs {
@@ -365,23 +371,29 @@ func (s *Server) chatDeleteBlobs(ctx context.Context, refs ...string) {
 		}
 		if err != nil {
 			s.Logger.Warn("chat attachment: delete object", "error", err.Error(), "ref", ref)
+			if failed == nil {
+				failed = map[string]bool{}
+			}
+			failed[ref] = true
 		}
 	}
+	return failed
 }
 
 // chatDeleteAttachments removes rows and their objects. Several rows can
 // share objects (a file re-sent on an edited branch), so refs are deduped
 // and only deleted once no surviving row uses them — callers pass every row
-// of the conversation at once.
-func (s *Server) chatDeleteAttachments(ctx context.Context, atts []*store.ChatAttachment) {
+// of the conversation at once. A row whose object could not be deleted stays,
+// out of everyone's sight, for a later sweep (DetachChatAttachments): it is
+// the only record of where the object is. An error means rows are left as
+// they were, so the caller must not delete them.
+func (s *Server) chatDeleteAttachments(ctx context.Context, atts []*store.ChatAttachment) error {
 	if len(atts) == 0 {
-		return
+		return nil
 	}
 	seen := map[string]bool{}
 	var refs []string
-	ids := make([]string, 0, len(atts))
 	for _, a := range atts {
-		ids = append(ids, a.ID)
 		for _, ref := range []string{a.StorageRef, a.TextRef} {
 			if ref != "" && !seen[ref] {
 				seen[ref] = true
@@ -389,25 +401,49 @@ func (s *Server) chatDeleteAttachments(ctx context.Context, atts []*store.ChatAt
 			}
 		}
 	}
-	s.chatDeleteBlobs(ctx, refs...)
+	failed := s.chatDeleteBlobs(ctx, refs...)
+	var gone, kept []string
+	for _, a := range atts {
+		if failed[a.StorageRef] || failed[a.TextRef] {
+			kept = append(kept, a.ID)
+		} else {
+			gone = append(gone, a.ID)
+		}
+	}
 	bg, cancel := context.WithTimeout(context.WithoutCancel(ctx), 10*time.Second)
 	defer cancel()
-	if err := s.Store.DeleteChatAttachmentRows(bg, ids); err != nil {
-		s.Logger.Warn("chat attachment: delete rows", "error", err.Error())
+	if err := s.Store.DetachChatAttachments(bg, kept); err != nil {
+		return err
 	}
+	return s.Store.DeleteChatAttachmentRows(bg, gone)
 }
 
-// chatSweepAttachments purges uploads never sent with a message.
+// chatSweepAttachments purges uploads never sent with a message, and tries
+// again to delete files whose deletion failed before.
 func (s *Server) chatSweepAttachments(ctx context.Context) {
 	stale, err := s.Store.StaleUnboundChatAttachments(ctx, time.Now().Add(-chatUnboundTTL), chatSweepBatch)
+	if err == nil {
+		err = s.chatDeleteAttachments(ctx, stale)
+	}
 	if err != nil {
 		s.Logger.Warn("sweep chat attachments", "error", err.Error())
 		return
 	}
 	if len(stale) > 0 {
-		s.chatDeleteAttachments(ctx, stale)
 		s.Logger.Info("purged unsent chat attachments", "count", len(stale))
 	}
+}
+
+// chatPurge removes one conversation for good: its files, then its rows.
+func (s *Server) chatPurge(ctx context.Context, c *store.ChatConversation) error {
+	atts, err := s.Store.ChatAttachmentsForConversation(ctx, c.UserID, c.ID)
+	if err != nil {
+		return err
+	}
+	if err := s.chatDeleteAttachments(ctx, atts); err != nil {
+		return err
+	}
+	return s.Store.PurgeChatConversation(ctx, c.UserID, c.ID)
 }
 
 // --- send-time binding ----------------------------------------------------------
@@ -535,7 +571,7 @@ func (s *Server) chatModelTakesInput(ctx context.Context, user *store.User, mode
 		takes, known := s.planCapabilityProfile(ctx, user, model).Bool(key)
 		return known && takes
 	}
-	resolved, err := s.Store.ResolveModelForRequest(ctx, model)
+	resolved, err := s.cachedResolveModel(ctx, model)
 	if err != nil || resolved.Model == nil {
 		return false
 	}
@@ -550,7 +586,7 @@ func (s *Server) chatModelRefusesTools(ctx context.Context, user *store.User, mo
 		takes, known := s.planCapabilityProfile(ctx, user, model).Bool(adapter.CapTools)
 		return known && !takes
 	}
-	resolved, err := s.Store.ResolveModelForRequest(ctx, model)
+	resolved, err := s.cachedResolveModel(ctx, model)
 	if err != nil || resolved.Model == nil {
 		return false
 	}
@@ -729,9 +765,9 @@ func (b *chatHistoryBuild) inlineImages(ctx context.Context, history []chatWireM
 				budget -= cost
 				enc := base64.StdEncoding.EncodeToString(data)
 				if m.Kind == store.ChatAttachmentVideo {
-					parts[j] = chatPart{Type: "video_url", Video: &chatPartVideo{URL: "data:" + m.MIME + ";base64," + enc}}
+					parts[j] = chatPart{Type: "video_url", est: parts[j].est, Video: &chatPartVideo{URL: "data:" + m.MIME + ";base64," + enc}}
 				} else {
-					parts[j] = chatPart{Type: "input_audio", Audio: &chatPartAudio{Data: enc, Format: chatAudioFormat(m.MIME)}}
+					parts[j] = chatPart{Type: "input_audio", est: parts[j].est, Audio: &chatPartAudio{Data: enc, Format: chatAudioFormat(m.MIME)}}
 				}
 				continue
 			}

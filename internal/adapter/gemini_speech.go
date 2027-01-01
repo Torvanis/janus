@@ -4,9 +4,12 @@ import (
 	"encoding/base64"
 	"encoding/binary"
 	"encoding/json"
+	"errors"
 	"fmt"
+	"maps"
 	"math"
 	"net/http"
+	"slices"
 	"strconv"
 	"strings"
 	"sync/atomic"
@@ -80,6 +83,11 @@ var geminiVoices = map[string]string{
 	"verse":   "Umbriel",
 }
 
+// GeminiSpeechVoices are the prebuilt voices in that table, by name.
+func GeminiSpeechVoices() []string {
+	return slices.Sorted(maps.Values(geminiVoices))
+}
+
 // RequestError is a caller's mistake an adapter finds while translating a
 // request: the gateway answers 400 with this message, not "upstream
 // unavailable".
@@ -89,6 +97,17 @@ type RequestError struct {
 }
 
 func (e *RequestError) Error() string { return e.Message }
+
+// callerError turns an error found while translating a caller's request into
+// a RequestError naming the field at fault. An error that already is one
+// keeps its own field.
+func callerError(param string, err error) error {
+	var known *RequestError
+	if err == nil || errors.As(err, &known) {
+		return err
+	}
+	return &RequestError{Param: param, Message: strings.TrimSuffix(err.Error(), ".") + "."}
+}
 
 // ReplyError is a provider answer that arrived with a success status but
 // holds nothing to return. Refused is true when the provider's content

@@ -366,7 +366,8 @@ func (s *Server) handleLeadDeleteQuota(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	s.invalidateQuotaRules()
-	s.audit(r, "quota_deleted", "quota", existing.ID,
-		map[string]any{"id": existing.ID, "via": "team_lead_delegation"}, nil)
+	removed := deletedQuotaAudit(existing)
+	removed["via"] = "team_lead_delegation"
+	s.audit(r, "quota_deleted", "quota", existing.ID, removed, nil)
 	WriteJSON(w, http.StatusOK, map[string]any{"id": existing.ID, "deleted": true})
 }

@@ -2,6 +2,7 @@ package store
 
 import (
 	"context"
+	"encoding/json"
 	"fmt"
 	"github.com/torvanis/janus/internal/reporting"
 	"math"
@@ -25,6 +26,9 @@ func (s *Store) reportAnalysis(ctx context.Context, r *reporting.Result, src rep
 	}
 	counts := map[string]*float64{"priced_requests": reportNumber(q.priced), "known_free_requests": reportNumber(q.knownFree), "unpriced_requests": reportNumber(q.unpriced), "disabled_cost_requests": reportNumber(q.disabled), "unknown_cost_requests": reportNumber(q.costUnknown)}
 	r.Sections = append(r.Sections, reportStatSection("cost_coverage", "Recorded cost confidence", counts, "Cost totals sum original integer nanodollar records, including legacy history. Missing price confidence does not erase recorded spend; zero recorded cost is not evidence that a request was free."))
+	if err := reportClassifierRuns(ctx, r, src); err != nil {
+		return err
+	}
 	families := d.Sections
 	if len(families) == 0 && d.Template != "" {
 		families = []string{d.Template}
@@ -370,17 +374,29 @@ func (s *Store) reportQuotas(ctx context.Context, r *reporting.Result, src repor
 				return fmt.Errorf("too many quota windows; select a shorter period")
 			}
 			limit := float64(q.Limit)
-			if q.Metric == MetricCostUSD {
-				limit /= 1e9
+			unit := 1.0
+			switch {
+			case IsCostMetric(q.Metric):
+				unit = 1e9 // nano-USD
+			case IsTimeMetric(q.Metric):
+				unit = 60 // seconds, set and shown in minutes
 			}
+			limit /= unit
 			values := map[string]*float64{"limit": reportNumber(limit), "observed": nil, "utilization": nil}
 			complete := !ws.Before(r.Start) && !we.After(r.End) && !ws.Before(v.EffectiveFrom) && (v.EffectiveTo.IsZero() || !we.After(v.EffectiveTo)) && !ws.Before(retained) && len(r.Definition.Filters) == 0 && r.Definition.GroupMode != "current"
-			if complete {
+			if complete && (IsMediaMetric(q.Metric) || q.Metric == MetricRequests) {
+				used, err := s.reportLogQuotaUsage(ctx, q, ws, we, r.DataCutoff)
+				if err != nil {
+					return err
+				}
+				values["observed"] = reportNumber(used / unit)
+				values["utilization"] = reportRatio(used/unit, limit)
+			} else if complete {
 				w, err := src.window(ctx, ws, we, q.SubjectType, q.SubjectID, q.ModelID)
 				if err != nil {
 					return err
 				}
-				value := w.metrics([]string{q.Metric})[q.Metric]
+				value := reportQuotaObserved(w, q.Metric)
 				values["observed"] = value
 				if value != nil {
 					values["utilization"] = reportRatio(*value, limit)
@@ -402,6 +418,66 @@ func (s *Store) reportQuotas(ctx context.Context, r *reporting.Result, src repor
 		r.Sections = append(r.Sections, section)
 	}
 	return nil
+}
+
+// reportQuotaObserved is what a quota counts in a window: a token quota leaves
+// out the tokens of classifier runs, as the quota engine does.
+func reportQuotaObserved(w reportWindow, metric string) *float64 {
+	runs := map[string]string{MetricTokensIn: reportRunTokensIn, MetricTokensOut: reportRunTokensOut}[metric]
+	if runs == "" {
+		return w.metrics([]string{metric})[metric]
+	}
+	v := w.metrics([]string{metric, runs})
+	if v[metric] == nil || v[runs] == nil {
+		return v[metric]
+	}
+	return reportNumber(*v[metric] - *v[runs])
+}
+
+// reportLogQuotaUsage is what a media or request quota counts in [from, to),
+// from the request log, with the subject recorded on each request: the images,
+// video, sound or transcription of its subject and model, or the requests
+// without the refused ones and the further calls of a Chat reply (the hourly
+// report table does not tell those apart).
+func (s *Store) reportLogQuotaUsage(ctx context.Context, q Quota, from, to, cutoff time.Time) (float64, error) {
+	expr, kind, ok := quotaMetricSQL(q.Metric)
+	if !ok {
+		return 0, fmt.Errorf("unsupported quota metric %q", q.Metric)
+	}
+	if !cutoff.IsZero() && cutoff.Before(to) {
+		to = cutoff
+	}
+	where, args := `created_at >= ? AND created_at < ?`, []any{FormatTime(from), FormatTime(to)}
+	if kind != "" {
+		where, args = where+` AND media_kind = ?`, append(args, kind)
+	}
+	switch q.SubjectType {
+	case "organization", "all":
+	case "user":
+		where, args = where+` AND user_id = ?`, append(args, q.SubjectID)
+	case "service_token":
+		where, args = where+` AND service_token_id = ?`, append(args, q.SubjectID)
+	case "team":
+		c, a := s.reportTeamAnyCol("team_ids", []string{q.SubjectID})
+		where, args = where+` AND `+c, append(args, a...)
+	case "group":
+		quoted, err := json.Marshal(q.SubjectID)
+		if err != nil {
+			return 0, err
+		}
+		where += ` AND EXISTS (SELECT 1 FROM reporting_usage_snapshot f WHERE f.usage_id = usage_event.id AND f.groups_known <> 0 AND ` + s.sqlContains("f.group_ids") + `)`
+		args = append(args, string(quoted))
+	default:
+		where += ` AND 1=0`
+	}
+	if q.ModelID != "" {
+		where, args = where+` AND (model_id = ? OR managed_model_id = ? OR served_managed_model_id = ?)`, append(args, q.ModelID, q.ModelID, q.ModelID)
+	}
+	var used int64
+	if err := s.queryRow(ctx, `SELECT `+expr+` FROM usage_event WHERE `+where, args...).Scan(&used); err != nil {
+		return 0, fmt.Errorf("sum quota usage: %w", err)
+	}
+	return float64(used), nil
 }
 func (s *Store) reportRetention(ctx context.Context) (time.Time, error) {
 	rows, err := s.query(ctx, `SELECT started_at FROM reporting_coverage WHERE key='retention_before'`)

@@ -19,7 +19,7 @@ replica or mount its database into multiple writers.
 Build the Dockerfile, push the resulting image to a registry your cluster can
 access, and replace the `image:` value in `deploy/kubernetes.yaml` with that
 image (preferably pinned by digest) before applying it. The template references the
-public image `ghcr.io/torvanis/janus:2026.12.3`; alternatively build and push
+public image `ghcr.io/torvanis/janus:2027.1.1`; alternatively build and push
 your own image from this checkout.
 
 Requires a default StorageClass supporting filesystem volumes and `fsGroup`,
@@ -41,7 +41,8 @@ Keep the generated env file private and backed up; never commit it. Complete the
 first-administrator form at <http://127.0.0.1:8080>. `Recreate` prevents overlapping
 SQLite writers during upgrades. For remote access, configure your own HTTPS
 Ingress/reverse proxy and set `JANUS_PUBLIC_URL` to its HTTPS origin and
-`JANUS_COOKIE_SECURE=true`. Set trusted proxy CIDRs deliberately, not globally.
+`JANUS_COOKIE_SECURE=true`. Set trusted proxy CIDRs deliberately, not globally, and
+list every proxy between the caller and Janus.
 Use a secret-provided `JANUS_DATABASE_URL` for PostgreSQL and remove the SQLite
 volume only after a separately planned data migration. Keep the encryption key
 stable across upgrades, replicas, restores, and database migrations.
@@ -53,7 +54,7 @@ has no Python dependency. Prebuilt Linux amd64/arm64 archives, `install.py` and
 `SHA256SUMS` are attached to each GitHub release.
 
 ```sh
-curl -fLO https://github.com/Torvanis/janus/releases/download/v2026.12.3/install.py
+curl -fLO https://github.com/Torvanis/janus/releases/download/v2027.1.1/install.py
 sudo python3 install.py --admin-email you@example.com --hostname ai.example.com
 ```
 
@@ -101,7 +102,7 @@ python3 ~/.local/share/janus/run-local.py --binary ~/.local/bin/janus
 ```
 
 To build the archives and installer locally instead, run `make release` and
-install from `dist/` with `--archive dist/janus_2026.12.3_linux_amd64.tar.gz
+install from `dist/` with `--archive dist/janus_2027.1.1_linux_amd64.tar.gz
 --checksums dist/SHA256SUMS`.
 
 Inspect the installer before running it. Checksums detect

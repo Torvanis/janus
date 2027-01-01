@@ -31,6 +31,8 @@ export interface LookupInputProps {
   /** Resolve ids that arrived from the server to labels for the chips. */
   resolve?: (ids: string[]) => Promise<LookupOption[]>;
   placeholder?: string;
+  /** Shown once something is chosen. Default "Add another…". */
+  chosenPlaceholder?: string;
   /** Allow committing text that matched nothing (free-form ids). Default false. */
   allowFreeText?: boolean;
   /** Milliseconds to wait after the last keystroke before searching. */
@@ -46,6 +48,7 @@ export function LookupInput({
   search,
   resolve,
   placeholder,
+  chosenPlaceholder,
   allowFreeText = false,
   debounceMs = 150,
   onLabels,
@@ -182,7 +185,7 @@ export function LookupInput({
           aria-activedescendant={open && options[highlight] ? `${listId}-${highlight}` : undefined}
           autoComplete="off"
           value={draft}
-          placeholder={value.length === 0 ? (placeholder ?? t('lookup.placeholder')) : t('lookup.addMore')}
+          placeholder={value.length === 0 ? (placeholder ?? t('lookup.placeholder')) : (chosenPlaceholder ?? t('lookup.addMore'))}
           onClick={() => setOpen(true)}
           onBlur={() => {
             if (allowFreeText && draft.trim() && !value.includes(draft.trim())) pick({ id: draft.trim(), label: draft.trim() });
@@ -224,7 +227,8 @@ export function LookupInput({
               if (open && highlight < options.length && options[highlight]) pick(options[highlight]);
               else if (allowFreeText && draft.trim() && !value.includes(draft.trim()))
                 pick({ id: draft.trim(), label: draft.trim() });
-            } else if (e.key === 'Escape') {
+            } else if (e.key === 'Escape' && open) {
+              e.preventDefault(); // used here: a panel around the field stays open
               setOpen(false);
             } else if (e.key === 'Backspace' && draft === '' && value.length > 0) {
               remove(value[value.length - 1]!);

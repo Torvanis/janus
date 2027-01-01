@@ -15,9 +15,16 @@ import (
 	"github.com/torvanis/janus/internal/telemetry"
 )
 
+// tempSQLite is the address of a new database that does not wait for the disk:
+// a test needs nothing to survive a power cut, and on a CI machine whose disk
+// is busy one flush can take longer than store.Open waits.
+func tempSQLite(t *testing.T) string {
+	return "sqlite://" + filepath.Join(t.TempDir(), "janus.db") + "?_pragma=synchronous(0)"
+}
+
 func newPurgeFixture(t *testing.T) (*store.Store, *telemetry.Metrics, *slog.Logger) {
 	t.Helper()
-	db, err := store.Open(context.Background(), "sqlite://"+filepath.Join(t.TempDir(), "janus.db"))
+	db, err := store.Open(context.Background(), tempSQLite(t))
 	if err != nil {
 		t.Fatalf("open store: %v", err)
 	}

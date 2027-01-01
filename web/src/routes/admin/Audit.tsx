@@ -17,6 +17,7 @@ const AUTH_ACTIONS = [
   'sign_in',
   'sign_in_failed',
   'sign_out',
+  'sign_out_everywhere',
   'session_timeout',
   'session_ended_cap',
   'account_locked',

@@ -94,7 +94,7 @@ const (
 	maxSpanPAN   = 19 + 18 // 19 digits with a separator between each
 	maxSpanEmail = 64 + 1 + 63 + 8*64 + 1 + 24
 	maxSpanPhone = 16
-	maxSpanNPI   = 10
+	maxSpanNPI   = 10 + LabelReach + maxNPILabel // with a label behind it
 	maxSpanSSN   = 11
 )
 
@@ -116,9 +116,13 @@ func (d *PIIDetector) MaxSpan() int {
 }
 
 // Detect returns every PII match in text, ordered by offset.
-func (d *PIIDetector) Detect(text string) []Match {
+func (d *PIIDetector) Detect(text string) []Match { return d.DetectIn(text, Around{}) }
+
+// DetectIn is Detect for a text that is part of something longer. What stands
+// around it only says what a number in it is; nothing is reported there.
+func (d *PIIDetector) DetectIn(text string, around Around) []Match {
 	var out []Match
-	add := func(class PIIClass, sev Severity, off, length int) {
+	add := func(class PIIClass, sev Severity, off, length, until int) {
 		// Suppress overlaps with higher-priority classes already accepted.
 		for _, m := range out {
 			if off < m.Offset+m.Length && m.Offset < off+length {
@@ -133,6 +137,7 @@ func (d *PIIDetector) Detect(text string) []Match {
 			Length:      length,
 			Text:        text[off : off+length],
 			Replacement: "[REDACTED:" + string(class) + "]",
+			Until:       until,
 		})
 	}
 	for _, class := range allPIIClasses {
@@ -147,7 +152,7 @@ func (d *PIIDetector) Detect(text string) []Match {
 		case ClassSSNUS:
 			d.detectSSN(text, add)
 		case ClassNPI:
-			d.detectNPI(text, add)
+			d.detectNPI(text, around, add)
 		case ClassEmail:
 			d.detectEmail(text, add)
 		case ClassPhone:
@@ -158,21 +163,122 @@ func (d *PIIDetector) Detect(text string) []Match {
 	return out
 }
 
-type addFunc func(class PIIClass, sev Severity, off, length int)
+// addFunc reports a match; until is Match.Until.
+type addFunc func(class PIIClass, sev Severity, off, length, until int)
 
 // ---- PAN -------------------------------------------------------------------
 
 func (d *PIIDetector) detectPAN(text string, add addFunc) {
+	failed := false
 	for _, loc := range rePAN.FindAllStringIndex(text, -1) {
 		span := text[loc[0]:loc[1]]
 		digits := stripSeparators(span)
-		if len(digits) < 13 || len(digits) > 19 {
+		if len(digits) < 13 || len(digits) > 19 || !plausibleIIN(digits) || !Luhn(digits) {
+			failed = true
 			continue
 		}
-		if !plausibleIIN(digits) || !Luhn(digits) {
+		add(ClassPAN, SeverityHigh, loc[0], loc[1]-loc[0], 0)
+	}
+	if failed {
+		d.detectPANBesideNumbers(text, add)
+	}
+}
+
+// digitGroup is a run of digits that is a word of its own. sep is the single
+// space or hyphen that joins it to the group before it, 0 when none does.
+type digitGroup struct {
+	start, end int
+	sep        byte
+}
+
+func (g digitGroup) size() int { return g.end - g.start }
+
+func digitGroups(text string) (out []digitGroup) {
+	for i := 0; i < len(text); {
+		if !isDigitByte(text[i]) {
+			i++
 			continue
 		}
-		add(ClassPAN, SeverityHigh, loc[0], loc[1]-loc[0])
+		g := digitGroup{start: i}
+		for i < len(text) && isDigitByte(text[i]) {
+			i++
+		}
+		g.end = i
+		if (g.start > 0 && isWordByte(text[g.start-1])) || (i < len(text) && isWordByte(text[i])) {
+			continue
+		}
+		if n := len(out); n > 0 && out[n-1].end == g.start-1 && (text[g.start-1] == ' ' || text[g.start-1] == '-') {
+			g.sep = text[g.start-1]
+		}
+		out = append(out, g)
+	}
+	return out
+}
+
+// detectPANBesideNumbers finds a card number that a space or hyphen joins to
+// another number, such as its expiry date ("4111 1111 1111 1111 12/27") or
+// the number of a list item: rePAN takes both for one number, which then
+// fails. One long number in ten passes the checksum, so only what looks like
+// a card counts: digits grouped as on a card (4-4-4-4, 4-6-5, 4-6-4), or in
+// one group with an expiry date behind it, and of a length the issuer uses.
+// A row of four-digit numbers is one or two cards, or it is a table.
+func (d *PIIDetector) detectPANBesideNumbers(text string, add addFunc) {
+	groups := digitGroups(text)
+	try := func(from, to int) {
+		start, end := groups[from].start, groups[to].end
+		if digits := stripSeparators(text[start:end]); issuedLength(digits) && plausibleIIN(digits) && Luhn(digits) {
+			add(ClassPAN, SeverityHigh, start, end-start, 0)
+		}
+	}
+	for i, g := range groups {
+		if g.size() >= 13 && expiryAfter(text, groups[i+1:]) {
+			try(i, i)
+		}
+		if i+2 < len(groups) && g.size() == 4 && groups[i+1].size() == 6 && (groups[i+2].size() == 5 || groups[i+2].size() == 4) &&
+			groups[i+1].sep != 0 && groups[i+1].sep == groups[i+2].sep {
+			try(i, i+2)
+		}
+	}
+	for i := 0; i < len(groups); {
+		last := i
+		for last+1 < len(groups) && groups[i].size() == 4 && groups[last+1].size() == 4 && groups[last+1].sep != 0 && groups[last+1].sep == groups[i+1].sep {
+			last++
+		}
+		if n := last - i + 1; n == 4 || n == 8 {
+			for from := i; from < last; from += 4 {
+				try(from, from+3)
+			}
+		}
+		// The last group may begin a row joined by the other separator.
+		i = max(last, i+1)
+	}
+}
+
+// expiryAfter reports whether the groups after a number are a month and a
+// year, "12/27" or "12-2027".
+func expiryAfter(text string, next []digitGroup) bool {
+	if len(next) < 2 || next[0].sep == 0 || next[0].size() > 2 || next[1].start != next[0].end+1 ||
+		(next[1].size() != 2 && next[1].size() != 4) || (text[next[0].end] != '/' && text[next[0].end] != '-') {
+		return false
+	}
+	month := strings.TrimPrefix(text[next[0].start:next[0].end], "0")
+	return len(month) == 1 && month != "0" || month == "10" || month == "11" || month == "12"
+}
+
+// issuedLength reports whether the issuer the first digits name gives out
+// numbers of this length.
+func issuedLength(digits string) bool {
+	switch n := len(digits); {
+	case n < 13:
+		return false
+	case digits[0] == '4':
+		return n == 13 || n == 16 || n == 19
+	case digits[:2] == "34" || digits[:2] == "37":
+		return n == 15
+	case digits[:2] == "30" || digits[:2] == "36" || digits[:2] == "38":
+		return n == 14
+	default:
+		return n == 16
 	}
 }
 
@@ -289,7 +395,7 @@ func (d *PIIDetector) detectIBAN(text string, add addFunc) {
 		if !IBANValid(candidate) {
 			continue
 		}
-		add(ClassIBAN, SeverityHigh, loc[0], end)
+		add(ClassIBAN, SeverityHigh, loc[0], end, 0)
 	}
 }
 
@@ -340,7 +446,7 @@ func (d *PIIDetector) detectSSN(text string, add addFunc) {
 	for _, loc := range reSSNHyphen.FindAllStringIndex(text, -1) {
 		span := text[loc[0]:loc[1]]
 		if ssnStructureOK(span[0:3], span[4:6], span[7:11]) {
-			add(ClassSSNUS, SeverityHigh, loc[0], loc[1]-loc[0])
+			add(ClassSSNUS, SeverityHigh, loc[0], loc[1]-loc[0], 0)
 		}
 	}
 	if !d.allowBareSSN {
@@ -349,7 +455,7 @@ func (d *PIIDetector) detectSSN(text string, add addFunc) {
 	for _, loc := range reSSNBare.FindAllStringIndex(text, -1) {
 		span := text[loc[0]:loc[1]]
 		if ssnStructureOK(span[0:3], span[3:5], span[5:9]) {
-			add(ClassSSNUS, SeverityHigh, loc[0], loc[1]-loc[0])
+			add(ClassSSNUS, SeverityHigh, loc[0], loc[1]-loc[0], 0)
 		}
 	}
 }
@@ -369,28 +475,33 @@ func ssnStructureOK(area, group, serial string) bool {
 // ---- NPI -------------------------------------------------------------------
 
 // detectNPI reports ten-digit runs that pass Luhn once prefixed with the
-// ISO 7812 health-industry prefix 80840. A bare ten-digit run also looks
-// like an unformatted NANP phone number, so the run is skipped when the
-// surrounding bytes suggest telephone context: a preceding '+', '-', '(' or
-// ')' or a following '-'. Runs the phone detector itself accepts (they
-// contain separators) can never reach here because \b\d{10}\b requires a
-// contiguous run.
-func (d *PIIDetector) detectNPI(text string, add addFunc) {
+// ISO 7812 health-industry prefix 80840 and that a label says are a provider
+// number (npi.go): one number in ten passes the check, and times in seconds
+// are ten digits that begin with 1, as provider numbers do. A run with
+// telephone punctuation beside it is a phone number.
+func (d *PIIDetector) detectNPI(text string, around Around, add addFunc) {
 	for _, loc := range reNPI.FindAllStringIndex(text, -1) {
-		if loc[0] > 0 {
-			switch text[loc[0]-1] {
-			case '+', '-', '(', ')':
-				continue
-			}
-		}
-		if loc[1] < len(text) && text[loc[1]] == '-' {
+		if !npiNumber(text, loc[0], loc[1]) {
 			continue
 		}
-		if !Luhn("80840" + text[loc[0]:loc[1]]) {
-			continue
+		if until, ok := npiLabeled(text, loc[0], loc[1], around); ok {
+			add(ClassNPI, SeverityMedium, loc[0], loc[1]-loc[0], until)
 		}
-		add(ClassNPI, SeverityMedium, loc[0], loc[1]-loc[0])
 	}
+}
+
+// npiNumber reports whether the ten digits at start may be a provider number.
+func npiNumber(text string, start, end int) bool {
+	if start > 0 {
+		switch text[start-1] {
+		case '+', '-', '(', ')':
+			return false
+		}
+	}
+	if end < len(text) && text[end] == '-' {
+		return false
+	}
+	return Luhn("80840" + text[start:end])
 }
 
 // ---- Email -----------------------------------------------------------------
@@ -415,7 +526,7 @@ func (d *PIIDetector) detectEmail(text string, add addFunc) {
 		if bad || isNoReplyLocal(local) {
 			continue
 		}
-		add(ClassEmail, SeverityLow, loc[0], loc[1]-loc[0])
+		add(ClassEmail, SeverityLow, loc[0], loc[1]-loc[0], 0)
 	}
 }
 
@@ -439,14 +550,14 @@ func (d *PIIDetector) detectPhone(text string, add addFunc) {
 		if loc[0] > 0 && isWordByte(text[loc[0]-1]) {
 			continue
 		}
-		add(ClassPhone, SeverityLow, loc[0], loc[1]-loc[0])
+		add(ClassPhone, SeverityLow, loc[0], loc[1]-loc[0], 0)
 	}
 	for _, loc := range rePhoneNANP.FindAllStringIndex(text, -1) {
 		// A "(" form has no \b guard on the left; refuse a preceding digit.
 		if loc[0] > 0 && text[loc[0]] == '(' && isDigitByte(text[loc[0]-1]) {
 			continue
 		}
-		add(ClassPhone, SeverityLow, loc[0], loc[1]-loc[0])
+		add(ClassPhone, SeverityLow, loc[0], loc[1]-loc[0], 0)
 	}
 }
 

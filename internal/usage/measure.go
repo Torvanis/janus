@@ -86,6 +86,12 @@ func (r Rates) PriceUnit(u UnitUse) (nano int64, key string, ok bool) {
 	return int64(math.Round(u.Quantity * float64(price) / m.per)), key, true
 }
 
+// RequestPrice prices n requests at the model's price per request. ok is false
+// when it has none; a price of 0 is ok, it marks a model as free.
+func (r Rates) RequestPrice(n int64, conds map[string]string) (nano int64, key string, ok bool) {
+	return r.PriceUnit(UnitUse{Base: LineRequest, Quantity: float64(max(1, n))}.WithConditions(conds))
+}
+
 // WithConditions returns u with the request's billing conditions (tier,
 // geo: TokenCounts.Conditions) added to its attributes; an attribute the
 // measurement already set is kept.

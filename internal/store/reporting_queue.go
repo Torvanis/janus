@@ -901,7 +901,7 @@ func (s *Store) reportHourCounts(ctx context.Context, u UsageScope, start, end t
 	if err != nil {
 		return nil, err
 	}
-	rows, err := s.query(ctx, `SELECT substr(t,1,13) AS h,COALESCE(SUM(request_count),0) FROM `+src+` GROUP BY substr(t,1,13)`, args...)
+	rows, err := s.query(ctx, `SELECT substr(t,1,13) AS h,COALESCE(SUM(request_count+run_count),0) FROM `+src+` GROUP BY substr(t,1,13)`, args...)
 	if err != nil {
 		return nil, err
 	}

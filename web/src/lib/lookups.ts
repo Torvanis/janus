@@ -179,6 +179,8 @@ export const upstreamLookup = {
 const ERROR_CODES: LookupOption[] = [
   { id: 'policy.quota_exceeded', label: 'policy.quota_exceeded', detail: 'Spend or token quota hit' },
   { id: 'policy.rate_limit', label: 'policy.rate_limit', detail: 'Requests-per-minute cap' },
+  { id: 'policy.voice_limit', label: 'policy.voice_limit', detail: 'Voice call limit reached' },
+  { id: 'policy.voice_event_refused', label: 'policy.voice_event_refused', detail: 'Voice event not allowed' },
   { id: 'policy.user_disabled', label: 'policy.user_disabled', detail: 'Account deactivated' },
   { id: 'policy.model_not_granted', label: 'policy.model_not_granted', detail: 'No grant for this model' },
   { id: 'policy.endpoint_blocked', label: 'policy.endpoint_blocked', detail: 'Blocking rule matched' },

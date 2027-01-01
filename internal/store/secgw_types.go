@@ -83,7 +83,12 @@ const (
 	// policy covered (both have no violations and no action), so the request
 	// log cannot answer "was this inspected?" — the question an auditor
 	// actually asks. Ranked below observed: any real finding overwrites it.
-	SecgwActionChecked   = "checked"
+	SecgwActionChecked = "checked"
+	// SecgwActionPartlyChecked is SecgwActionChecked for a reply with a part
+	// the text checks could not read (a picture, sound, a binary file, the
+	// rest of a reply over the size limit).
+	SecgwActionPartlyChecked = "partly_checked"
+
 	SecgwActionObserved  = "observed"
 	SecgwActionRedacted  = "redacted"
 	SecgwActionBlocked   = "blocked"
@@ -222,11 +227,15 @@ type SecgwPolicy struct {
 	// SyntheticRefusal, when true, answers a blocked request with HTTP 200
 	// and a well-formed completion whose finish_reason is content_filter
 	// instead of a 403 error object — for clients that render errors badly.
-	SyntheticRefusal bool      `json:"synthetic_refusal"`
-	RefusalText      string    `json:"refusal_text,omitempty"`
-	CreatedBy        string    `json:"created_by_user_id"`
-	CreatedAt        time.Time `json:"created_at"`
-	UpdatedAt        time.Time `json:"updated_at"`
+	SyntheticRefusal bool   `json:"synthetic_refusal"`
+	RefusalText      string `json:"refusal_text,omitempty"`
+	// RefuseVoice refuses real-time voice calls this policy applies to.
+	// Speech is checked while it is spoken, so a blocked phrase can be
+	// partly heard before the call ends.
+	RefuseVoice bool      `json:"refuse_voice"`
+	CreatedBy   string    `json:"created_by_user_id"`
+	CreatedAt   time.Time `json:"created_at"`
+	UpdatedAt   time.Time `json:"updated_at"`
 	// BindingCount is resolved at read time for the admin list.
 	BindingCount int `json:"binding_count"`
 }
@@ -590,6 +599,8 @@ type SecgwClassifierRun struct {
 	// LatencyMs and HTTPStatus come from the classifier's own usage event.
 	LatencyMs  int `json:"latency_ms"`
 	HTTPStatus int `json:"http_status"`
+	// CostNano is what the call cost, wherever the cost is counted.
+	CostNano int64 `json:"cost_nanousd"`
 	// Findings are the violations this classifier raised on the request.
 	// Empty means it ran and found nothing: the "checked, clean" case that
 	// has no violation row anywhere and is otherwise invisible.

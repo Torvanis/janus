@@ -9,7 +9,9 @@
  */
 import { Children, useCallback, useEffect, useRef, useState, type ReactNode } from 'react';
 import { createPortal } from 'react-dom';
+import { copyText } from '../lib/clipboard';
 import { t } from '../lib/i18n';
+import { useToast } from './ui';
 
 type IconName =
   | 'edit'
@@ -26,7 +28,9 @@ type IconName =
   | 'copy'
   | 'check'
   | 'up'
-  | 'down';
+  | 'down'
+  | 'play'
+  | 'stop';
 
 const PATHS: Record<IconName, ReactNode> = {
   edit: <path d="M4 20h4L19 9l-4-4L4 16v4zM14 6l4 4" />,
@@ -92,6 +96,8 @@ const PATHS: Record<IconName, ReactNode> = {
   ),
   up: <path d="M12 19V5M6 11l6-6 6 6" />,
   down: <path d="M12 5v14M6 13l6 6 6-6" />,
+  play: <path d="M8 5.5v13l10.5-6.5z" fill="currentColor" />,
+  stop: <rect x="7" y="7" width="10" height="10" rx="1.5" fill="currentColor" />,
 };
 
 export function Icon({ name, size = 16 }: { name: IconName; size?: number }): ReactNode {
@@ -155,23 +161,17 @@ export function IconButton({
 export function CopyIconButton({ value, label, copiedLabel }: { value: string; label: string; copiedLabel: string }): ReactNode {
   const [copied, setCopied] = useState(false);
   const timer = useRef<number | undefined>(undefined);
+  const toast = useToast();
   useEffect(() => () => window.clearTimeout(timer.current), []);
   const copy = useCallback(async () => {
-    try {
-      await navigator.clipboard.writeText(value);
-    } catch {
-      // Clipboard access can be blocked; fall back to a selection copy.
-      const area = document.createElement('textarea');
-      area.value = value;
-      document.body.appendChild(area);
-      area.select();
-      document.execCommand('copy');
-      document.body.removeChild(area);
+    if (!(await copyText(value))) {
+      toast(t('common.copyFailed'), 'danger');
+      return;
     }
     setCopied(true);
     window.clearTimeout(timer.current);
     timer.current = window.setTimeout(() => setCopied(false), 1500);
-  }, [value]);
+  }, [value, toast]);
   return (
     <button
       type="button"
@@ -207,7 +207,9 @@ export function RowActions({ children }: { children: ReactNode }): ReactNode {
       if (!pop.current?.contains(e.target as Node) && !toggle.current?.contains(e.target as Node)) close(false);
     };
     const onKey = (e: KeyboardEvent) => {
-      if (e.key === 'Escape') close(true);
+      if (e.key !== 'Escape') return;
+      e.preventDefault(); // used here: a panel around the table stays open
+      close(true);
     };
     // Close when the row moves under the menu (page or table scroll), not on
     // a stray scroll event that leaves the button where it was.

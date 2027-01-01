@@ -8,10 +8,11 @@ import { readFileSync } from 'node:fs';
 import { dirname, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
-import { cleanup, render, screen } from '@testing-library/react';
+import { useState } from 'react';
+import { cleanup, fireEvent, render, screen } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import { ApiError } from '../lib/api';
-import { AsyncSection, ConfirmDialog, Drawer } from './ui';
+import { AsyncSection, ConfirmDialog, Drawer, Modal } from './ui';
 
 beforeEach(cleanup);
 
@@ -203,5 +204,69 @@ describe('AsyncSection', () => {
     expect(screen.getByText('loaded 1')).toBeTruthy();
     expect(screen.getByRole('alert').textContent).toContain('Refresh failed. Showing previously loaded data.');
     expect(screen.getByRole('button', { name: 'Retry' })).toBeTruthy();
+  });
+});
+
+describe('Escape', () => {
+  /** A page with panels that are closed, one in front of and one behind the open ones, as Chat has them. */
+  function Page() {
+    const [open, setOpen] = useState<string[]>([]);
+    const [, setNotes] = useState(0);
+    const panel = (name: string) => ({
+      open: open.includes(name),
+      title: name,
+      onClose: () => setOpen((all) => all.filter((x) => x !== name)),
+    });
+    return (
+      <>
+        <button type="button" onClick={() => setOpen(['editor'])}>
+          Open
+        </button>
+        <Drawer {...panel('before')}>x</Drawer>
+        <Drawer {...panel('editor')}>
+          <button type="button" onClick={() => setNotes((n) => n + 1)}>
+            Switch
+          </button>
+          <button type="button" onClick={() => setOpen(['editor', 'question'])}>
+            Ask
+          </button>
+        </Drawer>
+        <Modal {...panel('question')}>y</Modal>
+        <Drawer {...panel('after')}>z</Drawer>
+      </>
+    );
+  }
+  /** Whether the key was still free for the page below. */
+  const escape = () => fireEvent.keyDown(document.activeElement ?? document.body, { key: 'Escape' });
+  const shown = () => screen.queryAllByRole('dialog').map((d) => d.querySelector('h2')?.textContent);
+
+  it('closes the open panel with one press, also after something in it changed', async () => {
+    render(<Page />);
+    await userEvent.click(screen.getByRole('button', { name: 'Open' }));
+    await userEvent.click(screen.getByRole('button', { name: 'Switch' }));
+    expect(escape()).toBe(false);
+    expect(shown()).toEqual([]);
+    expect(escape()).toBe(true); // nothing is open: the page may use it
+  });
+
+  it('closes the panel on top only', async () => {
+    render(<Page />);
+    await userEvent.click(screen.getByRole('button', { name: 'Open' }));
+    await userEvent.click(screen.getByRole('button', { name: 'Ask' }));
+    expect(shown()).toEqual(['editor', 'question']);
+    escape();
+    expect(shown()).toEqual(['editor']);
+    escape();
+    expect(shown()).toEqual([]);
+  });
+
+  it('leaves the panel open when something in it used the key', async () => {
+    render(
+      <Drawer open title="editor" onClose={() => expect.fail('closed')}>
+        <input aria-label="field" onKeyDown={(e) => e.key === 'Escape' && e.preventDefault()} />
+      </Drawer>,
+    );
+    fireEvent.keyDown(screen.getByLabelText('field'), { key: 'Escape' });
+    expect(shown()).toEqual(['editor']);
   });
 });

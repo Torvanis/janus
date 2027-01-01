@@ -153,10 +153,20 @@ func TestGuessModalities(t *testing.T) {
 		"gpt-4o-mini-transcribe":    ModalitySTT,
 		"gpt-4o-transcribe-diarize": ModalitySTT,
 		"gpt-transcribe":            ModalitySTT,
-		"gpt-realtime-mini":         ModalityAudio,
-		"gpt-realtime-2.1":          ModalityAudio,
-		"gpt-4o-realtime-preview":   ModalityAudio,
-		"gpt-audio-mini":            ModalityChat, // chat completions with audio parts
+		// Voice conversations: on no chat, speech or transcription endpoint.
+		"gpt-realtime-mini":       ModalityRealtime,
+		"gpt-realtime-2.1":        ModalityRealtime,
+		"gpt-4o-realtime-preview": ModalityRealtime,
+		"gpt-live-1":              ModalityRealtime,
+		"gpt-live-1.2":            ModalityRealtime,
+		"grok-voice-3.0":          ModalityRealtime,
+		"grok-voice-latest":       ModalityRealtime,
+		"gemini-live-1":           ModalityRealtime,
+		"gemini-4-live":           ModalityRealtime,
+		"gemini-3.8-live":         ModalityRealtime,
+		"gpt-live-transcribe":     ModalitySTT,
+		"gpt-realtime-whisper":    ModalitySTT,
+		"gpt-audio-mini":          ModalityChat, // chat completions with audio parts
 		// Self-hosted media engines (vLLM-Omni, SGLang Diffusion, Speaches,
 		// Kokoro-FastAPI, NIM): these were all guessed as chat.
 		"Wan-AI/Wan2.2-TI2V-5B-Diffusers":         ModalityVideo,

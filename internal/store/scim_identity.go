@@ -21,6 +21,15 @@ func scimKind(kind string) error {
 }
 
 func (s *Store) SCIMResource(ctx context.Context, kind, id string) (map[string]any, error) {
+	out, err := s.scimStored(ctx, kind, id)
+	if err != nil {
+		return nil, err
+	}
+	return out, s.scimReported(ctx, out)
+}
+
+// scimStored is SCIMResource as it is stored (see scimAskedOff).
+func (s *Store) scimStored(ctx context.Context, kind, id string) (map[string]any, error) {
 	if err := scimKind(kind); err != nil {
 		return nil, err
 	}
@@ -57,12 +66,23 @@ func (s *Store) ListSCIMResources(ctx context.Context, kind string) ([]map[strin
 		}
 		out = append(out, r)
 	}
-	return out, rows.Err()
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	_ = rows.Close() // SQLite may have one connection only.
+	for _, r := range out {
+		if err := s.scimReported(ctx, r); err != nil {
+			return nil, err
+		}
+	}
+	return out, nil
 }
 
 // SaveSCIMResource replaces a resource and materializes its identity in the same
 // transaction. The client cannot set server identity/metadata or application roles.
-func (s *Store) SaveSCIMResource(ctx context.Context, kind, id string, resource map[string]any) (map[string]any, error) {
+// A break-glass administrator is neither switched off nor given another
+// address: the resource is saved, and guard notes what was not done.
+func (s *Store) SaveSCIMResource(ctx context.Context, kind, id string, resource map[string]any, guard ...*BreakGlass) (map[string]any, error) {
 	if err := scimKind(kind); err != nil {
 		return nil, err
 	}
@@ -77,6 +97,7 @@ func (s *Store) SaveSCIMResource(ctx context.Context, kind, id string, resource 
 	delete(r, "password")
 	delete(r, "meta")
 	delete(r, "id")
+	delete(r, scimAskedOff)
 	for _, key := range []string{"displayName", "userName", "externalId"} {
 		if v, exists := r[key]; exists {
 			if _, ok := v.(string); !ok {
@@ -110,6 +131,11 @@ func (s *Store) SaveSCIMResource(ctx context.Context, kind, id string, resource 
 			held, err := s.scimHeldUser(ctx, scimString(r, "externalId"), scimNormalize(scimString(r, "userName")))
 			if err != nil {
 				return err
+			}
+			if held == "" {
+				if err := s.releasePurgedIdentities(ctx, scimString(r, "externalId"), scimNormalize(scimString(r, "userName"))); err != nil {
+					return err
+				}
 			}
 			if held != "" {
 				if err := s.exec(ctx, `UPDATE scim_resource SET deleted_at='' WHERE id=? AND kind='Users'`, held); err != nil {
@@ -207,8 +233,11 @@ func (s *Store) SaveSCIMResource(ctx context.Context, kind, id string, resource 
 				// not the address an existing account signed in with.
 				bySubject := []string{}
 				if external != "" {
-					var err error
-					bySubject, err = s.teamStringIDs(ctx, `SELECT id FROM app_user WHERE auth_provider_id=? ORDER BY id`, external)
+					subjects, err := s.scimSubjects(ctx, external)
+					if err != nil {
+						return err
+					}
+					bySubject, err = s.teamStringIDs(ctx, `SELECT id FROM app_user WHERE auth_provider_id IN (`+placeholders(len(subjects))+`) ORDER BY id`, toArgs(subjects)...)
 					if err != nil {
 						return err
 					}
@@ -216,7 +245,7 @@ func (s *Store) SaveSCIMResource(ctx context.Context, kind, id string, resource 
 						return scimConflict("externalId matches multiple existing identities")
 					}
 				}
-				matches, err := s.teamStringIDs(ctx, `SELECT id FROM app_user WHERE LOWER(TRIM(email))=? ORDER BY id`, username)
+				matches, err := s.teamStringIDs(ctx, `SELECT id FROM app_user WHERE LOWER(TRIM(email))=? AND auth_provider_id NOT LIKE 'purged:%' ORDER BY id`, username)
 				if err != nil {
 					return err
 				}
@@ -240,10 +269,37 @@ func (s *Store) SaveSCIMResource(ctx context.Context, kind, id string, resource 
 					}
 				} else {
 					id = NewID()
-					if err := s.exec(ctx, `INSERT INTO app_user(id,auth_provider_id,email,name,role,is_active,created_at) VALUES(?,?,?,?,?,?,?)`, id, "scim:"+id, email, name, RoleUser, boolInt(active), created); err != nil {
+					if err := s.exec(ctx, `INSERT INTO app_user(id,auth_provider_id,email,name,role,is_active,created_at) VALUES(?,?,?,?,?,?,?)`, id, "scim:"+id, email, name, RoleUser, 1, created); err != nil {
 						return err
 					}
 				}
+			}
+			u, err := s.UserByID(ctx, id)
+			if err != nil {
+				return err
+			}
+			if u.AuthID == "scim:"+id && u.Role != RoleAdmin {
+				// Never used as a break-glass account: the directory may rename
+				// it, and whoever signs in with the listed address then gets an
+				// account of their own.
+				u.Email = email
+			}
+			keep, err := oneBreakGlass(guard).reason(ctx, s, u)
+			if err != nil {
+				return err
+			}
+			if keep != "" {
+				asked := []string{}
+				if email != scimNormalize(u.Email) {
+					email = u.Email
+					asked = append(asked, SyncNewAddress)
+				}
+				if !active && u.IsActive {
+					active = true
+					r["active"], r[scimAskedOff] = true, true
+					asked = append(asked, SyncSwitchOff)
+				}
+				oneBreakGlass(guard).kept(u, keep, asked...)
 			}
 			if err := s.exec(ctx, `UPDATE app_user SET email=?,name=?,is_active=? WHERE id=?`, email, name, boolInt(active), id); err != nil {
 				return err
@@ -253,7 +309,7 @@ func (s *Store) SaveSCIMResource(ctx context.Context, kind, id string, resource 
 					return err
 				}
 			}
-			if !active {
+			if !active && keep == "" {
 				if err := s.scimDeactivate(ctx, id); err != nil {
 					return err
 				}
@@ -354,8 +410,42 @@ func (s *Store) SaveSCIMResource(ctx context.Context, kind, id string, resource 
 		if err != nil {
 			return err
 		}
+		delete(r, scimAskedOff)
 		out = r
 		return nil
+	})
+	if err != nil {
+		return nil, err
+	}
+	return out, nil
+}
+
+// UpdateSCIMResource changes a stored resource: change gets the resource as it
+// is now and returns the one to save. Both happen under the membership lock,
+// so two changes sent together apply one after the other and neither puts
+// back what the other changed. change must not use a Store of its own: the
+// transaction may hold the only connection (SQLite).
+func (s *Store) UpdateSCIMResource(ctx context.Context, kind, id string, change func(map[string]any) (map[string]any, error), guard ...*BreakGlass) (map[string]any, error) {
+	var out map[string]any
+	err := s.modelTx(ctx, func(s *Store) error {
+		if err := s.lockTeamMembership(ctx); err != nil {
+			return err
+		}
+		current, err := s.scimStored(ctx, kind, id)
+		if err != nil {
+			return err
+		}
+		if _, marked := current[scimAskedOff]; marked {
+			// The directory's last word stands until it says otherwise.
+			delete(current, scimAskedOff)
+			current["active"] = false
+		}
+		next, err := change(current)
+		if err != nil {
+			return err
+		}
+		out, err = s.SaveSCIMResource(ctx, kind, id, next, guard...)
+		return err
 	})
 	if err != nil {
 		return nil, err
@@ -371,8 +461,12 @@ func (s *Store) scimHeldUser(ctx context.Context, external, username string) (st
 	var conds []string
 	var args []any
 	if external != "" {
-		conds = append(conds, `r.external_id = ? OR u.auth_provider_id = ?`)
-		args = append(args, external, external)
+		subjects, err := s.scimSubjects(ctx, external)
+		if err != nil {
+			return "", err
+		}
+		conds = append(conds, `r.external_id = ? OR u.auth_provider_id IN (`+placeholders(len(subjects))+`)`)
+		args = append(append(args, external), toArgs(subjects)...)
 	}
 	if username != "" {
 		conds = append(conds, `r.username_norm = ? OR LOWER(TRIM(u.email)) = ?`)
@@ -423,7 +517,10 @@ func (s *Store) scimDeactivate(ctx context.Context, id string) error {
 	}
 	return nil
 }
-func (s *Store) DeleteSCIMResource(ctx context.Context, kind, id string) error {
+
+// DeleteSCIMResource removes a resource; a person is switched off and their
+// content held. A break-glass administrator stays as they are (see BreakGlass).
+func (s *Store) DeleteSCIMResource(ctx context.Context, kind, id string, guard ...*BreakGlass) error {
 	return s.modelTx(ctx, func(s *Store) error {
 		if err := s.lockTeamMembership(ctx); err != nil {
 			return err
@@ -432,6 +529,9 @@ func (s *Store) DeleteSCIMResource(ctx context.Context, kind, id string) error {
 			return err
 		}
 		if kind == "Users" {
+			if keep, err := s.keepFromSCIMDelete(ctx, oneBreakGlass(guard), id); err != nil || keep {
+				return err
+			}
 			if err := s.scimDeactivate(ctx, id); err != nil {
 				return err
 			}
@@ -524,31 +624,159 @@ func (s *Store) ReconcileSCIMTeamGroup(ctx context.Context, groupID string) erro
 	})
 }
 
+// SettingSCIMSignInProvider is the system_setting key of the sign-in provider
+// that directory-synced (SCIM) people belong to.
+const SettingSCIMSignInProvider = "scim_sign_in_provider"
+
+// Sign-in providers that have no slug, as SettingSCIMSignInProvider values. An
+// empty value means none was chosen: an externalId then belongs to the main
+// provider, and a verified email links through any.
+const (
+	SCIMProviderMain = "main"
+	SCIMProviderLDAP = "ldap"
+)
+
+// SCIMSignInProvider reads the setting.
+func (s *Store) SCIMSignInProvider(ctx context.Context) (string, error) {
+	v, _, err := s.systemSetting(ctx, SettingSCIMSignInProvider)
+	if errors.Is(err, ErrNotFound) {
+		return "", nil
+	}
+	return v, err
+}
+
+// SetSCIMSignInProvider stores the setting: "", main, ldap or the slug of an
+// added provider.
+func (s *Store) SetSCIMSignInProvider(ctx context.Context, provider string) error {
+	if provider != "" && provider != SCIMProviderMain && provider != SCIMProviderLDAP {
+		if _, err := s.IdentityProviderBySlug(ctx, provider); err != nil {
+			if errors.Is(err, ErrNotFound) {
+				return &ValidationError{Field: "sign_in_provider", Message: "There is no sign-in provider with this slug"}
+			}
+			return err
+		}
+	}
+	return s.putSystemSetting(ctx, SettingSCIMSignInProvider, provider)
+}
+
+// AccountsFromProvider counts the accounts tied to an added provider's slug:
+// those of the people who signed in with it and, when directory sync uses it,
+// those its externalId reserves for their first sign-in.
+func (s *Store) AccountsFromProvider(ctx context.Context, slug string) (int, error) {
+	chosen, err := s.SCIMSignInProvider(ctx)
+	if err != nil {
+		return 0, err
+	}
+	synced := ""
+	if chosen == slug {
+		synced = "scim:%"
+	}
+	var n int
+	err = s.queryRow(ctx, `SELECT COUNT(*) FROM app_user WHERE auth_provider_id LIKE ? OR (auth_provider_id LIKE ?
+		AND id IN (SELECT id FROM scim_resource WHERE kind = 'Users' AND external_id <> ''))`, slug+":%", synced).Scan(&n)
+	return n, err
+}
+
+// scimSubjects are the sign-in subjects an externalId can stand for.
+func (s *Store) scimSubjects(ctx context.Context, external string) ([]string, error) {
+	chosen, err := s.SCIMSignInProvider(ctx)
+	if err != nil {
+		return nil, err
+	}
+	if chosen == "" || chosen == SCIMProviderMain || strings.HasPrefix(external, chosen+":") {
+		return []string{external}, nil
+	}
+	if chosen == SCIMProviderLDAP {
+		// The entry's permanent id, or its DN; Janus keeps both in lower case.
+		external = strings.ToLower(external)
+		return []string{ldapByID + external, SCIMProviderLDAP + ":" + external}, nil
+	}
+	return []string{chosen + ":" + external}, nil
+}
+
+// purgedIdentity stands in for the names releasePurgedIdentities freed.
+func purgedIdentity(id string) string { return "purged:" + id }
+
+// releasePurgedIdentities frees the names of deleted directory people whose
+// content is gone, so that the same person hired again gets a new account. The
+// old one stays, disabled, for the usage and audit records that name it.
+func (s *Store) releasePurgedIdentities(ctx context.Context, external, username string) error {
+	ids, err := s.teamStringIDs(ctx, `SELECT r.id FROM scim_resource r JOIN app_user u ON u.id = r.id
+		WHERE r.kind = 'Users' AND r.deleted_at <> '' AND u.is_active = 0 AND u.content_purged_at <> ''
+		AND ((? <> '' AND r.external_id = ?) OR r.username_norm = ?) ORDER BY r.id`, external, external, username)
+	if err != nil {
+		return err
+	}
+	for _, id := range ids {
+		if err := s.exec(ctx, `UPDATE scim_resource SET external_id='', username_norm=? WHERE id=?`, purgedIdentity(id), id); err != nil {
+			return err
+		}
+		if err := s.exec(ctx, `UPDATE app_user SET auth_provider_id=? WHERE id=?`, purgedIdentity(id), id); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
 // ClaimSCIMIdentity is a provisioning-to-login bridge, not an email based login.
+// provider is where the person signed in (auth.Identity.Provider, "" for the
+// main one) and authID their namespaced subject there.
 // A trusted directory externalId equal to the OIDC subject is checked first;
 // providers without email_verified MUST map externalId to that immutable subject
-// and the administrator must configure the same trusted issuer for both protocols.
+// and the administrator must choose the trusted provider for directory sync.
 // Otherwise linking requires an exact unique userName and verified email. Already
 // bound immutable subjects do not need a repeated email-verification claim.
+// With a provider chosen, nobody claims a directory account through another one.
+// dn is given for a person of the LDAP directory: sync may send the entry's
+// permanent id or its DN as externalId, whichever of the two authID is made of.
 // An inactive/tombstoned identity stays disabled; callers must enforce IsActive.
-func (s *Store) ClaimSCIMIdentity(ctx context.Context, authID, email, name string, emailVerified bool) (*User, error) {
+func (s *Store) ClaimSCIMIdentity(ctx context.Context, provider, authID, email string, emailVerified bool, dn ...string) (*User, error) {
 	if authID == "" || strings.HasPrefix(authID, "scim:") {
 		return nil, scimInvalid("invalid authentication subject")
+	}
+	if provider == "" {
+		provider = SCIMProviderMain
 	}
 	var out *User
 	err := s.modelTx(ctx, func(s *Store) error {
 		if err := s.lockTeamMembership(ctx); err != nil {
 			return err
 		}
-		var id, emailID string
-		err := s.queryRow(ctx, `SELECT id FROM scim_resource WHERE kind='Users' AND external_id=?`, authID).Scan(&id)
-		if err != nil && !errors.Is(err, sql.ErrNoRows) {
+		chosen, err := s.SCIMSignInProvider(ctx)
+		if err != nil {
 			return err
 		}
-		bySubject := err == nil
+		elsewhere := chosen != "" && chosen != provider
+		var id, emailID string
+		if !elsewhere {
+			column, names := "external_id", []string{authID}
+			if chosen == provider {
+				names = append(names, strings.TrimPrefix(authID, provider+":"))
+			}
+			if chosen == provider && provider == SCIMProviderLDAP {
+				// Janus keeps a DN and a permanent id in lower case, the
+				// directory writes them as it likes.
+				column = "LOWER(external_id)"
+				names = append(append(names, strings.TrimPrefix(authID, ldapByID)), dn...)
+			}
+			ids, err := s.teamStringIDs(ctx, `SELECT id FROM scim_resource WHERE kind='Users' AND external_id<>'' AND `+column+` IN (`+placeholders(len(names))+`) ORDER BY id`, toArgs(names)...)
+			if err != nil {
+				return err
+			}
+			if len(ids) > 1 {
+				return scimConflict("the directory entry matches several directory users")
+			}
+			if len(ids) == 1 {
+				id = ids[0]
+			}
+		}
+		bySubject := id != ""
 		err = s.queryRow(ctx, `SELECT id FROM scim_resource WHERE kind='Users' AND username_norm=?`, scimNormalize(email)).Scan(&emailID)
 		if err != nil && !errors.Is(err, sql.ErrNoRows) {
 			return err
+		}
+		if elsewhere && emailID != "" {
+			return &SCIMStoreError{403, "", "directory-synced people sign in through another provider"}
 		}
 		if bySubject && emailID != "" && emailID != id {
 			return scimConflict("external subject and email identify different directory users")
@@ -580,7 +808,7 @@ func (s *Store) ClaimSCIMIdentity(ctx context.Context, authID, email, name strin
 			if !emailVerified {
 				return &SCIMStoreError{403, "", "a verified email is required for directory identity linking"}
 			}
-			matches, err := s.teamStringIDs(ctx, `SELECT id FROM app_user WHERE LOWER(TRIM(email))=?`, scimNormalize(email))
+			matches, err := s.teamStringIDs(ctx, `SELECT id FROM app_user WHERE LOWER(TRIM(email))=? AND auth_provider_id NOT LIKE 'purged:%'`, scimNormalize(email))
 			if err != nil {
 				return err
 			}

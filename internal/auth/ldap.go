@@ -3,6 +3,7 @@ package auth
 import (
 	"context"
 	"crypto/tls"
+	"encoding/binary"
 	"errors"
 	"fmt"
 	"net"
@@ -37,7 +38,10 @@ type LDAPConfig struct {
 
 // LDAPUser is what a successful bind yields; the DN is the stable subject.
 type LDAPUser struct {
-	DN     string
+	DN string
+	// ID is the directory's permanent id of the entry, which a rename or a
+	// move does not change; empty when the directory gives none.
+	ID     string
 	Email  string
 	Name   string
 	Groups []string
@@ -172,7 +176,7 @@ func (c LDAPConfig) Authenticate(ctx context.Context, login, password string) (*
 	if err := c.serviceBind(conn); err != nil {
 		return nil, fmt.Errorf("%w: rebind: %v", ErrLDAPUnavailable, err)
 	}
-	u := &LDAPUser{DN: entry.DN, Email: strings.ToLower(entry.GetAttributeValue(c.attr(c.EmailAttr, "mail"))), Name: entry.GetAttributeValue(c.attr(c.NameAttr, "displayName"))}
+	u := &LDAPUser{DN: entry.DN, ID: permanentID(entry), Email: strings.ToLower(entry.GetAttributeValue(c.attr(c.EmailAttr, "mail"))), Name: entry.GetAttributeValue(c.attr(c.NameAttr, "displayName"))}
 	if u.Name == "" {
 		u.Name = entry.GetAttributeValue("cn")
 	}
@@ -200,7 +204,7 @@ func (c LDAPConfig) Lookup(ctx context.Context, login string) (*LDAPUser, error)
 	if err != nil {
 		return nil, err
 	}
-	u := &LDAPUser{DN: entry.DN, Email: strings.ToLower(entry.GetAttributeValue(c.attr(c.EmailAttr, "mail"))), Name: entry.GetAttributeValue(c.attr(c.NameAttr, "displayName"))}
+	u := &LDAPUser{DN: entry.DN, ID: permanentID(entry), Email: strings.ToLower(entry.GetAttributeValue(c.attr(c.EmailAttr, "mail"))), Name: entry.GetAttributeValue(c.attr(c.NameAttr, "displayName"))}
 	u.Groups, err = c.groups(conn, entry)
 	return u, err
 }
@@ -212,6 +216,30 @@ func (c LDAPConfig) attr(v, def string) string {
 	return v
 }
 
+// permanentIDAttrs are where directories keep an entry's permanent id: Active
+// Directory, OpenLDAP and most others (RFC 4530), FreeIPA, and 389/Oracle.
+var permanentIDAttrs = []string{"objectGUID", "entryUUID", "ipaUniqueID", "nsUniqueId"}
+
+func permanentID(entry *ldap.Entry) string {
+	for _, attr := range permanentIDAttrs {
+		raw := entry.GetEqualFoldRawAttributeValue(attr)
+		if len(raw) == 0 {
+			continue
+		}
+		if attr == "objectGUID" {
+			if len(raw) != 16 {
+				continue
+			}
+			// The first three groups are little-endian; written as Windows
+			// tools show it.
+			return fmt.Sprintf("%08x-%04x-%04x-%x-%x", binary.LittleEndian.Uint32(raw), binary.LittleEndian.Uint16(raw[4:]),
+				binary.LittleEndian.Uint16(raw[6:]), raw[8:10], raw[10:])
+		}
+		return strings.ToLower(string(raw))
+	}
+	return ""
+}
+
 func (c LDAPConfig) findUser(conn *ldap.Conn, login string) (*ldap.Entry, error) {
 	filter := c.UserFilter
 	if strings.TrimSpace(filter) == "" {
@@ -219,6 +247,7 @@ func (c LDAPConfig) findUser(conn *ldap.Conn, login string) (*ldap.Entry, error)
 	}
 	filter = strings.ReplaceAll(filter, "{login}", ldap.EscapeFilter(login))
 	attrs := []string{"dn", "cn", c.attr(c.EmailAttr, "mail"), c.attr(c.NameAttr, "displayName")}
+	attrs = append(attrs, permanentIDAttrs...)
 	if c.GroupsAttr != "" {
 		attrs = append(attrs, c.GroupsAttr)
 	}

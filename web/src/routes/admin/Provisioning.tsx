@@ -6,7 +6,7 @@ import { AsyncSection, Modal, Spinner } from '../../components/ui';
 import { IdentityProvidersCard } from './IdentityProvidersCard';
 import { DirectoryCard } from './DirectoryCard';
 
-type Config = { base_url: string; enabled: boolean; documentation: string };
+type Config = { base_url: string; enabled: boolean; documentation: string; sign_in_provider?: string };
 type ProvisioningToken = {
   id: string;
   name: string;
@@ -24,6 +24,51 @@ function dateLabel(value: string | null, fallback = '—') {
   if (!value) return fallback;
   const date = new Date(value);
   return Number.isFinite(date.getTime()) ? date.toLocaleString() : 'Unknown';
+}
+
+/** Which sign-in provider the people a directory sends belong to. */
+function SignInProviderChoice({ value, onSaved }: { value: string; onSaved: () => void }) {
+  const providers = useQuery({
+    queryKey: ['admin', 'scim', 'sign-in-providers'],
+    queryFn: () => api.get<{ providers: { slug: string; name: string }[] }>('/api/v1/admin/identity-providers'),
+  });
+  const [error, setError] = useState('');
+  const [busy, setBusy] = useState(false);
+  const added = providers.data?.providers ?? [];
+  const known = ['', 'main', 'ldap', ...added.map((p) => p.slug)].includes(value);
+  async function save(next: string) {
+    setBusy(true);
+    setError('');
+    try {
+      await api.put(`${endpoint}/config`, { sign_in_provider: next });
+      onSaved();
+    } catch {
+      setError('Could not save the sign-in provider. Try again.');
+    } finally {
+      setBusy(false);
+    }
+  }
+  return (
+    <label className="stack">
+      <span>Synced people sign in with</span>
+      <select className="select" value={value} disabled={busy} onChange={(e) => void save(e.target.value)}>
+        <option value="">Not chosen (any provider, by verified email)</option>
+        <option value="main">Main provider (JANUS_OIDC_PROVIDER_URL)</option>
+        <option value="ldap">LDAP directory</option>
+        {added.map((p) => (
+          <option key={p.slug} value={p.slug}>
+            {p.name}
+          </option>
+        ))}
+        {known ? null : <option value={value}>{`${value} (removed)`}</option>}
+      </select>
+      <span className="small muted">
+        The id the directory sends for a person is matched with this provider’s sub claim, and nobody can take over a synced
+        account through another provider. People who already signed in are not affected.
+      </span>
+      {error && <p role="alert">{error}</p>}
+    </label>
+  );
 }
 
 export function ProvisioningPage({ embedded = false }: { embedded?: boolean } = {}) {
@@ -178,6 +223,9 @@ export function ProvisioningPage({ embedded = false }: { embedded?: boolean } = 
             Map Users: externalId must match the OIDC sub claim for providers without email_verified. Alternatively, map userName
             to the email returned by OIDC with email_verified=true. Existing users link through the matching identity; new
             provisioned users link on their first matching OIDC sign-in. A matching unverified email alone is not sufficient.
+            {config.data ? (
+              <SignInProviderChoice value={config.data.sign_in_provider ?? ''} onSaved={() => void config.refetch()} />
+            ) : null}
           </li>
           <li>
             Map Groups: send displayName and members referencing SCIM user IDs. Assign users and groups in the provider, then run

@@ -467,6 +467,9 @@ func scheme(url string) string {
 // deployment without reading source (requirements/non-functional: startup
 // validation fails fast with a human-readable message).
 func Load() (*Config, error) {
+	if err := checkSecuritySwitches(); err != nil {
+		return nil, err
+	}
 	c := &Config{
 		ListenAddr:            envOr("JANUS_LISTEN_ADDR", ":8080"),
 		MetricsAddr:           envOr("JANUS_METRICS_ADDR", ":9464"),
@@ -590,11 +593,24 @@ func Load() (*Config, error) {
 	if c.SMTPPort, err = envInt("JANUS_SMTP_PORT", 587); err != nil {
 		return nil, err
 	}
+	if c.SMTPPort < 1 || c.SMTPPort > 65535 {
+		return nil, fmt.Errorf("JANUS_SMTP_PORT must be between 1 and 65535 (got %d)", c.SMTPPort)
+	}
+	if _, err := time.Parse("15:04", c.PurgeJobTimeUTC); err != nil {
+		return nil, fmt.Errorf("JANUS_PURGE_JOB_TIME_UTC must be a time of day such as 02:00 or 14:30 (got %q)", c.PurgeJobTimeUTC)
+	}
 	if c.UsageRetentionDays, err = envInt("JANUS_USAGE_RETENTION_DAYS", 365); err != nil {
 		return nil, err
 	}
 	if c.AuditRetentionDays, err = envInt("JANUS_AUDIT_RETENTION_DAYS", auditRetentionDefault); err != nil {
 		return nil, err
+	}
+	// Zero reads as "keep forever" in many products; here the next purge would
+	// delete the whole log.
+	for key, days := range map[string]int{"JANUS_USAGE_RETENTION_DAYS": c.UsageRetentionDays, "JANUS_AUDIT_RETENTION_DAYS": c.AuditRetentionDays} {
+		if days < 1 {
+			return nil, fmt.Errorf("%s must be at least 1 day (got %d): a smaller value would delete the whole log; to keep records longer, set a larger number", key, days)
+		}
 	}
 	if c.SessionTTL, err = envHours("JANUS_SESSION_TTL_HOURS", 24); err != nil {
 		return nil, err
@@ -682,6 +698,9 @@ func Load() (*Config, error) {
 	if err != nil {
 		return nil, err
 	}
+	if maxBytes < 1 {
+		return nil, fmt.Errorf("JANUS_MAX_RESPONSE_BYTES must be at least 1 (got %d): no answer would fit", maxBytes)
+	}
 	c.MaxResponseBytes = int64(maxBytes)
 
 	if c.EncryptionKey, err = loadEncryptionKey(); err != nil {
@@ -693,7 +712,7 @@ func Load() (*Config, error) {
 	if (c.TLSCertPath == "") != (c.TLSKeyPath == "") {
 		return nil, fmt.Errorf("JANUS_TLS_CERT_PATH and JANUS_TLS_KEY_PATH must be set together")
 	}
-	c.TLSSelfSigned = envBool("JANUS_TLS_SELF_SIGNED", false)
+	c.TLSSelfSigned = TLSSelfSignedFromEnv()
 	c.TLSRequire = envBool("JANUS_TLS_REQUIRE", false)
 	if c.TLSSelfSigned && c.TLSCertPath != "" {
 		return nil, fmt.Errorf("set either JANUS_TLS_CERT_PATH/JANUS_TLS_KEY_PATH (an issued certificate) or JANUS_TLS_SELF_SIGNED=true, not both")
@@ -868,16 +887,43 @@ func envOr(key, def string) string {
 	return def
 }
 
+// TLSSelfSignedFromEnv reads JANUS_TLS_SELF_SIGNED the way Load does. The
+// health probe is a process of its own that does not load the configuration;
+// reading the switch differently made it speak plain HTTP to a TLS listener.
+func TLSSelfSignedFromEnv() bool { return envBool("JANUS_TLS_SELF_SIGNED", false) }
+
 func envBool(key string, def bool) bool {
-	v := strings.TrimSpace(strings.ToLower(os.Getenv(key)))
-	switch v {
-	case "1", "true", "yes", "on":
-		return true
-	case "0", "false", "no", "off":
-		return false
-	default:
-		return def
+	if v, ok := parseSwitch(os.Getenv(key)); ok {
+		return v
 	}
+	return def
+}
+
+func parseSwitch(raw string) (value, ok bool) {
+	switch strings.TrimSpace(strings.ToLower(raw)) {
+	case "1", "true", "yes", "on":
+		return true, true
+	case "0", "false", "no", "off":
+		return false, true
+	}
+	return false, false
+}
+
+// securitySwitches are the true/false settings that protect the deployment. A
+// misspelled value must not leave one silently at its default.
+var securitySwitches = []string{
+	"JANUS_OFFLINE", "JANUS_STIG_PROFILE", "JANUS_TLS_REQUIRE", "JANUS_TLS_SELF_SIGNED", "JANUS_TRUST_DOD_ROOTS",
+	"JANUS_COOKIE_SECURE", "JANUS_UPDATE_CHECK", "JANUS_PRICE_CATALOG_REQUIRE_SIGNATURE", "JANUS_DEV_AUTH", "JANUS_DEV_AUTH_ALLOW_UNSAFE",
+}
+
+func checkSecuritySwitches() error {
+	for _, key := range securitySwitches {
+		raw := strings.TrimSpace(os.Getenv(key))
+		if _, ok := parseSwitch(raw); raw != "" && !ok {
+			return fmt.Errorf("%s must be true or false (1, yes, on, 0, no and off also work; got %q)", key, raw)
+		}
+	}
+	return nil
 }
 
 func envInt(key string, def int) (int, error) {

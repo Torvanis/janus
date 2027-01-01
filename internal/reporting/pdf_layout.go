@@ -223,8 +223,8 @@ func (d *reportPDF) cover(r Result) {
 	d.paragraphc(scopeText(r.Definition)+" · "+periodText(r)+" · "+zone, 10, pdfInk, false)
 	loc := reportLocation(r)
 	meta := []string{}
-	if !r.DataCutoff.IsZero() {
-		meta = append(meta, "Data through "+r.DataCutoff.In(loc).Format("Jan 2, 2006 15:04 MST"))
+	if !r.DataThrough().IsZero() {
+		meta = append(meta, "Data through "+r.DataThrough().In(loc).Format("Jan 2, 2006 15:04 MST"))
 	}
 	meta = append(meta, grouped(float64(r.SourceRows), 0)+" source records")
 	if f := filterText(r); len(f) > 0 {
@@ -1087,8 +1087,8 @@ func (d *reportPDF) about(r Result) {
 	if !r.GeneratedAt.IsZero() {
 		details = append(details, [2]string{"Generated", r.GeneratedAt.In(loc).Format("Jan 2, 2006 15:04 MST")})
 	}
-	if !r.DataCutoff.IsZero() {
-		details = append(details, [2]string{"Data through", r.DataCutoff.In(loc).Format("Jan 2, 2006 15:04 MST")})
+	if !r.DataThrough().IsZero() {
+		details = append(details, [2]string{"Data through", r.DataThrough().In(loc).Format("Jan 2, 2006 15:04 MST")})
 	}
 	details = append(details, [2]string{"Source records", grouped(float64(r.SourceRows), 0)})
 	widths = []float64{d.width() * .3, d.width() * .7}

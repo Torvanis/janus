@@ -7,6 +7,8 @@ import type { ReactNode } from 'react';
 import { Link, useParams } from 'react-router-dom';
 import { useQuery } from '@tanstack/react-query';
 import { api, ApiError } from '../../lib/api';
+import type { ChatSource } from './ChatPage';
+import { SearchSuggestions, SourcesList } from './ChatTools';
 import { ChatMarkdown } from './Markdown';
 import './chat.css';
 
@@ -17,6 +19,8 @@ interface SharedMessage {
   model?: string;
   status?: string;
   attachments?: string[];
+  sources?: ChatSource[];
+  search_suggestions?: string;
 }
 
 interface SharedChat {
@@ -96,6 +100,8 @@ export default function SharedChatPage(): ReactNode {
                 <div className="chat-body">
                   <ChatMarkdown text={m.content} streaming={false} />
                 </div>
+                <SourcesList sources={m.sources} />
+                <SearchSuggestions html={m.search_suggestions} />
                 {m.model ? (
                   <div className="chat-shared-model small muted">
                     Answered by {m.model}

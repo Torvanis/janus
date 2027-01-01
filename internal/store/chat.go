@@ -153,7 +153,10 @@ type ChatMessage struct {
 	ContextDropped int
 	// ExtrasEnc is the encrypted JSON of what the reply used besides text:
 	// the provider's search activity and the sources it cited.
-	ExtrasEnc          string
+	ExtrasEnc string
+	// SpokenEnc is set on a message of a voice call: the encrypted JSON of
+	// what was heard of it (SetChatMessageSpoken).
+	SpokenEnc          string
 	TokensIn           int64
 	TokensOut          int64
 	TokensCached       int64
@@ -272,22 +275,55 @@ func (s *Store) ListChatConversations(ctx context.Context, userID string, limit 
 	return out, rows.Err()
 }
 
-// UpdateChatConversation saves title, model, billing team and current leaf.
-func (s *Store) UpdateChatConversation(ctx context.Context, c *ChatConversation) error {
-	c.UpdatedAt = nowUTC()
-	return s.exec(ctx, `UPDATE chat_conversation SET title = ?, model_name = ?, team_id = ?, current_leaf_id = ?, updated_at = ?,
-		pinned = ?, instructions_enc = ?
-		WHERE id = ? AND user_id = ?`, c.Title, c.ModelName, c.TeamID, c.CurrentLeafID, FormatTime(c.UpdatedAt),
-		boolInt(c.Pinned), c.InstructionsEnc, c.ID, c.UserID)
+// UpdateChatAfterSend records what a send changes on its conversation: the
+// model, who pays, the last message and, while the chat has no title yet,
+// its first one. Everything else (a rename, a pin or instructions saved
+// while the message was being sent) stays as it is. ErrNotFound when the
+// conversation was deleted meanwhile.
+func (s *Store) UpdateChatAfterSend(ctx context.Context, c *ChatConversation) error {
+	return s.execOne(ctx, `UPDATE chat_conversation SET model_name = ?, team_id = ?, current_leaf_id = ?, updated_at = ?,
+		title = CASE WHEN title = '' THEN ? ELSE title END
+		WHERE id = ? AND user_id = ? AND deleted_at = ''`, c.ModelName, c.TeamID, c.CurrentLeafID, FormatTime(nowUTC()),
+		c.Title, c.ID, c.UserID)
 }
 
-// DeleteChatConversation soft-deletes a thread and drops its search terms,
-// so a deleted conversation can no longer be found.
+// ChatConversationPatch is what a person changes on a thread; nil leaves a
+// field as it is in the database.
+type ChatConversationPatch struct {
+	Title, ModelName, CurrentLeafID, InstructionsEnc *string
+	Pinned                                           *bool
+}
+
+// PatchChatConversation writes the fields of p and no other, so a change made
+// elsewhere at the same moment (a message sent, a rename) is kept. ErrNotFound
+// when the thread was deleted meanwhile.
+func (s *Store) PatchChatConversation(ctx context.Context, userID, id string, p ChatConversationPatch) error {
+	set, args := "updated_at = ?", []any{FormatTime(nowUTC())}
+	for _, f := range []struct {
+		column string
+		value  *string
+	}{{"title", p.Title}, {"model_name", p.ModelName}, {"current_leaf_id", p.CurrentLeafID}, {"instructions_enc", p.InstructionsEnc}} {
+		if f.value != nil {
+			set, args = set+", "+f.column+" = ?", append(args, *f.value)
+		}
+	}
+	if p.Pinned != nil {
+		set, args = set+", pinned = ?", append(args, boolInt(*p.Pinned))
+	}
+	return s.execOne(ctx, `UPDATE chat_conversation SET `+set+` WHERE id = ? AND user_id = ? AND deleted_at = ''`, append(args, id, userID)...)
+}
+
+// DeleteChatConversation soft-deletes a thread, asks the replies still being
+// written in it to stop (whichever replica runs them), and drops its search
+// terms, so a deleted conversation can no longer be found.
 func (s *Store) DeleteChatConversation(ctx context.Context, userID, id string) error {
-	return s.InTx(ctx, func(tx *sql.Tx) error {
-		ts := &Store{db: s.db, tx: tx, dialect: s.dialect, log: s.log}
+	return s.writeTx(ctx, func(ts *Store) error {
 		if err := ts.exec(ctx, `UPDATE chat_conversation SET deleted_at = ? WHERE id = ? AND user_id = ? AND deleted_at = ''`,
 			FormatTime(nowUTC()), id, userID); err != nil {
+			return err
+		}
+		if err := ts.exec(ctx, `UPDATE chat_run SET cancel_requested = 1 WHERE conversation_id = ? AND user_id = ? AND status = ?`,
+			id, userID, ChatStatusStreaming); err != nil {
 			return err
 		}
 		return ts.exec(ctx, `DELETE FROM chat_search_term WHERE conversation_id = ? AND user_id = ?`, id, userID)
@@ -296,14 +332,14 @@ func (s *Store) DeleteChatConversation(ctx context.Context, userID, id string) e
 
 const chatMessageColumns = `id, conversation_id, parent_id, role, content_enc, reasoning_enc, model_name, served_model, team_id,
 	request_id, status, error_code, error_message, tokens_in, tokens_out, tokens_cached, cost_nano, tokens_out_per_second,
-	latency_ms, ttfb_ms, created_at, updated_at, context_dropped, extras_enc`
+	latency_ms, ttfb_ms, created_at, updated_at, context_dropped, extras_enc, spoken_enc`
 
 func scanChatMessage(scan func(...any) error) (*ChatMessage, error) {
 	var m ChatMessage
 	var created, updated string
 	if err := scan(&m.ID, &m.ConversationID, &m.ParentID, &m.Role, &m.ContentEnc, &m.ReasoningEnc, &m.ModelName, &m.ServedModel,
 		&m.TeamID, &m.RequestID, &m.Status, &m.ErrorCode, &m.ErrorMessage, &m.TokensIn, &m.TokensOut, &m.TokensCached,
-		&m.CostNano, &m.TokensOutPerSecond, &m.LatencyMs, &m.TTFBMs, &created, &updated, &m.ContextDropped, &m.ExtrasEnc); err != nil {
+		&m.CostNano, &m.TokensOutPerSecond, &m.LatencyMs, &m.TTFBMs, &created, &updated, &m.ContextDropped, &m.ExtrasEnc, &m.SpokenEnc); err != nil {
 		return nil, err
 	}
 	m.CreatedAt, m.UpdatedAt = ParseTime(created), ParseTime(updated)
@@ -319,10 +355,10 @@ func (s *Store) InsertChatMessage(ctx context.Context, m *ChatMessage) error {
 		m.CreatedAt = nowUTC()
 	}
 	m.UpdatedAt = m.CreatedAt
-	return s.exec(ctx, `INSERT INTO chat_message (`+chatMessageColumns+`) VALUES (`+placeholders(24)+`)`,
+	return s.exec(ctx, `INSERT INTO chat_message (`+chatMessageColumns+`) VALUES (`+placeholders(25)+`)`,
 		m.ID, m.ConversationID, m.ParentID, m.Role, m.ContentEnc, m.ReasoningEnc, m.ModelName, m.ServedModel, m.TeamID,
 		m.RequestID, m.Status, m.ErrorCode, m.ErrorMessage, m.TokensIn, m.TokensOut, m.TokensCached, m.CostNano,
-		m.TokensOutPerSecond, m.LatencyMs, m.TTFBMs, FormatTime(m.CreatedAt), FormatTime(m.UpdatedAt), m.ContextDropped, m.ExtrasEnc)
+		m.TokensOutPerSecond, m.LatencyMs, m.TTFBMs, FormatTime(m.CreatedAt), FormatTime(m.UpdatedAt), m.ContextDropped, m.ExtrasEnc, m.SpokenEnc)
 }
 
 // UpdateChatMessage rewrites a message's mutable fields (body, status,
@@ -505,6 +541,12 @@ func (s *Store) ChatRunsToStop(ctx context.Context, ids []string) ([]string, err
 	return out, rows.Err()
 }
 
+// What an interrupted reply says.
+const (
+	ChatInterruptedCode    = "chat.interrupted"
+	ChatInterruptedMessage = "The server handling this reply stopped before it finished."
+)
+
 // ReapChatRuns marks runs whose owner stopped heart-beating as interrupted,
 // along with their messages, and returns how many it reaped. Safe on every
 // replica: the UPDATE is conditional on the stale heartbeat.
@@ -533,9 +575,8 @@ func (s *Store) ReapChatRuns(ctx context.Context, staleBefore time.Time) (int, e
 				ChatStatusInterrupted, p.run, ChatStatusStreaming, FormatTime(staleBefore)); err != nil {
 				return err
 			}
-			return ts.exec(ctx, `UPDATE chat_message SET status = ?, error_code = 'chat.interrupted',
-				error_message = 'The server handling this reply stopped before it finished.', updated_at = ?
-				WHERE id = ? AND status = ?`, ChatStatusInterrupted, FormatTime(nowUTC()), p.msg, ChatStatusStreaming)
+			return ts.exec(ctx, `UPDATE chat_message SET status = ?, error_code = ?, error_message = ?, updated_at = ?
+				WHERE id = ? AND status = ?`, ChatStatusInterrupted, ChatInterruptedCode, ChatInterruptedMessage, FormatTime(nowUTC()), p.msg, ChatStatusStreaming)
 		}); err != nil {
 			return n, err
 		}

@@ -27,6 +27,9 @@ type Plan struct {
 	// Classifier is the label stored with each result ("Openrouter /
 	// ~typesafe/jev-latest"), so latency can be compared across changes.
 	Classifier string
+	// ModelID, ModelName and UpstreamID name the classifier on the usage
+	// events of its calls (ModelID is empty without a catalog entry).
+	ModelID, ModelName, UpstreamID string
 	// PriceNano prices a classification from its summed usage and the
 	// number of classifier requests it took (per-request fees apply per
 	// call). Nil prices from the provider's reported charge only.

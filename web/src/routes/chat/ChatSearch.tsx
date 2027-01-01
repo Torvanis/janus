@@ -77,7 +77,9 @@ export function ChatSearch({ activeId, onOpen }: { activeId?: string; onOpen: ()
           value={q}
           onChange={(e) => setQ(e.target.value)}
           onKeyDown={(e) => {
-            if (e.key === 'Escape') setQ('');
+            if (e.key !== 'Escape' || !q) return;
+            e.preventDefault();
+            setQ('');
           }}
         />
         {q ? (

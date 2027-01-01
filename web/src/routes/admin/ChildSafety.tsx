@@ -26,7 +26,7 @@ import type {
   FamilyClassifier,
   FamilyDoc,
 } from '../../lib/types';
-import { AsyncSection, Badge, Field, useToast } from '../../components/ui';
+import { AsyncSection, Badge, ConfirmDialog, Field, useToast } from '../../components/ui';
 import { IconButton } from '../../components/IconButton';
 import { formatDateTime } from '../../lib/format';
 import { t } from '../../lib/i18n';
@@ -35,10 +35,23 @@ import { ImageSafetyCard } from './ImageSafety';
 
 export const CHILD_SAFETY_KEY = ['admin', 'child-safety'] as const;
 
-const NO_MEDIA: ChildMedia = { image: false, video: false, music: false, transcription: false };
+const NO_MEDIA: ChildMedia = {
+  image: false,
+  video: false,
+  music: false,
+  transcription: false,
+  voice: false,
+  provider_search: false,
+};
 
-/** The four media switches per age range, in plain words. */
-const MEDIA_SWITCHES: { key: keyof ChildMedia; label: string; hint: string }[] = [
+interface RangeSwitch {
+  key: keyof ChildMedia;
+  label: string;
+  hint: string;
+}
+
+/** The media switches per age range, in plain words. */
+const MEDIA_SWITCHES: RangeSwitch[] = [
   {
     key: 'image',
     label: 'Make pictures',
@@ -55,7 +68,41 @@ const MEDIA_SWITCHES: { key: keyof ChildMedia; label: string; hint: string }[] =
     label: 'Turn speech into text',
     hint: 'They can attach sound and video files. Janus turns them into text and checks that text before the model reads it. With this off, sound and video files are refused.',
   },
+  {
+    key: 'voice',
+    label: 'Talk in live voice calls',
+    hint: 'They can talk with a voice model. Live speech is checked as it is spoken, so a child may hear part of a sentence before the call is cut. With this off, voice calls are refused, and replies have no Read aloud button.',
+  },
 ];
+
+const SEARCH_SWITCH: RangeSwitch = {
+  key: 'provider_search',
+  label: "Let the model's provider search the web and X, and open pages",
+  hint: 'Off: Janus searches the web and opens pages, and checks what it finds before the model reads it. There is no X search. On: Grok, OpenAI, Claude and Gemini models can do this at their own provider, and Janus cannot check what they find there. What children write and the answers they get are checked either way.',
+};
+
+/** What the web search switch comes to with Chat's own settings, when that is
+ * not what the switch says; '' otherwise. */
+export function childSearchNote(allowed: boolean, search: FamilyDoc['web_search']): string {
+  if (!search) return '';
+  // It still decides about X search and pages while those are on. Chat's own
+  // switch covers all three.
+  const rest =
+    search.others && search.provider
+      ? 'this switch only decides about X search and opening pages now.'
+      : 'this switch changes nothing now.';
+  if (!search.on) return `Web search is turned off for everyone in Chat, so ${rest}`;
+  const everyone = allowed && !search.provider;
+  return [
+    everyone ? `The providers' own web search, X search and page reader are turned off for everyone in Chat, so ${rest}` : '',
+    (everyone || !allowed) && !search.janus
+      ? "Janus's web search is not set up, so children in this range have no web search in Chat."
+      : '',
+  ]
+    .filter(Boolean)
+    .join(' ');
+}
+
 const URL = '/api/v1/admin/child-safety';
 
 export function useChildSafety() {
@@ -123,7 +170,7 @@ interface Draft {
   assignments: FamilyAssignment[];
 }
 
-function draftFrom(doc: FamilyDoc): Draft {
+function draftFrom(doc: Pick<FamilyDoc, 'family'>): Draft {
   return {
     enabled: doc.family.enabled,
     classifier_model_id: doc.family.classifier_model_id,
@@ -141,12 +188,21 @@ function draftFrom(doc: FamilyDoc): Draft {
   };
 }
 
+/** The range the server falls back to for a child whose range is gone. */
+const STRICTEST_RANGE = 'cs_little';
+
+const sameChild = (a: FamilyAssignment, b: FamilyAssignment) => a.scope_type === b.scope_type && a.scope_id === b.scope_id;
+
 function ChildSafetyEditor({ doc }: { doc: FamilyDoc }): ReactNode {
   const qc = useQueryClient();
   const toast = useToast();
   const [draft, setDraft] = useState<Draft>(() => draftFrom(doc));
   const [selected, setSelected] = useState<string>(doc.family.profiles[1]?.id ?? doc.family.profiles[0]?.id ?? '');
-  useEffect(() => setDraft(draftFrom(doc)), [doc]);
+  // Reset on the settings only. The document also carries the latest withheld
+  // messages and the status, so it changes whenever a child is refused; the
+  // settings object stays the same one until the settings change.
+  const { family } = doc;
+  useEffect(() => setDraft(draftFrom({ family })), [family]);
   const dirty = useMemo(() => JSON.stringify(draft) !== JSON.stringify(draftFrom(doc)), [draft, doc]);
 
   const save = useMutation({
@@ -157,6 +213,42 @@ function ChildSafetyEditor({ doc }: { doc: FamilyDoc }): ReactNode {
     },
     onError: (error: Error) => toast(error.message, 'danger'),
   });
+
+  const [labels, setLabels] = useState<Record<string, string>>(() =>
+    Object.fromEntries(doc.family.assignments.map((a) => [a.scope_id, a.name ?? a.scope_id])),
+  );
+  // Stable: LookupInput re-fires onLabels whenever its identity changes.
+  const mergeLabels = useCallback((l: Record<string, string>) => {
+    setLabels((prev) => (Object.entries(l).every(([k, v]) => prev[k] === v) ? prev : { ...prev, ...l }));
+  }, []);
+
+  // Deleting a range asks first where its children go.
+  const [deleting, setDeleting] = useState<ChildProfile | null>(null);
+  const [moveTo, setMoveTo] = useState(STRICTEST_RANGE);
+  const inRange = (id: string) => draft.assignments.filter((a) => a.profile_id === id);
+  // Taken off the list but not saved yet: for the server they are still in it.
+  const unsavedRemovals = (id: string) =>
+    doc.family.assignments.filter((a) => a.profile_id === id && !draft.assignments.some((x) => sameChild(x, a)));
+  const removeRange = (id: string, to: string) => {
+    const removed = unsavedRemovals(id);
+    setDraft((d) => ({
+      ...d,
+      profiles: d.profiles.filter((p) => p.id !== id),
+      assignments: [...d.assignments, ...removed].map((a) => (a.profile_id === id ? { ...a, profile_id: to } : a)),
+    }));
+    setSelected(draft.profiles[1]?.id ?? '');
+    setDeleting(null);
+  };
+  const askDelete = (p: ChildProfile) => {
+    if (inRange(p.id).length + unsavedRemovals(p.id).length === 0) {
+      removeRange(p.id, STRICTEST_RANGE);
+      return;
+    }
+    setMoveTo(STRICTEST_RANGE);
+    setDeleting(p);
+  };
+  const childName = (a: FamilyAssignment) =>
+    `${labels[a.scope_id] ?? a.name ?? a.scope_id}${a.scope_type === 'team' ? ' (group)' : ''}`;
 
   const verdict = familyVerdict(doc.status.state, doc.status.reasons);
   const profile = draft.profiles.find((p) => p.id === selected) ?? draft.profiles[0];
@@ -227,7 +319,41 @@ function ChildSafetyEditor({ doc }: { doc: FamilyDoc }): ReactNode {
         </div>
       </section>
 
-      <ChildrenCard doc={doc} draft={draft} setDraft={setDraft} />
+      <ChildrenCard draft={draft} setDraft={setDraft} labels={labels} mergeLabels={mergeLabels} />
+
+      <ConfirmDialog
+        open={deleting !== null}
+        onClose={() => setDeleting(null)}
+        onConfirm={() => deleting && removeRange(deleting.id, moveTo)}
+        title={`Delete the age range ${deleting?.name ?? ''}?`}
+        consequence="Children are in this range. Choose the range they move to. Nothing changes until you save."
+        confirmLabel="Move and delete"
+      >
+        <ul aria-label="Children in this range" style={{ margin: 0, maxHeight: 200, overflowY: 'auto' }}>
+          {(deleting ? inRange(deleting.id) : []).map((a) => (
+            <li key={`${a.scope_type}:${a.scope_id}`}>{childName(a)}</li>
+          ))}
+          {(deleting ? unsavedRemovals(deleting.id) : []).map((a) => (
+            <li key={`${a.scope_type}:${a.scope_id}`}>
+              {childName(a)}{' '}
+              <span className="small muted">
+                removed from the list, but not saved. Cancel and save first if Child Safety should no longer apply.
+              </span>
+            </li>
+          ))}
+        </ul>
+        <Field label="Move them to">
+          <select className="select" aria-label="Move them to" value={moveTo} onChange={(e) => setMoveTo(e.target.value)}>
+            {draft.profiles
+              .filter((p) => p.id !== deleting?.id)
+              .map((p) => (
+                <option key={p.id} value={p.id}>
+                  {p.name}
+                </option>
+              ))}
+          </select>
+        </Field>
+      </ConfirmDialog>
 
       <section className="card" aria-labelledby="cs-ranges">
         <div className="card-header">
@@ -264,18 +390,7 @@ function ChildSafetyEditor({ doc }: { doc: FamilyDoc }): ReactNode {
             doc={doc}
             profile={profile}
             onChange={setProfile}
-            onDelete={
-              profile.builtin
-                ? undefined
-                : () => {
-                    setDraft((d) => ({
-                      ...d,
-                      profiles: d.profiles.filter((p) => p.id !== profile.id),
-                      assignments: d.assignments.filter((a) => a.profile_id !== profile.id),
-                    }));
-                    setSelected(draft.profiles[1]?.id ?? '');
-                  }
-            }
+            onDelete={profile.builtin ? undefined : () => askDelete(profile)}
           />
         ) : null}
       </section>
@@ -406,24 +521,21 @@ function ChildSafetyEditor({ doc }: { doc: FamilyDoc }): ReactNode {
 }
 
 function ChildrenCard({
-  doc,
   draft,
   setDraft,
+  labels,
+  mergeLabels,
 }: {
-  doc: FamilyDoc;
   draft: Draft;
   setDraft: (fn: (d: Draft) => Draft) => void;
+  labels: Record<string, string>;
+  mergeLabels: (l: Record<string, string>) => void;
 }): ReactNode {
   const [kind, setKind] = useState<'user' | 'team'>('user');
   const [picked, setPicked] = useState<string[]>([]);
-  const [range, setRange] = useState(draft.profiles[1]?.id ?? draft.profiles[0]?.id ?? '');
-  const [labels, setLabels] = useState<Record<string, string>>(() =>
-    Object.fromEntries(doc.family.assignments.map((a) => [a.scope_id, a.name ?? a.scope_id])),
-  );
-  // Stable: LookupInput re-fires onLabels whenever its identity changes.
-  const mergeLabels = useCallback((l: Record<string, string>) => {
-    setLabels((prev) => (Object.entries(l).every(([k, v]) => prev[k] === v) ? prev : { ...prev, ...l }));
-  }, []);
+  const [picker, setRange] = useState('');
+  // The range picked before may have been deleted since.
+  const range = draft.profiles.some((p) => p.id === picker) ? picker : (draft.profiles[1]?.id ?? draft.profiles[0]?.id ?? '');
   const add = () => {
     setDraft((d) => {
       const keep = d.assignments.filter((a) => !(a.scope_type === kind && picked.includes(a.scope_id)));
@@ -578,6 +690,24 @@ function RangeEditor({
     onChange({ ...profile, categories: { ...profile.categories, [slug]: { ...cur, ...patch } } });
   };
   const base = profile.base ?? builtin?.base ?? '';
+  const media = { ...NO_MEDIA, ...profile.media };
+  const mediaSwitch = (m: RangeSwitch) => (
+    <label className="switch" key={m.key} style={{ alignItems: 'flex-start' }}>
+      <input
+        type="checkbox"
+        aria-label={m.label}
+        checked={media[m.key]}
+        onChange={(e) => onChange({ ...profile, media: { ...media, [m.key]: e.target.checked } })}
+      />
+      <span>
+        {m.label}
+        <span className="small muted" style={{ display: 'block' }}>
+          {m.hint}
+        </span>
+      </span>
+    </label>
+  );
+  const searchNote = childSearchNote(media.provider_search, doc.web_search);
   return (
     <div className="stack" style={{ gap: 'var(--janus-space-4)' }}>
       {!profile.builtin ? (
@@ -692,25 +822,16 @@ function RangeEditor({
           Off by default. When a switch is off, Chat does not offer it to children in this range. Pictures they attach themselves
           are passed to the model and are not checked.
         </p>
-        {MEDIA_SWITCHES.map((m) => {
-          const media = { ...NO_MEDIA, ...profile.media };
-          return (
-            <label className="switch" key={m.key} style={{ alignItems: 'flex-start' }}>
-              <input
-                type="checkbox"
-                aria-label={m.label}
-                checked={media[m.key]}
-                onChange={(e) => onChange({ ...profile, media: { ...media, [m.key]: e.target.checked } })}
-              />
-              <span>
-                {m.label}
-                <span className="small muted" style={{ display: 'block' }}>
-                  {m.hint}
-                </span>
-              </span>
-            </label>
-          );
-        })}
+        {MEDIA_SWITCHES.map(mediaSwitch)}
+      </fieldset>
+      <fieldset className="stack" style={{ gap: 'var(--janus-space-2)', border: 0, padding: 0, margin: 0 }}>
+        <legend style={{ fontWeight: 500 }}>Web search in Chat</legend>
+        {mediaSwitch(SEARCH_SWITCH)}
+        {searchNote ? (
+          <p className="small" role="note" style={{ margin: 0, color: 'var(--janus-color-warning-fg)' }}>
+            {searchNote} <Link to="/admin/chat/tools">Open Chat tools</Link>
+          </p>
+        ) : null}
       </fieldset>
       <div>
         <LookupInput

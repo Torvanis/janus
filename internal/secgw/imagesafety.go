@@ -1,6 +1,7 @@
 package secgw
 
 import (
+	"encoding/json"
 	"slices"
 	"sort"
 	"strings"
@@ -58,6 +59,14 @@ type ImageRules struct {
 // ChildImageRules is Child Safety's rule set: every category but safe.
 func ChildImageRules() ImageRules {
 	return ImageRules{Categories: store.ImageSafetyUnsafeSlugs(), Threshold: store.ImageSafetyDefaultThreshold}
+}
+
+// ChildImageCheck is ChildImageRules as a check.
+func ChildImageCheck() ResolvedCheck {
+	rules := ChildImageRules()
+	options, _ := json.Marshal(map[string]any{"categories": rules.Categories, "threshold": rules.Threshold})
+	return ResolvedCheck{SecgwCheck: store.SecgwCheck{Kind: store.SecgwCheckImageSafety, Enabled: true, Mode: store.SecgwModeBlock, Options: options},
+		PolicyID: store.SecgwFamilyPolicyID}
 }
 
 // ImageVerdict is the judgement of one picture.
@@ -145,6 +154,48 @@ func JudgeImage(a dec.Answer, rules ImageRules) ImageVerdict {
 // separated (like content safety's category list).
 func ImageRuleID(found []string) string {
 	return strings.Join(found, ",")
+}
+
+// ImageFinding is what one policy's check found in a picture or video.
+type ImageFinding struct {
+	ImageVerdict
+	Check ResolvedCheck
+	// Blocks: that policy blocks, or a found category always does.
+	Blocks bool
+}
+
+// JudgeImageCheck applies a policy check to the classifier's answer. Of
+// combined policies each applies its own categories, threshold and mode; a
+// category two of them name is the stricter one's.
+func JudgeImageCheck(a dec.Answer, c ResolvedCheck) (out []ImageFinding) {
+	seen := map[string]bool{}
+	for _, p := range c.Each() {
+		v := JudgeImage(a, AdultImageRules(p))
+		v.Found = slices.DeleteFunc(v.Found, func(slug string) bool { return seen[slug] })
+		if len(v.Found) == 0 {
+			continue
+		}
+		v.AlwaysBlocks = false
+		for _, slug := range v.Found {
+			seen[slug] = true
+			if known := store.ImageSafetyCategoryBySlug(slug); known != nil && known.AlwaysBlocks {
+				v.AlwaysBlocks = true
+			}
+		}
+		out = append(out, ImageFinding{ImageVerdict: v, Check: p, Blocks: p.Mode == store.SecgwModeBlock || v.AlwaysBlocks})
+	}
+	return out
+}
+
+// Unchecked is the policy that withholds a picture or video its classifier
+// could not judge: one that blocks and does not let failures pass.
+func (c ResolvedCheck) Unchecked() (ResolvedCheck, bool) {
+	for _, p := range c.Each() {
+		if p.Mode == store.SecgwModeBlock && p.Fail != store.SecgwFailOpen {
+			return p, true
+		}
+	}
+	return ResolvedCheck{}, false
 }
 
 // AdultImageRules is a policy check's rule set.

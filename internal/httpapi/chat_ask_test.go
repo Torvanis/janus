@@ -1,6 +1,7 @@
 package httpapi
 
 import (
+	"context"
 	"encoding/json"
 	"net/http"
 	"strings"
@@ -78,7 +79,9 @@ func TestChatAskGuardrails(t *testing.T) {
 		t.Fatalf("bad call: %v / %s", done, f.lastChat())
 	}
 
-	// Deep research: not offered.
+	// Deep research: not offered. (Research needs something to search with.)
+	h.server.Config.ChatSearchSearXNGURL = "http://127.0.0.1:1"
+	h.server.ApplyDeploymentChatSearch(context.Background())
 	f.call = nil
 	conv := chatConversationFor(t, h, sess, "test-model")
 	sent := chatSend(t, h, sess, conv, map[string]any{"content": "research it", "research": true})

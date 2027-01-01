@@ -101,8 +101,8 @@ func TestProxyDatabaseOutageIs503(t *testing.T) {
 	t.Run("quota counters fail closed", func(t *testing.T) {
 		h := newHarness(t)
 		h.server.Quota.SetRuleCacheTTL(defaultConfigCacheTTL)
-		// A rolling window is always summed from the request log, so it
-		// can't be answered from memory.
+		// A rolling window is summed from the request log. The sum is kept
+		// for a few seconds; once it has run out, nothing can answer.
 		q := &store.Quota{SubjectType: "user", SubjectID: h.user.ID, Metric: store.MetricRequests, Limit: 100, Window: store.WindowRolling24, BreachBehavior: store.BreachLetFinish}
 		if err := h.store.CreateQuota(context.Background(), q); err != nil {
 			t.Fatal(err)
@@ -117,6 +117,11 @@ func TestProxyDatabaseOutageIs503(t *testing.T) {
 			return len(h.upstreamRequests)
 		}
 		upstreamBefore := count()
+		// The first request counts itself after its event is written.
+		if err := h.server.Drain(context.Background()); err != nil {
+			t.Fatal(err)
+		}
+		h.server.Quota.ForgetCounters()
 		h.breakDatabase()
 		assertDatabaseUnavailable(t, h.do(http.MethodPost, "/v1/chat/completions", chatBody("free usage?", false)))
 		if got := count(); got != upstreamBefore {

@@ -84,6 +84,15 @@ func seedReportEquivalence(t *testing.T, s *Store) int {
 		if rng.Intn(15) == 0 {
 			e.UserID, e.ServiceTokenID, e.TeamIDs, e.GroupIDs = "", pick("token-1", "token-2"), pick("", "team-2"), nil
 		}
+		// Classifier runs, on nobody or on a request (classifier_cost.go).
+		if i%9 == 0 {
+			e.ClientApp = []string{InternalClientApp, InternalRoutingClientApp, InternalInsightsClientApp}[i%3]
+			if i%2 == 0 {
+				e.RunModelID, e.RunModelName = "model-guard", "guard"
+			} else {
+				e.UserID, e.ServiceTokenID, e.TeamIDs, e.GroupIDs = "", "", "", nil
+			}
+		}
 		events = append(events, e)
 	}
 	if err := s.InsertUsageEvents(ctx, events, false); err != nil {
@@ -301,7 +310,7 @@ func reportAlignPercentiles(t *testing.T, label string, want, got *reporting.Res
 // empty, malformed values), every section family, compare on and off,
 // historical and current groups, several time zones and periods.
 func reportEquivalenceDefinitions(domain map[string][]string) []reporting.Definition {
-	allMetrics := strings.Fields("requests tokens_in tokens_out tokens_cached cost_usd errors success_rate latency_p50_ms latency_p95_ms ttfb_p95_ms cache_hit_rate active_users quota_denials security_blocks fallbacks estimated_requests unpriced_requests")
+	allMetrics := strings.Fields("requests tokens_in tokens_out tokens_cached cost_usd errors success_rate latency_p50_ms latency_p95_ms ttfb_p95_ms cache_hit_rate active_users quota_denials security_blocks fallbacks estimated_requests unpriced_requests classifier_runs classifier_cost_usd")
 	dims := strings.Fields("user team group model upstream requested_model modality model_family provider hosting client_app billing_source project cost_center service_token status error endpoint day week month")
 	periods := [][2]string{{"2026-02-01T00:00:00Z", "2026-03-01T00:00:00Z"}, {"2026-03-01T00:00:00Z", "2026-03-20T00:00:00Z"}, {"2026-01-10T05:30:00Z", "2026-02-14T17:00:00Z"}}
 	zones := []string{"UTC", "America/New_York", "Asia/Kolkata"}

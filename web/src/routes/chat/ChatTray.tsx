@@ -15,14 +15,16 @@
  * The composer keeps only: attach · chat model · Tools (with a count) ·
  * send, plus removable chips for the modes that are on.
  */
-import { useState, type ReactNode } from 'react';
+import { Fragment, useState, type ReactNode } from 'react';
 import { useQueryClient } from '@tanstack/react-query';
 import { api, ApiError } from '../../lib/api';
 import { Drawer } from '../../components/ui';
-import { ADMIN_OFF, CHAT_SETTINGS_KEY, useChatSettings, type ChatUserSettings } from './ChatSettings';
+import { ADMIN_OFF, CHAT_SETTINGS_KEY, PLAN_VOICE, useChatSettings, type ChatUserSettings } from './ChatSettings';
 
 export { ADMIN_OFF };
 import type { ToolInfo } from './ChatTools';
+import { SampleButton } from './voice/SampleButton';
+import type { ChatCatalog } from './ModelPicker';
 
 /** The chat features an administrator can turn off (catalog `features`). */
 export interface ChatFeatures {
@@ -35,11 +37,16 @@ export interface ChatFeatures {
   compare?: boolean;
   instructions?: boolean;
   effort?: boolean;
+  provider_search?: boolean;
+  /** Janus's own web search is set up and answers. */
+  janus_search?: boolean;
 }
 
 export interface TrayOption {
   value: string;
   label: string;
+  /** It does not respond at the moment: listed, not selectable. */
+  down?: boolean;
 }
 
 /** "my/xai/grok-imagine-video" → "grok-imagine-video · your plan". */
@@ -200,7 +207,16 @@ function Switch({
   );
 }
 
-type ModelKey = 'default_model' | 'image_model' | 'video_model' | 'music_model';
+/** Why nothing may search the web, where that is a decision: then deep
+ *  research is shown switched off, with this. */
+export function noSearchReason(reason: string | undefined): string {
+  if (reason === 'search_off') return 'your administrator turned web search off.';
+  if (reason === 'no_search')
+    return 'models may not use their provider’s own web search here, and Janus’s web search is not set up.';
+  return '';
+}
+
+type ModelKey = 'default_model' | 'image_model' | 'video_model' | 'music_model' | 'voice_model' | 'voice_name' | 'voice_pause';
 
 export function ChatTray({
   open,
@@ -216,12 +232,19 @@ export function ChatTray({
   available,
   off,
   adminOff = [],
+  searchBy = [],
+  providerSearch = true,
+  onProviderSearch = () => {},
   features,
+  unavailable = {},
+  researchNeedsOther = false,
   onToolsOff,
   imageModels,
   videoModels,
   musicModels,
   childMediaOff = [],
+  voice,
+  reader,
   onImageDefault,
   billedTo,
   onOpenSettings,
@@ -242,13 +265,26 @@ export function ChatTray({
   off: string[];
   /** Tools the administrator turned off for everyone. */
   adminOff?: string[];
+  /** The providers whose own web search this model could use; empty when it
+   *  has none or the administrator does not allow it. */
+  searchBy?: string[];
+  providerSearch?: boolean;
+  onProviderSearch?: (on: boolean) => void;
   features?: ChatFeatures;
+  /** What nothing can serve right now (catalog `unavailable`): not shown. */
+  unavailable?: Record<string, string>;
+  /** The chat's model cannot search the web, so deep research does not work with it. */
+  researchNeedsOther?: boolean;
   onToolsOff: (off: string[]) => void;
   imageModels: string[];
   videoModels: string[];
   musicModels: string[];
   /** Media kinds Child Safety switches off for this person (image, video, music, transcription). */
   childMediaOff?: string[];
+  /** Voice calls (catalog `voice`): nothing is shown where there are none. */
+  voice?: ChatCatalog['voice'];
+  /** Who reads replies aloud (catalog `read_aloud`). */
+  reader?: ChatCatalog['read_aloud'];
   /** The image default changed: the open chat follows it. */
   onImageDefault?: (m: string) => void;
   billedTo: string;
@@ -263,7 +299,10 @@ export function ChatTray({
   const here = tools.filter((t) => available.includes(t.id));
   // Compare picks every model that answers (the bar model is not added on
   // top); the first one picked is preferred: the chat goes on from it.
-  const others = chatOptions;
+  const others = chatOptions.filter((o) => !o.down);
+  const noSearch = noSearchReason(unavailable.research);
+  const showResearch = !unavailable.research || !!noSearch || features?.research === false;
+  const showCompare = !unavailable.compare || features?.compare === false;
   const label = (v: string) => chatOptions.find((o) => o.value === v)?.label ?? v;
 
   async function saveModel(key: ModelKey, value: string): Promise<void> {
@@ -274,6 +313,8 @@ export function ChatTray({
       const next = await api.put<ChatUserSettings>('/api/v1/chat/settings', { [key]: value });
       qc.setQueryData(CHAT_SETTINGS_KEY, next);
       if (key === 'image_model') onImageDefault?.(value);
+      // Which voice reads replies aloud follows this choice.
+      if (key === 'voice_model' || key === 'voice_name') void qc.invalidateQueries({ queryKey: ['chat', 'catalog'] });
       setSaved(key);
     } catch (err) {
       setError(err instanceof ApiError ? err.message : 'Could not save that change.');
@@ -283,24 +324,28 @@ export function ChatTray({
   }
 
   const s = settings.data;
-  const picker = (key: ModelKey, title: string, list: TrayOption[], auto: string) => {
+  const picker = (key: ModelKey, title: string, list: TrayOption[], auto: string, name = `Your ${title.toLowerCase()} model`) => {
     const value = (s?.[key] as string | undefined) ?? '';
+    // A model chosen earlier that is away for now stays the choice, and says so.
+    const away = key.endsWith('_model') && value !== '' && !list.some((o) => o.value === value);
     return (
       <label className="chat-tray-model" key={key}>
         <span className="chat-tray-model-name">{title}</span>
         <select
           className="select"
-          aria-label={`Your ${title.toLowerCase()} model`}
-          value={list.some((o) => o.value === value) ? value : ''}
+          aria-label={name}
+          value={away || list.some((o) => o.value === value) ? value : ''}
           disabled={!s || saving === key}
           onChange={(e) => void saveModel(key, e.target.value)}
         >
           <option value="">{auto}</option>
           {list.map((o) => (
-            <option key={o.value} value={o.value}>
+            <option key={o.value} value={o.value} disabled={o.down && o.value !== value}>
               {o.label}
+              {o.down ? ' (not responding)' : ''}
             </option>
           ))}
+          {away ? <option value={value}>{value} (not available now)</option> : null}
         </select>
         {saved === key ? (
           <span className="chat-tray-saved" role="status">
@@ -310,6 +355,14 @@ export function ChatTray({
       </label>
     );
   };
+  // The voices belong to the kind of model that speaks.
+  const talker =
+    voice?.models.find((m) => m.name === s?.voice_model) ?? voice?.models.find((m) => m.name === voice.default_model);
+  const steps = talker?.kind === 'steps';
+  const readers = voice?.models.filter((m) => m.kind === 'steps').map((m) => m.label) ?? [];
+  const voices = (steps ? talker.voices : talker && voice?.voices[talker.kind]) ?? [];
+  const usual = (steps ? undefined : voices.find((v) => v.id === voice?.default_voice)) ?? voices[0];
+  const heard = voices.find((v) => v.id === s?.voice_name) ?? usual;
   const asOptions = (l: string[]) => l.map((m) => ({ value: m, label: mediaLabel(m) }));
 
   return (
@@ -320,97 +373,109 @@ export function ChatTray({
       description="What the assistant can use, and the models you want for each job."
     >
       <div className="chat-tray">
-        <Section title="This message" hint={busy ? 'Wait for the reply to finish to change these.' : undefined}>
-          <Switch
-            label="Deep research"
-            hint="Many searches and page reads, then a cited report. Takes a few minutes."
-            checked={research}
-            disabled={busy}
-            adminOff={features?.research === false}
-            onChange={(v) => {
-              onResearch(v);
-              if (v) onCompare([]);
-            }}
-          />
-          <div className="chat-tray-compare" role="group" aria-label="Compare with">
-            <div className="chat-tools-text">
-              <span className="chat-tools-name">Compare</span>
-              {features?.compare === false ? (
-                <span className="chat-tools-desc chat-tools-admin-off" role="note">
-                  {ADMIN_OFF}
-                </span>
-              ) : null}
-              <span className="chat-tools-desc">
-                Send the message to two or three models and see the answers side by side. Only the models you pick answer; the
-                first one is preferred and the chat goes on from it. Each is billed for its own reply.
-              </span>
-            </div>
-            {features?.compare === false ? null : others.length < 2 ? (
-              <p className="chat-tray-hint">You need two chat models to compare.</p>
-            ) : (
-              <>
-                {others.length > 6 ? (
-                  <input
-                    type="search"
-                    className="input chat-tray-filter"
-                    placeholder={`Find a model (${others.length})`}
-                    aria-label="Find a model to compare with"
-                    value={filter}
-                    onChange={(e) => setFilter(e.target.value)}
-                  />
-                ) : null}
-                <ul className="chat-tray-compare-list">
-                  {[...others]
-                    // Chosen first in the order picked, then the rest by name.
-                    .sort((a, b) => {
-                      const ia = compare.indexOf(a.value);
-                      const ib = compare.indexOf(b.value);
-                      if (ia >= 0 || ib >= 0) return (ia < 0 ? 99 : ia) - (ib < 0 ? 99 : ib);
-                      return a.label.localeCompare(b.label);
-                    })
-                    .filter((o) => compare.includes(o.value) || o.label.toLowerCase().includes(filter.trim().toLowerCase()))
-                    .map((o) => {
-                      const on = compare.includes(o.value);
-                      const preferred = compare[0] === o.value;
-                      return (
-                        <li key={o.value}>
-                          <label
-                            className={`chat-tray-option${on ? ' chat-tray-option-on' : ''}${preferred ? ' chat-tray-option-preferred' : ''}`}
-                          >
-                            <input
-                              type="checkbox"
-                              aria-label={`Compare with ${o.label}`}
-                              checked={on}
-                              disabled={busy || (!on && compare.length >= 3)}
-                              onChange={(e) => {
-                                // The first pick also picks the bar model (preferred), so
-                                // "compare with X" is one click; uncheck it to leave it out.
-                                const start =
-                                  compare.length === 0 && o.value !== model && others.some((x) => x.value === model)
-                                    ? [model]
-                                    : compare;
-                                onCompare(e.target.checked ? [...start, o.value] : compare.filter((x) => x !== o.value));
-                                if (e.target.checked) onResearch(false);
-                              }}
-                            />
-                            <span title={o.label}>{o.label}</span>
-                            {preferred ? <span className="chat-tray-preferred">Preferred</span> : null}
-                          </label>
-                        </li>
-                      );
-                    })}
-                </ul>
-                <p className="chat-tray-hint chat-tray-count-line">
-                  {compare.length === 0
-                    ? 'Pick two or three.'
-                    : compare.length === 1
-                      ? 'Pick at least one more.'
-                      : `${compare.length} of 3 picked.`}
-                </p>
-              </>
-            )}
-          </div>
-        </Section>
+        {showResearch || showCompare ? (
+          <Section title="This message" hint={busy ? 'Wait for the reply to finish to change these.' : undefined}>
+            {showResearch ? (
+              <Switch
+                label="Deep research"
+                hint={
+                  noSearch && features?.research !== false
+                    ? `Not available: ${noSearch}`
+                    : researchNeedsOther && features?.research !== false
+                      ? 'This model cannot search the web. Pick another one for deep research.'
+                      : 'Many searches and page reads, then a cited report. Takes a few minutes.'
+                }
+                checked={research}
+                disabled={busy || researchNeedsOther || !!noSearch}
+                adminOff={features?.research === false}
+                onChange={(v) => {
+                  onResearch(v);
+                  if (v) onCompare([]);
+                }}
+              />
+            ) : null}
+            {showCompare ? (
+              <div className="chat-tray-compare" role="group" aria-label="Compare with">
+                <div className="chat-tools-text">
+                  <span className="chat-tools-name">Compare</span>
+                  {features?.compare === false ? (
+                    <span className="chat-tools-desc chat-tools-admin-off" role="note">
+                      {ADMIN_OFF}
+                    </span>
+                  ) : null}
+                  <span className="chat-tools-desc">
+                    Send the message to two or three models and see the answers side by side. Only the models you pick answer; the
+                    first one is preferred and the chat goes on from it. Each is billed for its own reply.
+                  </span>
+                </div>
+                {features?.compare === false ? null : others.length < 2 ? (
+                  <p className="chat-tray-hint">You need two chat models to compare.</p>
+                ) : (
+                  <>
+                    {others.length > 6 ? (
+                      <input
+                        type="search"
+                        className="input chat-tray-filter"
+                        placeholder={`Find a model (${others.length})`}
+                        aria-label="Find a model to compare with"
+                        value={filter}
+                        onChange={(e) => setFilter(e.target.value)}
+                      />
+                    ) : null}
+                    <ul className="chat-tray-compare-list">
+                      {[...others]
+                        // Chosen first in the order picked, then the rest by name.
+                        .sort((a, b) => {
+                          const ia = compare.indexOf(a.value);
+                          const ib = compare.indexOf(b.value);
+                          if (ia >= 0 || ib >= 0) return (ia < 0 ? 99 : ia) - (ib < 0 ? 99 : ib);
+                          return a.label.localeCompare(b.label);
+                        })
+                        .filter((o) => compare.includes(o.value) || o.label.toLowerCase().includes(filter.trim().toLowerCase()))
+                        .map((o) => {
+                          const on = compare.includes(o.value);
+                          const preferred = compare[0] === o.value;
+                          return (
+                            <li key={o.value}>
+                              <label
+                                className={`chat-tray-option${on ? ' chat-tray-option-on' : ''}${preferred ? ' chat-tray-option-preferred' : ''}`}
+                              >
+                                <input
+                                  type="checkbox"
+                                  aria-label={`Compare with ${o.label}`}
+                                  checked={on}
+                                  disabled={busy || (!on && compare.length >= 3)}
+                                  onChange={(e) => {
+                                    // The first pick also picks the bar model (preferred), so
+                                    // "compare with X" is one click; uncheck it to leave it out.
+                                    const start =
+                                      compare.length === 0 && o.value !== model && others.some((x) => x.value === model)
+                                        ? [model]
+                                        : compare;
+                                    onCompare(e.target.checked ? [...start, o.value] : compare.filter((x) => x !== o.value));
+                                    if (e.target.checked) onResearch(false);
+                                  }}
+                                />
+                                <span title={o.label}>{o.label}</span>
+                                {preferred ? <span className="chat-tray-preferred">Preferred</span> : null}
+                              </label>
+                            </li>
+                          );
+                        })}
+                    </ul>
+                    <p className="chat-tray-hint chat-tray-count-line">
+                      {compare.length === 0
+                        ? 'Pick two or three.'
+                        : compare.length === 1
+                          ? 'Pick at least one more.'
+                          : `${compare.length} of 3 picked.`}
+                    </p>
+                  </>
+                )}
+              </div>
+            ) : null}
+          </Section>
+        ) : null}
 
         <Section
           title="Tools"
@@ -425,14 +490,29 @@ export function ChatTray({
           ) : (
             <div role="group" aria-label="Tools">
               {here.map((t) => (
-                <Switch
-                  key={t.id}
-                  label={t.label}
-                  hint={t.description}
-                  checked={!off.includes(t.id)}
-                  adminOff={adminOff.includes(t.id)}
-                  onChange={(v) => onToolsOff(v ? off.filter((x) => x !== t.id) : [...off, t.id])}
-                />
+                <Fragment key={t.id}>
+                  <Switch
+                    label={t.label}
+                    hint={t.description}
+                    checked={!off.includes(t.id)}
+                    adminOff={adminOff.includes(t.id)}
+                    onChange={(v) => onToolsOff(v ? off.filter((x) => x !== t.id) : [...off, t.id])}
+                  />
+                  {t.id === 'web_search' && searchBy.length > 0 && !off.includes(t.id) && !adminOff.includes(t.id) ? (
+                    <div className="chat-tools-sub">
+                      <Switch
+                        label={`Let ${searchBy.join(' or ')} search by itself`}
+                        hint={
+                          features?.janus_search
+                            ? 'On: the model’s own provider searches the web. Off: Janus searches.'
+                            : 'On: the model’s own provider searches the web. Off: this model cannot search, because Janus’s search is not set up.'
+                        }
+                        checked={providerSearch}
+                        onChange={onProviderSearch}
+                      />
+                    </div>
+                  ) : null}
+                </Fragment>
               ))}
             </div>
           )}
@@ -457,6 +537,75 @@ export function ChatTray({
             </p>
           ) : null}
         </Section>
+
+        {voice?.available || voice?.reason === 'off' ? (
+          <Section
+            title="Voice calls"
+            hint={
+              !voice.available
+                ? undefined
+                : steps
+                  ? 'Who you talk to. Your chat model gives the answers, and this voice reads them aloud.'
+                  : 'Who you talk to. Your chat model gives the answers.'
+            }
+          >
+            {voice.available ? (
+              <>
+                {picker(
+                  'voice_model',
+                  'Model',
+                  voice.models.map((m) => ({ value: m.name, label: m.label })),
+                  'Organization default',
+                  'Your voice call model',
+                )}
+                {talker?.kind === 'chatgpt_live' ? <p className="chat-tray-hint">{PLAN_VOICE}</p> : null}
+                <SampleButton
+                  model={talker?.name ?? ''}
+                  voice={heard?.id ?? ''}
+                  label={heard?.label ?? ''}
+                  disabled={!s || saving === 'voice_model' || saving === 'voice_name'}
+                >
+                  {picker(
+                    'voice_name',
+                    'Voice',
+                    voices.map((v) => ({ value: v.id, label: v.label })),
+                    usual ? `Default (${usual.label})` : 'Default',
+                    'Your voice',
+                  )}
+                </SampleButton>
+                {steps
+                  ? picker(
+                      'voice_pause',
+                      'Answer me after',
+                      [
+                        { value: 'short', label: 'A short pause' },
+                        { value: 'long', label: 'A long pause' },
+                      ],
+                      'A normal pause',
+                      'How long the voice waits before it answers',
+                    )
+                  : null}
+              </>
+            ) : (
+              <p className="chat-tray-hint">{ADMIN_OFF}</p>
+            )}
+          </Section>
+        ) : null}
+
+        {reader?.available ? (
+          <Section title="Read aloud">
+            <p className="chat-tray-hint" data-testid="reader">
+              The speaker button under a reply reads it with <strong>{reader.name}</strong>
+              {reader.voice ? ` (${reader.voice})` : ''}.
+              {talker && !steps
+                ? ` ${talker.label}, your voice for calls, is a live voice: it talks, but cannot be relied on to read a text word for word.`
+                : ''}
+              {!reader.chosen && readers.length > 0
+                ? ` To choose how it sounds, pick ${readers.join(' or ')} as your voice under Voice calls.`
+                : ''}
+            </p>
+          </Section>
+        ) : null}
 
         <Section title="Billing">
           <p className="chat-tray-billing" aria-label="Billed to">

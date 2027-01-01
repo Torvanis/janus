@@ -170,6 +170,15 @@ var commonEfforts = []string{"low", "medium", "high"}
 
 func rank(level string) int { return slices.Index(effortLadder, level) }
 
+// NextEffort is the next higher value on the ladder ("" when there is none, or
+// Janus does not know the value).
+func NextEffort(level string) string {
+	if i := rank(strings.ToLower(strings.TrimSpace(level))); i >= 0 && i+1 < len(effortLadder) {
+		return effortLadder[i+1]
+	}
+	return ""
+}
+
 // nearest picks the allowed value closest to want on the ladder; a tie goes
 // to the higher value (the caller asked for at least that much thought).
 func nearest(want string, allowed []string) string {
@@ -258,7 +267,7 @@ var (
 	// "Function tools with reasoning_effort are not supported for gpt-6.1-sol
 	// in /v1/chat/completions. To use function tools, use /v1/responses"
 	// (OpenAI GPT-5/6): not a refusal of the value, of the endpoint.
-	reToolsNeedResponses = regexp.MustCompile(`(?i)function tools.*not supported.*use /v1/responses`)
+	reToolsNeedResponses = regexp.MustCompile(`(?i)function tools.*(?:not supported.*use /v1/responses|conflict.*reasoning.*/v1/responses)`)
 )
 
 // ToolsNeedResponses reports whether a provider's 400 says function tools

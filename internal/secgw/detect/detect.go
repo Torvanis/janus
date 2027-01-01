@@ -47,6 +47,9 @@ type Match struct {
 	// Replacement is the string a redactor substitutes for the span, e.g.
 	// "[REDACTED:aws-access-key-id]".
 	Replacement string
+	// Until is where the text ends that the match needed, when that is
+	// behind it (the label after a provider number); 0 otherwise.
+	Until int
 }
 
 // Redact replaces every match span in text with its Replacement, processing

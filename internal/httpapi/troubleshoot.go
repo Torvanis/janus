@@ -80,6 +80,28 @@ func (s *Server) cachedTroubleshootingSession(ctx context.Context) *store.Troubl
 	return session
 }
 
+// contentCaptureNotice tells a person that an administrator is recording
+// prompts or answers that may include theirs, and until when (null: until it
+// is switched off). It is nil when nothing of theirs can be recorded.
+func (s *Server) contentCaptureNotice(ctx context.Context, user *store.User) map[string]any {
+	session := s.cachedTroubleshootingSession(ctx)
+	if !session.Active(time.Now().UTC()) || (!session.Config.CaptureRequestBody && !session.Config.CaptureResponseBody) {
+		return nil
+	}
+	groups, err := s.Store.GroupIDsForUser(ctx, user.ID)
+	if err != nil {
+		// Better one notice too many than a recording nobody mentions.
+		s.Logger.WarnContext(ctx, "troubleshooting: groups for the notice", "error", err.Error())
+	} else if !session.Config.Filter.CouldMatchPerson(user.ID, groups) {
+		return nil
+	}
+	notice := map[string]any{"until": nil}
+	if !session.ExpiresAt.IsZero() {
+		notice["until"] = session.ExpiresAt
+	}
+	return notice
+}
+
 // beginCapture decides, at the top of the proxy handler, whether this
 // request is a capture candidate. It returns the (possibly wrapped) writer
 // and request the rest of the handler must use. Only the criteria knowable
@@ -99,6 +121,18 @@ func (s *Server) beginCapture(w http.ResponseWriter, r *http.Request, event *sto
 		RequestHeaders:   r.Header.Clone(),
 		RequestBody:      body,
 		RequestTruncated: bodyOverflows,
+	}
+	// Chat's own voice requests (calls, samples, Read aloud) are recorded
+	// without their sound: people are promised that it is never stored. What
+	// was said stays, as text. A client's own request to /v1/audio is
+	// recorded as it is.
+	if voiceStepFrom(r.Context()) != nil {
+		switch r.URL.Path {
+		case "/v1/audio/speech":
+			pending.Writer.LeaveOutSound = true
+		case "/v1/audio/transcriptions":
+			pending.RequestBody, pending.RequestTruncated = troubleshoot.SoundLeftOut(max(r.ContentLength, int64(len(body)))), false
+		}
 	}
 	// Classifier calls made for this request (guards, Usage insights)
 	// are collected alongside, so the capture shows what each classifier
@@ -347,6 +381,11 @@ func (s *Server) handlePutTroubleshooting(w http.ResponseWriter, r *http.Request
 	} else {
 		if body.Enabled != nil && !*body.Enabled {
 			WriteError(w, r, ErrInvalidRequest("No troubleshooting session is active. Set enabled=true to start one."))
+			return
+		}
+		// Whatever the body says about "enabled", this turns captures on.
+		if err := s.requireFeature("captures"); err != nil {
+			WriteError(w, r, err)
 			return
 		}
 		session, err = s.Store.CreateTroubleshootingSession(r.Context(), body.Config, expiresAt, actorID)

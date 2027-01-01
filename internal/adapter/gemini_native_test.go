@@ -132,8 +132,8 @@ func TestCarriesThinkingOff(t *testing.T) {
 }
 
 // The adapters CarriesSoundAndVideo rules out are the ones whose request
-// mapping cannot carry the parts: Anthropic and the ChatGPT-plan
-// translator refuse them, Bedrock's Converse mapping turns them into text.
+// mapping cannot carry the parts: Anthropic, Bedrock and the ChatGPT-plan
+// translator refuse them.
 func TestCarriesSoundAndVideo(t *testing.T) {
 	for _, part := range []string{
 		`{"type":"input_audio","input_audio":{"data":"UklGRg==","format":"wav"}}`,
@@ -146,9 +146,8 @@ func TestCarriesSoundAndVideo(t *testing.T) {
 		if _, _, err := chatToResponses(body, "m"); err == nil {
 			t.Errorf("codex carried %s", part)
 		}
-		out, err := chatToConverse(body)
-		if err != nil || !strings.Contains(string(out), `\"type\"`) {
-			t.Errorf("bedrock should flatten the part into text: %s %v", out, err)
+		if _, err := chatToConverse(body); err == nil {
+			t.Errorf("bedrock carried %s", part)
 		}
 	}
 	for adapterType, want := range map[string]bool{"anthropic": false, CodexAdapterType: false, "bedrock": false, "tei": false,

@@ -169,3 +169,61 @@ func TestChildSafetyMigrationKeepsAssignments(t *testing.T) {
 		t.Fatalf("migrated assignment %+v", p)
 	}
 }
+
+// A document that leaves out an age range and the children in it does not
+// take them out of Child Safety; one that gives them a range is followed.
+func TestChildrenOfADeletedAgeRangeKeepARange(t *testing.T) {
+	s := newRollupStore(t)
+	ctx := context.Background()
+	kid, _, _ := s.UpsertUserFromIdentity(ctx, "kid", "kid@example.com", "Kid", false, false)
+	sib, _, _ := s.UpsertUserFromIdentity(ctx, "sib", "sib@example.com", "Sib", false, false)
+	gone, _, _ := s.UpsertUserFromIdentity(ctx, "gone", "gone@example.com", "Gone", false, false)
+	team, err := s.CreateTeam(ctx, "Class", "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	cfg, err := s.SecgwFamily(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var builtin []ChildProfile
+	for _, p := range cfg.Profiles {
+		builtin = append(builtin, *p)
+	}
+	in := func(id, profile string) SecgwFamilyAssignment {
+		return SecgwFamilyAssignment{ScopeType: SecgwFamilyScopeUser, ScopeID: id, ProfileID: profile}
+	}
+	class := SecgwFamilyAssignment{ScopeType: SecgwFamilyScopeTeam, ScopeID: team.ID, ProfileID: "cs_own"}
+	set := func(profiles []ChildProfile, as ...SecgwFamilyAssignment) map[string]string {
+		t.Helper()
+		if err := s.SetSecgwFamily(ctx, SecgwFamilyInput{Enabled: true, Profiles: profiles, Assignments: as}, "admin"); err != nil {
+			t.Fatal(err)
+		}
+		cfg, err := s.SecgwFamily(ctx)
+		if err != nil {
+			t.Fatal(err)
+		}
+		out := map[string]string{}
+		for _, a := range cfg.Assignments {
+			out[a.ScopeID] = a.ProfileID
+		}
+		return out
+	}
+	withOwn := append(append([]ChildProfile{}, builtin...), ChildProfile{ID: "cs_own", Name: "Our own"})
+	set(withOwn, in(kid.ID, "cs_own"), in(sib.ID, "cs_own"), in(gone.ID, ChildProfileTeens), class)
+	// The range goes; one child is given another, the rest are left out. Who
+	// was in a range that stays may be taken off the list as before.
+	got := set(builtin, in(sib.ID, ChildProfileTeens))
+	want := map[string]string{kid.ID: ChildProfileLittle, sib.ID: ChildProfileTeens, team.ID: ChildProfileLittle}
+	if len(got) != len(want) {
+		t.Errorf("assignments %v, want %v", got, want)
+	}
+	for id, profile := range want {
+		if got[id] != profile {
+			t.Errorf("%s is in %q, want %q", id, got[id], profile)
+		}
+	}
+	if covered, err := s.ChildCovered(ctx); err != nil || !covered[kid.ID] {
+		t.Errorf("the child is not covered any more: %v", err)
+	}
+}

@@ -34,7 +34,9 @@ it('separates system status from editable configuration and retains a timeout dr
     if (path === '/api/v1/admin/system/status') return Promise.resolve(sqliteStatus);
     if (path === '/api/v1/admin/system/license') return Promise.resolve(communityLicense);
     if (path === '/api/v1/admin/storage') return Promise.resolve(fileStorageDatabase);
+    if (path === '/api/v1/admin/system/classifier-cost') return Promise.resolve({ mode: 'separate' });
     if (path === '/api/v1/admin/media') return Promise.resolve(mediaStorageDefaults);
+    if (path === '/api/v1/admin/voice') return Promise.resolve(voiceDefaults);
     return Promise.reject(new Error(`unexpected GET ${path}`));
   });
   renderPage('/admin/settings/general?scope=keep');
@@ -160,6 +162,9 @@ function renderPage(workspace?: string) {
 }
 
 /** Troubleshooting mode never enabled: the System page's card renders its off state. */
+const voiceSetting = { max_minutes: 60, idle_minutes: 5, per_caller: 2, per_replica: 50, web_search: false, mcp: false };
+const voiceDefaults = { setting: voiceSetting, defaults: voiceSetting, running: 0, models: 0 };
+
 const mediaStorageDefaults = {
   setting: { store_files: true, retention_days: 90, owner_cap_bytes: 2147483648, link_ttl_minutes: 60, video_jobs: true },
   owners: [],
@@ -233,7 +238,9 @@ describe('A14 Database tile — sqlite backend', () => {
       if (path === '/api/v1/admin/system/status') return Promise.resolve(sqliteStatus);
       if (path === '/api/v1/admin/troubleshooting') return Promise.resolve(troubleshootingOff);
       if (path === '/api/v1/admin/storage') return Promise.resolve(fileStorageDatabase);
+      if (path === '/api/v1/admin/system/classifier-cost') return Promise.resolve({ mode: 'separate' });
       if (path === '/api/v1/admin/media') return Promise.resolve(mediaStorageDefaults);
+      if (path === '/api/v1/admin/voice') return Promise.resolve(voiceDefaults);
       return Promise.reject(new Error(`unexpected GET ${path}`));
     });
   });
@@ -269,7 +276,9 @@ describe('A14 Database tile — postgres backend', () => {
       if (path === '/api/v1/admin/system/status') return Promise.resolve(postgresStatus);
       if (path === '/api/v1/admin/troubleshooting') return Promise.resolve(troubleshootingOff);
       if (path === '/api/v1/admin/storage') return Promise.resolve(fileStorageDatabase);
+      if (path === '/api/v1/admin/system/classifier-cost') return Promise.resolve({ mode: 'separate' });
       if (path === '/api/v1/admin/media') return Promise.resolve(mediaStorageDefaults);
+      if (path === '/api/v1/admin/voice') return Promise.resolve(voiceDefaults);
       return Promise.reject(new Error(`unexpected GET ${path}`));
     });
   });
@@ -307,7 +316,9 @@ describe('A14 Database tile — no credentials in the DOM', () => {
       if (path === '/api/v1/admin/system/status') return Promise.resolve(smuggled);
       if (path === '/api/v1/admin/troubleshooting') return Promise.resolve(troubleshootingOff);
       if (path === '/api/v1/admin/storage') return Promise.resolve(fileStorageDatabase);
+      if (path === '/api/v1/admin/system/classifier-cost') return Promise.resolve({ mode: 'separate' });
       if (path === '/api/v1/admin/media') return Promise.resolve(mediaStorageDefaults);
+      if (path === '/api/v1/admin/voice') return Promise.resolve(voiceDefaults);
       return Promise.reject(new Error(`unexpected GET ${path}`));
     });
 
@@ -332,7 +343,9 @@ describe('Spend-emphasis feature flag toggle', () => {
       if (path === '/api/v1/admin/system/status') return Promise.resolve(sqliteStatus);
       if (path === '/api/v1/admin/troubleshooting') return Promise.resolve(troubleshootingOff);
       if (path === '/api/v1/admin/storage') return Promise.resolve(fileStorageDatabase);
+      if (path === '/api/v1/admin/system/classifier-cost') return Promise.resolve({ mode: 'separate' });
       if (path === '/api/v1/admin/media') return Promise.resolve(mediaStorageDefaults);
+      if (path === '/api/v1/admin/voice') return Promise.resolve(voiceDefaults);
       return Promise.reject(new Error(`unexpected GET ${path}`));
     });
   });
@@ -388,7 +401,9 @@ describe('Upstream timeouts panel', () => {
       if (path === '/api/v1/admin/system/status') return Promise.resolve(status);
       if (path === '/api/v1/admin/troubleshooting') return Promise.resolve(troubleshootingOff);
       if (path === '/api/v1/admin/storage') return Promise.resolve(fileStorageDatabase);
+      if (path === '/api/v1/admin/system/classifier-cost') return Promise.resolve({ mode: 'separate' });
       if (path === '/api/v1/admin/media') return Promise.resolve(mediaStorageDefaults);
+      if (path === '/api/v1/admin/voice') return Promise.resolve(voiceDefaults);
       return Promise.reject(new Error(`unexpected GET ${path}`));
     });
   }
@@ -524,7 +539,9 @@ describe('A14 System page — loading and error states', () => {
       if (path === '/api/v1/admin/subscriptions')
         return Promise.resolve({ offline: false, enabled: false, providers: [], connections: [] });
       if (path === '/api/v1/admin/storage') return Promise.resolve(fileStorageDatabase);
+      if (path === '/api/v1/admin/system/classifier-cost') return Promise.resolve({ mode: 'separate' });
       if (path === '/api/v1/admin/media') return Promise.resolve(mediaStorageDefaults);
+      if (path === '/api/v1/admin/voice') return Promise.resolve(voiceDefaults);
       return Promise.reject(new Error(`unexpected GET ${path}`));
     });
     // Each card retries its own query.
@@ -543,7 +560,9 @@ describe('Model discovery interval panel', () => {
       if (path === '/api/v1/admin/system/status') return Promise.resolve(status);
       if (path === '/api/v1/admin/troubleshooting') return Promise.resolve(troubleshootingOff);
       if (path === '/api/v1/admin/storage') return Promise.resolve(fileStorageDatabase);
+      if (path === '/api/v1/admin/system/classifier-cost') return Promise.resolve({ mode: 'separate' });
       if (path === '/api/v1/admin/media') return Promise.resolve(mediaStorageDefaults);
+      if (path === '/api/v1/admin/voice') return Promise.resolve(voiceDefaults);
       return Promise.reject(new Error(`unexpected GET ${path}`));
     });
   }
@@ -620,7 +639,9 @@ describe('Metering health tile', () => {
       if (path === '/api/v1/admin/system/status') return Promise.resolve(status);
       if (path === '/api/v1/admin/troubleshooting') return Promise.resolve(troubleshootingOff);
       if (path === '/api/v1/admin/storage') return Promise.resolve(fileStorageDatabase);
+      if (path === '/api/v1/admin/system/classifier-cost') return Promise.resolve({ mode: 'separate' });
       if (path === '/api/v1/admin/media') return Promise.resolve(mediaStorageDefaults);
+      if (path === '/api/v1/admin/voice') return Promise.resolve(voiceDefaults);
       return Promise.reject(new Error(`unexpected GET ${path}`));
     });
   }
@@ -728,7 +749,9 @@ describe('Performance mode tile', () => {
       if (path === '/api/v1/admin/system/status') return Promise.resolve(status);
       if (path === '/api/v1/admin/troubleshooting') return Promise.resolve(troubleshootingOff);
       if (path === '/api/v1/admin/storage') return Promise.resolve(fileStorageDatabase);
+      if (path === '/api/v1/admin/system/classifier-cost') return Promise.resolve({ mode: 'separate' });
       if (path === '/api/v1/admin/media') return Promise.resolve(mediaStorageDefaults);
+      if (path === '/api/v1/admin/voice') return Promise.resolve(voiceDefaults);
       return Promise.reject(new Error(`unexpected GET ${path}`));
     });
   }
@@ -766,7 +789,9 @@ describe('Cryptography card', () => {
       if (path === '/api/v1/admin/system/status') return Promise.resolve(status);
       if (path === '/api/v1/admin/troubleshooting') return Promise.resolve(troubleshootingOff);
       if (path === '/api/v1/admin/storage') return Promise.resolve(fileStorageDatabase);
+      if (path === '/api/v1/admin/system/classifier-cost') return Promise.resolve({ mode: 'separate' });
       if (path === '/api/v1/admin/media') return Promise.resolve(mediaStorageDefaults);
+      if (path === '/api/v1/admin/voice') return Promise.resolve(voiceDefaults);
       return Promise.reject(new Error(`unexpected GET ${path}`));
     });
   }

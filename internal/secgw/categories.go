@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"slices"
 	"sort"
 	"strconv"
 	"strings"
@@ -12,7 +13,6 @@ import (
 
 	dec "github.com/torvanis/janus/internal/classify"
 	"github.com/torvanis/janus/internal/secgw/classify"
-	"github.com/torvanis/janus/internal/secgw/detect"
 	"github.com/torvanis/janus/internal/store"
 )
 
@@ -191,7 +191,9 @@ func (e *Engine) checkCategories(o ContentSafetyOptions) []*store.SecgwCategory 
 
 // categoriesFromDecision turns a categories check's answers (one group per
 // window) into at most one violation: the categories that count, ordered
-// by probability, max per category across windows.
+// by probability, max per category across windows; of combined policies, one
+// for each whose categories are among them. cats may hold categories other
+// policies asked about in the same question.
 func (e *Engine) categoriesFromDecision(c ResolvedCheck, direction string, msgs []Message, dc *decisionCheck, cats []*store.SecgwCategory, ask string) checkOutcome {
 	if len(dc.groups) == 0 {
 		return checkOutcome{ran: true}
@@ -211,8 +213,9 @@ func (e *Engine) categoriesFromDecision(c ResolvedCheck, direction string, msgs 
 		}
 	}
 	var counted []CategoryScore
+	mine := contentSafetyOptions(c).Safety
 	for _, s := range ScoreCategories(best, cats) {
-		if s.Counts {
+		if s.Counts && slices.Contains(mine, s.Slug) {
 			counted = append(counted, s)
 		}
 	}
@@ -235,22 +238,25 @@ func (e *Engine) categoriesFromDecision(c ResolvedCheck, direction string, msgs 
 	for i, s := range counted {
 		slugs[i] = s.Slug
 	}
-	action := store.SecgwActionObserved
-	if direction == store.SecgwDirectionIngress && c.Mode == store.SecgwModeBlock {
-		action = store.SecgwActionBlocked
-	}
+	return checkOutcome{ran: true, vs: categoryViolations(c, direction, slugs, func(p ResolvedCheck, slug string) bool {
+		return slices.Contains(contentSafetyOptions(p).Safety, slug)
+	}, Violation{Direction: foundIn(direction, m), MessageIndex: m.Index, Text: m.Text, Length: len(m.Text),
+		ClassifierScore: counted[0].Probability, ClassifierModel: c.ClassifierModelID})}
+}
+
+// foundIn is the direction a verdict on m is recorded with.
+func foundIn(direction string, m Message) string {
 	if direction == store.SecgwDirectionIngress {
-		direction = ingressDirection(m)
+		return ingressDirection(m)
 	}
-	return checkOutcome{ran: true, vs: []Violation{{Kind: c.Kind, RuleID: strings.Join(slugs, ","), Severity: string(detect.SeverityHigh),
-		Direction: direction, Action: action, MessageIndex: m.Index, Text: m.Text, Length: len(m.Text), Record: true,
-		PolicyID: c.PolicyID, BindingID: c.BindingID, ClassifierScore: counted[0].Probability, ClassifierModel: c.ClassifierModelID}}}
+	return direction
 }
 
 // egressCategoriesFromDecision asks a categories check's questions about
 // an assistant's reply. Observe-only, like every egress content-safety
 // verdict.
-func (e *Engine) egressCategoriesFromDecision(ctx context.Context, c ResolvedCheck, d decisionClassifier, msgs []Message, o ContentSafetyOptions) ([]Violation, error) {
+func (e *Engine) egressCategoriesFromDecision(ctx context.Context, c ResolvedCheck, d decisionClassifier, msgs []Message, timeout time.Duration) ([]Violation, error) {
+	o := contentSafetyOptions(c)
 	cats := e.checkCategories(o)
 	if len(cats) == 0 {
 		return nil, errNoCategories
@@ -263,7 +269,6 @@ func (e *Engine) egressCategoriesFromDecision(ctx context.Context, c ResolvedChe
 			return nil, errTextTooLong
 		}
 	}
-	timeout := safetyTimeout(c)
 	qs := CategoryQuestions(cats, o.Ask, true)
 	dc := &decisionCheck{timeout: timeout}
 	var wg sync.WaitGroup

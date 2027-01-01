@@ -565,3 +565,39 @@ func TestPrepareImageJPEG(t *testing.T) {
 		t.Fatalf("scaled to %v", img.Bounds())
 	}
 }
+
+// The image check reads whole replies, so a child gets no picture from a
+// stream: the image request is refused before it is sent, and a chat stream
+// stops before the picture.
+func TestChildGetsNoStreamedPicture(t *testing.T) {
+	h, _ := childImageSetup(t, true)
+	picture := solidPNG(green, 16, 16)
+	stream := func(frames ...string) {
+		h.upstream.Config.Handler = http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+			w.Header().Set("Content-Type", "text/event-stream")
+			for _, f := range frames {
+				_, _ = w.Write([]byte("data: " + f + "\n\n"))
+			}
+		})
+	}
+	stream(`{"type":"image_generation.partial_image","b64_json":"` + picture + `"}`)
+	rec := h.do(http.MethodPost, "/v1/images/generations", map[string]any{"model": "test-model", "prompt": "a cat", "stream": true})
+	if rec.Code != http.StatusForbidden || !strings.Contains(rec.Body.String(), childImageStreamed[:30]) {
+		t.Errorf("streamed image request: %d %s", rec.Code, rec.Body.String())
+	}
+	for name, frame := range map[string]string{
+		"chat image part":         `{"choices":[{"index":0,"delta":{"images":[{"type":"image_url","image_url":{"url":"data:image/png;base64,` + picture + `"}}]}}]}`,
+		"responses partial":       `{"type":"response.image_generation_call.partial_image","partial_image_b64":"` + picture + `"}`,
+		"provider streams anyway": `{"type":"image_generation.completed","b64_json":"` + picture + `"}`,
+	} {
+		stream(frame, `{"choices":[{"index":0,"delta":{},"finish_reason":"stop"}]}`, "[DONE]")
+		rec := h.do(http.MethodPost, "/v1/chat/completions", chatBody("hello there", true))
+		if strings.Contains(rec.Body.String(), picture) || !strings.Contains(rec.Body.String(), childImageStreamed[:30]) {
+			t.Errorf("%s: %d %.300s", name, rec.Code, rec.Body.String())
+		}
+	}
+	stream(`{"choices":[{"index":0,"delta":{"content":"a kind answer"}}]}`, `{"choices":[{"index":0,"delta":{},"finish_reason":"stop"}]}`, "[DONE]")
+	if rec := h.do(http.MethodPost, "/v1/chat/completions", chatBody("hello there", true)); !strings.Contains(rec.Body.String(), "a kind answer") {
+		t.Errorf("a streamed text reply: %d %s", rec.Code, rec.Body.String())
+	}
+}

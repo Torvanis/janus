@@ -15,6 +15,9 @@ import (
 	"net/url"
 	"strings"
 	"time"
+	"unicode/utf8"
+
+	"github.com/torvanis/janus/internal/safehttp"
 )
 
 // Result is one search hit.
@@ -50,9 +53,7 @@ func Search(ctx context.Context, client *http.Client, cfg Config, query string) 
 	if query == "" {
 		return nil, errors.New("empty search query")
 	}
-	if len(query) > 400 {
-		query = query[:400]
-	}
+	query = cut(query, 400)
 	n := cfg.MaxResults
 	if n <= 0 || n > 10 {
 		n = 5
@@ -111,12 +112,12 @@ func Search(ctx context.Context, client *http.Client, cfg Config, query string) 
 		return nil, ErrNotConfigured
 	}
 	if err != nil {
-		return nil, err
+		return nil, fmt.Errorf("the address of %s is not valid: %w", Label(cfg.Provider), safehttp.WithoutURL(err))
 	}
 	req.Header.Set("Accept", "application/json")
 	resp, err := client.Do(req)
 	if err != nil {
-		return nil, fmt.Errorf("%s did not answer: %w", Label(cfg.Provider), err)
+		return nil, fmt.Errorf("%s did not answer: %w", Label(cfg.Provider), safehttp.WithoutURL(err))
 	}
 	defer func() { _ = resp.Body.Close() }()
 	raw, err := io.ReadAll(io.LimitReader(resp.Body, maxBody))
@@ -134,6 +135,17 @@ func Search(ctx context.Context, client *http.Client, cfg Config, query string) 
 		out = out[:n]
 	}
 	return out, nil
+}
+
+// cut keeps at most n bytes of s, and no part of a letter.
+func cut(s string, n int) string {
+	if len(s) <= n {
+		return s
+	}
+	for n > 0 && !utf8.RuneStart(s[n]) {
+		n--
+	}
+	return s[:n]
 }
 
 func parse(provider string, raw []byte) ([]Result, error) {
@@ -210,8 +222,8 @@ func parse(provider string, raw []byte) ([]Result, error) {
 		if err != nil || (u.Scheme != "http" && u.Scheme != "https") {
 			continue
 		}
-		if len(r.Snippet) > 800 {
-			r.Snippet = r.Snippet[:800] + "…"
+		if short := cut(r.Snippet, 800); short != r.Snippet {
+			r.Snippet = short + "…"
 		}
 		clean = append(clean, r)
 	}
@@ -232,11 +244,22 @@ func statusError(provider string, code int, raw []byte) error {
 		return fmt.Errorf("%s refused JSON output. Add json to search.formats in its settings.yml", name)
 	}
 	msg := strings.TrimSpace(string(raw))
-	if len(msg) > 160 {
-		msg = msg[:160] + "…"
+	if short := cut(msg, 160); short != msg {
+		msg = short + "…"
 	}
-	return fmt.Errorf("%s answered %d: %s", name, code, msg)
+	return &AnswerError{Service: name, Code: code, Body: msg}
 }
+
+// AnswerError is an answer that is not a search result. Its text leaves the
+// body out: a service can repeat the search words in it, and the text is
+// logged and stored. An administrator testing the service may see the body.
+type AnswerError struct {
+	Service string
+	Code    int
+	Body    string
+}
+
+func (e *AnswerError) Error() string { return fmt.Sprintf("%s answered %d", e.Service, e.Code) }
 
 // Label is a provider's display name.
 func Label(provider string) string {
@@ -269,13 +292,14 @@ func stripTags(s string) string {
 	return strings.TrimSpace(b.String())
 }
 
-// FormatForModel renders results as the tool result a model reads.
-func FormatForModel(query string, results []Result) string {
+// FormatForModel renders results as the tool result a model reads. now is the
+// time where the person is, whose date the model goes by.
+func FormatForModel(query string, results []Result, now time.Time) string {
 	if len(results) == 0 {
 		return "No results for “" + query + "”."
 	}
 	var b strings.Builder
-	fmt.Fprintf(&b, "Web results for “%s” (searched %s). Cite the sources you use as markdown links.\n", query, time.Now().UTC().Format("2006-01-02"))
+	fmt.Fprintf(&b, "Web results for “%s” (searched %s). Cite the sources you use as markdown links.\n", query, now.Format("2006-01-02"))
 	for i, r := range results {
 		fmt.Fprintf(&b, "\n[%d] %s\n%s\n%s\n", i+1, r.Title, r.URL, r.Snippet)
 	}

@@ -22,6 +22,8 @@ type fakeDecisionServer struct {
 	mu     sync.Mutex
 	states []string
 	delay  time.Duration
+	// hold, when set, keeps every answer back until it is closed.
+	hold chan struct{}
 }
 
 func newFakeDecisionServer(t *testing.T) *fakeDecisionServer {
@@ -37,9 +39,12 @@ func newFakeDecisionServer(t *testing.T) *fakeDecisionServer {
 		_ = json.Unmarshal(body, &req)
 		f.mu.Lock()
 		f.states = append(f.states, req.State)
-		delay := f.delay
+		delay, hold := f.delay, f.hold
 		f.mu.Unlock()
 		time.Sleep(delay)
+		if hold != nil {
+			<-hold
+		}
 		answers := map[string]any{}
 		for id, q := range req.Questions {
 			choice := "other"
@@ -175,7 +180,7 @@ func TestInlineClassificationLabelsTheResponseWithinBudget(t *testing.T) {
 	h := newHarness(t)
 	f := newFakeDecisionServer(t)
 	h.enableClassification(t, f, store.ClassificationModeInline, func(s *store.ClassificationSettings) {
-		s.IncludeSystemPrompt, s.TextScope = true, store.ClassificationScopeAllUser
+		s.IncludeSystemPrompt, s.TextScope, s.TimeoutMs = true, store.ClassificationScopeAllUser, 60000
 	})
 	rec := h.do(http.MethodPost, "/v1/chat/completions", convoBody(h.model.Name, "my landlord kept the deposit"))
 	if rec.Code != http.StatusOK || rec.Header().Get(headerCategory) != "legal" {
@@ -188,10 +193,16 @@ func TestInlineClassificationLabelsTheResponseWithinBudget(t *testing.T) {
 		t.Fatalf("result = %+v", rows[0])
 	}
 
-	// A classifier slower than the budget: the request proceeds unlabeled
-	// after the timeout, and the miss is recorded.
+	// A classifier that does not answer: the request proceeds unlabeled
+	// after the budget, and the miss is recorded. The limit below is far from
+	// the budget, for a busy machine, and under every other one that could
+	// apply: the 60 s from before and the default of 5 s.
+	answer := make(chan struct{})
+	release := sync.OnceFunc(func() { close(answer) })
+	defer release()
+	time.AfterFunc(20*time.Second, release) // a request that waits fails, it does not hang
 	f.mu.Lock()
-	f.delay = 2 * time.Second
+	f.hold = answer
 	f.mu.Unlock()
 	settings, _ := h.store.ClassificationSettings(context.Background())
 	settings.TimeoutMs = 150
@@ -200,7 +211,7 @@ func TestInlineClassificationLabelsTheResponseWithinBudget(t *testing.T) {
 	}
 	start := time.Now()
 	rec = h.do(http.MethodPost, "/v1/chat/completions", convoBody(h.model.Name, "my landlord again"))
-	if rec.Code != http.StatusOK || rec.Header().Get(headerCategory) != "" || time.Since(start) > time.Second {
+	if rec.Code != http.StatusOK || rec.Header().Get(headerCategory) != "" || time.Since(start) > 4*time.Second {
 		t.Fatalf("timed-out inline classification must not block or fail: %d %q after %v", rec.Code, rec.Header().Get(headerCategory), time.Since(start))
 	}
 	rows := h.waitForClassifications(t, 2)

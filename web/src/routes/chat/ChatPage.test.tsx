@@ -63,7 +63,11 @@ describe('ChatPage billing context', () => {
     await waitFor(() => expect(screen.getByRole('option', { name: 'team-model' })).toBeTruthy());
     expect(screen.queryByRole('option', { name: 'embedder' })).toBeNull();
     expect(screen.getByLabelText('Billed to').textContent).toContain('Household');
-    expect(mocked.get.mock.calls.map((c) => c[0])).toContain('/api/v1/models');
+    // Without the seven-day figures, which Chat does not show and which take a
+    // read of two weeks of the request log.
+    const asked = mocked.get.mock.calls.filter((c) => c[0].startsWith('/api/v1/models'));
+    expect(asked.length).toBeGreaterThan(0);
+    for (const call of asked) expect(call).toEqual(['/api/v1/models', { params: { activity: 'false' } }]);
   });
 
   it('says plainly when nothing is available under the selection', async () => {

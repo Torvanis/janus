@@ -125,6 +125,20 @@ export function formatDate(value: string | undefined): string {
   return new Intl.DateTimeFormat(undefined, { dateStyle: 'medium' }).format(date);
 }
 
+/** The last second of a "YYYY-MM-DD" day in the viewer's time zone, as RFC 3339. */
+export function endOfLocalDay(day: string): string {
+  return new Date(`${day}T23:59:59`).toISOString();
+}
+
+/** The "YYYY-MM-DD" day a timestamp falls on in the viewer's time zone; '' for none. */
+export function localDay(value: string | undefined): string {
+  if (!value || value.startsWith('0001-01-01')) return '';
+  const at = new Date(value);
+  if (Number.isNaN(at.getTime())) return '';
+  const pad = (n: number, width = 2) => String(n).padStart(width, '0');
+  return `${pad(at.getFullYear(), 4)}-${pad(at.getMonth() + 1)}-${pad(at.getDate())}`;
+}
+
 /** Relative time such as "4 minutes ago" or "in 3 hours". */
 export function formatRelative(value: string | undefined): string {
   if (!value || value.startsWith('0001-01-01')) return 'never';
@@ -201,6 +215,7 @@ const MODALITY_LABELS: Record<string, string> = {
   decision: 'Decision',
   fine_tune: 'Fine-tuning',
   classification: 'Classifier call',
+  realtime: 'Live voice',
 };
 
 /** Names a modality for people; unknown values fall back to title case. */

@@ -51,7 +51,9 @@ func (f *stallingFinalStore) do(ctx context.Context, key string, write func(cont
 		<-ctx.Done()
 		return ctx.Err()
 	}
-	return write(ctx)
+	// An ordinary write takes as long as it takes: on a loaded machine one can
+	// pass the attempt's time limit, which adds a retry that no stall planned.
+	return write(context.WithoutCancel(ctx))
 }
 
 func (f *stallingFinalStore) FinishChatMessage(ctx context.Context, m *store.ChatMessage) error {
@@ -73,11 +75,9 @@ func TestChatStopRetriesTheStoppedWriteWhenTheStoreStalls(t *testing.T) {
 		"message " + store.ChatStatusStopped: {"stall", "stall", "late"},
 		"run " + store.ChatStatusStopped:     {"stall", "stall", "late"},
 	}}
-	// A 2 s attempt stands in for the 5 s one: the store hangs past
-	// whatever the timeout is. It must stay well above a real write on a
-	// loaded runner, or an ordinary write also times out and adds a retry
-	// (300 ms did on the FIPS job: 6 run writes instead of 5).
-	h.server.chatFinal = chatFinalWrites{store: fake, attempt: 2 * time.Second, budget: 60 * time.Second,
+	// A short attempt stands in for the 5 s one: the store hangs past
+	// whatever the timeout is, and only where the plan says so.
+	h.server.chatFinal = chatFinalWrites{store: fake, attempt: 300 * time.Millisecond, budget: 60 * time.Second,
 		backoff: 20 * time.Millisecond, maxWait: 100 * time.Millisecond}
 	u := newStopUpstream(t, h, "stream")
 	b := chatReplicaB(t, h)
@@ -117,6 +117,12 @@ func TestChatStopRetriesTheStoppedWriteWhenTheStoreStalls(t *testing.T) {
 				ms, rs, fake.calls("message stopped"), fake.calls("run stopped"))
 		}
 		time.Sleep(20 * time.Millisecond)
+	}
+	// The run's second final write comes after the usage is on the message.
+	settled, cancel := context.WithTimeout(ctx, 60*time.Second)
+	defer cancel()
+	if left := h.server.WaitChatReplies(settled); left != 0 {
+		t.Fatalf("%d replies did not finish", left)
 	}
 	// Stalled, stalled, committed late, then the retry that landed; then
 	// the write that adds the usage (and the run's second final write).

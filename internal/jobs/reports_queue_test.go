@@ -10,7 +10,6 @@ import (
 	"log/slog"
 	"net/url"
 	"os"
-	"path/filepath"
 	"strings"
 	"sync"
 	"testing"
@@ -26,7 +25,7 @@ func queueStore(t *testing.T) *store.Store {
 	t.Helper()
 	dsn := os.Getenv("JANUS_ROLLUP_TEST_DATABASE_URL")
 	if dsn == "" {
-		db, err := store.Open(context.Background(), "sqlite://"+filepath.Join(t.TempDir(), "janus.db"))
+		db, err := store.Open(context.Background(), tempSQLite(t))
 		if err != nil {
 			t.Fatal(err)
 		}

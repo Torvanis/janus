@@ -2,7 +2,6 @@ package quota
 
 import (
 	"context"
-	"fmt"
 	"log/slog"
 	"sort"
 	"strings"
@@ -103,9 +102,12 @@ type Notifier func(ctx context.Context, ev ThresholdEvent)
 // Engine evaluates and records quota consumption.
 //
 // User/service calendar counters use a durable ledger with an in-process
-// cache. Rolling windows and all team counters read the usage-event log on
-// every evaluation. Team event attribution can be explicitly reassigned, so a
-// cached or historical ledger value cannot be authoritative for a team.
+// cache. Rolling windows and all team counters are summed from the usage-event
+// log, since team attribution can be explicitly reassigned and a ledger cannot
+// follow that. Their sum is kept for counterTTL like the ledger's value, and
+// what this replica records meanwhile is added to it. Another replica's
+// traffic shows with the next sum. The next sum reads only the newest part of
+// the window again (settledSum).
 type Engine struct {
 	store    *store.Store
 	notifier Notifier
@@ -118,6 +120,10 @@ type Engine struct {
 
 	mu    sync.Mutex
 	cache map[string]*cacheEntry
+	logs  map[string]*logCounter
+	// rereading lets one window at a time be read whole in the background.
+	rereading sync.Mutex
+	clock     func() time.Time
 
 	// Rule definitions are configuration, not consumption: they are cached
 	// for ruleTTL like other hot-path config (JANUS_CONFIG_CACHE_TTL_SECONDS).
@@ -196,15 +202,62 @@ func (e *Engine) rulesFor(ctx context.Context, subject Subject) ([]*store.Quota,
 	return quotas, nil
 }
 
+// counterTTL is how long a counter is reused before it is read again.
+const counterTTL = 5 * time.Second
+
 type cacheEntry struct {
 	value       int64
 	windowStart time.Time
 	loadedAt    time.Time
 }
 
+// logCounter is the cached sum of a quota counted from the log. sum lets one
+// caller read the log at a time; the others wait and reuse its answer.
+type logCounter struct {
+	sum   sync.Mutex
+	entry *cacheEntry
+	// settled is the older part of the sum.
+	settled *settledSum
+	// added is everything this replica recorded for the quota so far. The
+	// part recorded while a sum ran is added to its result.
+	added int64
+}
+
+// settledSum is the sum of a window's usage older than settleAfter. Adding up a
+// busy team's month takes seconds, so it is read whole only now and then:
+// what grows older is added, what leaves a rolling window is taken off, and
+// the rest of the window is summed each time. Older usage does change, when a
+// key moves to another team with its history, a lost voice call is recorded
+// late, or old usage is deleted; the log's mark tells, and the window is read
+// whole at once.
+type settledSum struct {
+	of         string    // the rule it was read for (ruleKey)
+	start, cut time.Time // from the start of the window to cut
+	value      int64
+	mark       store.QuotaLogMark
+	readAt     time.Time // when the window was read whole
+}
+
+const (
+	// settleAfter is longer than usage takes to be written (as the store's
+	// rollupGrace is, twice over).
+	settleAfter = 10 * time.Minute
+	// rereadEvery is how often a window in use is read whole all the same, in
+	// the background: a safeguard against changes nobody marked, such as those
+	// of a replica of the previous release.
+	rereadEvery = 10 * time.Minute
+	// rereadTimeout bounds such a read.
+	rereadTimeout = 5 * time.Minute
+)
+
+// ruleKey names everything about a quota that decides what its sum counts.
+func ruleKey(q *store.Quota) string {
+	return strings.Join([]string{q.SubjectType, q.SubjectID, q.ModelID, q.Metric, q.Window}, "|")
+}
+
 // NewEngine builds a quota engine.
 func NewEngine(s *store.Store) *Engine {
-	return &Engine{store: s, cache: map[string]*cacheEntry{}}
+	return &Engine{store: s, cache: map[string]*cacheEntry{}, logs: map[string]*logCounter{}, clock: time.Now}
 }
 
 // SetNotifier registers the threshold-crossing sink.
@@ -286,6 +339,13 @@ func containsID(ids []string, id string) bool {
 // usage is only recorded post-flight, so without the pending delta a lone
 // large stream would never be cut by what it is itself consuming.
 func (e *Engine) CheckWithPending(ctx context.Context, subject Subject, modelID string, pending Delta, also ...string) (Decision, error) {
+	return e.check(ctx, subject, modelID, func(*store.Quota) Delta { return pending }, "", also...)
+}
+
+// CheckRunning is CheckWithPending for work in progress on several requests
+// at once (voice calls): pending says, for each rule, what is used but not
+// recorded yet and counts toward it.
+func (e *Engine) CheckRunning(ctx context.Context, subject Subject, modelID string, pending func(q *store.Quota) Delta, also ...string) (Decision, error) {
 	return e.check(ctx, subject, modelID, pending, "", also...)
 }
 
@@ -293,10 +353,10 @@ func (e *Engine) CheckWithPending(ctx context.Context, subject Subject, modelID 
 // sub-call skips request-count quotas: the user's message that started it
 // was admitted (and counted) once.
 func (e *Engine) CheckIgnoring(ctx context.Context, subject Subject, modelID, metric string, also ...string) (Decision, error) {
-	return e.check(ctx, subject, modelID, Delta{}, metric, also...)
+	return e.check(ctx, subject, modelID, func(*store.Quota) Delta { return Delta{} }, metric, also...)
 }
 
-func (e *Engine) check(ctx context.Context, subject Subject, modelID string, pending Delta, ignore string, also ...string) (Decision, error) {
+func (e *Engine) check(ctx context.Context, subject Subject, modelID string, pending func(*store.Quota) Delta, ignore string, also ...string) (Decision, error) {
 	quotas, err := e.Applicable(ctx, subject, modelID, also...)
 	if err != nil {
 		return Decision{Allowed: true}, err
@@ -316,7 +376,7 @@ func (e *Engine) check(ctx context.Context, subject Subject, modelID string, pen
 			// A quota that cannot be evaluated must not silently permit spend.
 			return Decision{Allowed: false}, err
 		}
-		if status.Current+pending.For(q.Metric) >= status.Limit {
+		if status.Current+pending(q).For(q.Metric) >= status.Limit {
 			return Decision{Allowed: false, Breached: status, HardKill: q.BreachBehavior == store.BreachHardKill}, nil
 		}
 	}
@@ -338,8 +398,7 @@ func (e *Engine) HardKillActive(ctx context.Context, subject Subject, modelID st
 	return false
 }
 
-// eventSourced reports a quota counted from the usage-event log on every
-// evaluation rather than from the calendar ledger: rolling windows, team
+// eventSourced reports a quota counted from the usage-event log rather than from the calendar ledger: rolling windows, team
 // quotas, and media quotas (whose holds must be weighed against exactly
 // what is recorded).
 func eventSourced(q *store.Quota) bool {
@@ -366,9 +425,12 @@ func (e *Engine) Reserve(ctx context.Context, subject Subject, modelID string, p
 	var items []store.QuotaHoldItem
 	resets := map[string]time.Time{}
 	for _, q := range quotas {
-		kind, _, ok := store.MediaMetric(q.Metric)
+		kind, measure, ok := store.MediaMetric(q.Metric)
 		if !ok || kind != plan.Kind {
 			continue
+		}
+		if measure == store.MediaMeasureCount && plan.Count == 0 {
+			continue // speech read in parts makes no clip, so no limit on clips stops it
 		}
 		start, resetAt, err := WindowBounds(q.Window, now)
 		if err != nil {
@@ -404,17 +466,66 @@ func (e *Engine) Release(ctx context.Context, ref string) error {
 	return e.store.ReleaseQuotaHolds(ctx, ref)
 }
 
-// Record applies a completed request's usage to every applicable quota and
-// raises threshold alerts at 80%, 95%, and breach.
-func (e *Engine) Record(ctx context.Context, subject Subject, modelID string, d Delta, also ...string) error {
+// LedgerAdds lists what usage of this size adds to the calendar counters of
+// the quotas that apply. The caller sets it on the usage event
+// (store.UsageEvent.Ledger), whose transaction writes it, and then calls
+// Recorded. at is the event's own time: it decides the window, as it does
+// when the counter is compared with the log.
+//
+// A quota counted from the log is told here, before the write: a sum read
+// while the event is written may have it already, and adding it afterwards
+// counted it twice. A sum that began earlier than the commit misses it until
+// the next one (counterTTL).
+func (e *Engine) LedgerAdds(ctx context.Context, subject Subject, modelID string, d Delta, at time.Time, also ...string) ([]store.LedgerAdd, error) {
+	quotas, err := e.Applicable(ctx, subject, modelID, also...)
+	if err != nil {
+		return nil, err
+	}
+	var out []store.LedgerAdd
+	for _, q := range quotas {
+		amount := d.For(q.Metric)
+		if amount == 0 {
+			continue
+		}
+		if eventSourced(q) {
+			e.addLogged(q, amount)
+			out = append(out, store.LedgerAdd{QuotaID: q.ID, Counted: true})
+			continue
+		}
+		start, _, err := WindowBounds(q.Window, at)
+		if err != nil {
+			return nil, err
+		}
+		out = append(out, store.LedgerAdd{QuotaID: q.ID, WindowStart: start, Amount: amount})
+	}
+	return out, nil
+}
+
+// Recorded takes in a usage event that has been written: it refreshes the
+// cached counters from what the write returned (adds) and raises threshold
+// alerts at 80%, 95%, and breach. A counter the event did not write to (its
+// rule could not be read, or is newer) is brought in line with the log.
+func (e *Engine) Recorded(ctx context.Context, subject Subject, modelID string, d Delta, adds []store.LedgerAdd, also ...string) error {
+	return e.recorded(ctx, subject, modelID, d, adds, true, also...)
+}
+
+// recorded is Recorded; logged says that the usage has an event in the log.
+func (e *Engine) recorded(ctx context.Context, subject Subject, modelID string, d Delta, adds []store.LedgerAdd, logged bool, also ...string) error {
 	quotas, err := e.Applicable(ctx, subject, modelID, also...)
 	if err != nil {
 		return err
 	}
 	now := time.Now().UTC()
+	written := make(map[string]store.LedgerAdd, len(adds))
+	counted := map[string]bool{}
+	for _, a := range adds {
+		if a.Written {
+			written[a.QuotaID] = a
+		}
+		counted[a.QuotaID] = a.Counted
+	}
 	for _, q := range quotas {
-		delta := d.For(q.Metric)
-		if delta == 0 {
+		if d.For(q.Metric) == 0 {
 			continue
 		}
 		windowStart, resetAt, err := WindowBounds(q.Window, now)
@@ -423,24 +534,68 @@ func (e *Engine) Record(ctx context.Context, subject Subject, modelID string, d 
 		}
 		var current int64
 		if eventSourced(q) {
-			// Rolling, team and media counters use events already persisted
-			// before Record. Adding the delta again would double-count.
-			current, err = e.sumEvents(ctx, q, windowStart)
-			if err != nil {
-				return err
+			// The event is in the log: a new sum has it, a kept one got it
+			// before the write (LedgerAdds), or gets it here if the rule
+			// was not known then.
+			switch {
+			case !logged:
+				e.forgetLogged(q.ID)
+			case !counted[q.ID]:
+				e.addLogged(q, d.For(q.Metric))
 			}
+			current, err = e.logValue(ctx, q, windowStart, now)
+		} else if a, ok := written[q.ID]; ok {
+			if !a.WindowStart.Equal(windowStart) {
+				continue // the event belongs to the window that just ended
+			}
+			current = a.Value
+			e.remember(q.ID, current, windowStart, now)
 		} else {
-			current, err = e.store.AddLedger(ctx, q.ID, windowStart, delta)
-			if err != nil {
-				return err
-			}
-			e.mu.Lock()
-			e.cache[q.ID] = &cacheEntry{value: current, windowStart: windowStart, loadedAt: now}
-			e.mu.Unlock()
+			current, err = e.rebuild(ctx, q, windowStart, now)
+		}
+		if err != nil {
+			return err
 		}
 		e.raiseThresholds(ctx, q, current, windowStart, resetAt)
 	}
 	return nil
+}
+
+// Record adds usage that has no event of its own to the counters. A request
+// goes through LedgerAdds, its usage event and Recorded instead: added apart
+// from its event, usage can be counted twice by a rebuild in between.
+func (e *Engine) Record(ctx context.Context, subject Subject, modelID string, d Delta, also ...string) error {
+	adds, err := e.LedgerAdds(ctx, subject, modelID, d, time.Now().UTC(), also...)
+	if err != nil {
+		return err
+	}
+	for i := range adds {
+		a := &adds[i]
+		if a.Counted {
+			continue
+		}
+		if a.Value, err = e.store.AddLedger(ctx, a.QuotaID, a.WindowStart, a.Amount); err != nil {
+			return err
+		}
+		a.Written = true
+	}
+	return e.recorded(ctx, subject, modelID, d, adds, false, also...)
+}
+
+func (e *Engine) remember(quotaID string, value int64, windowStart, now time.Time) {
+	e.mu.Lock()
+	e.cache[quotaID] = &cacheEntry{value: value, windowStart: windowStart, loadedAt: now}
+	e.mu.Unlock()
+}
+
+// rebuild corrects a calendar counter from the usage log and caches it.
+func (e *Engine) rebuild(ctx context.Context, q *store.Quota, windowStart, now time.Time) (int64, error) {
+	value, err := e.store.ReconcileLedger(ctx, q, windowStart)
+	if err != nil {
+		return 0, err
+	}
+	e.remember(q.ID, value, windowStart, now)
+	return value, nil
 }
 
 // DefaultAlertThresholds are the documented warning tiers used when a quota rule
@@ -567,16 +722,183 @@ func sumEventsIn(ctx context.Context, st *store.Store, q *store.Quota, start tim
 	return st.SumMetricSince(ctx, q.SubjectType, q.SubjectID, q.ModelID, q.Metric, start)
 }
 
-// currentValue bypasses ledgers and caches for teams: explicit history moves
-// must affect both teams across replicas immediately, without reconciliation.
+// logValue is the value of a quota counted from the log, at most counterTTL
+// old. Media quotas are always summed: their reservations are exact.
+func (e *Engine) logValue(ctx context.Context, q *store.Quota, windowStart, now time.Time) (int64, error) {
+	if store.IsMediaMetric(q.Metric) {
+		return e.sumEvents(ctx, q, windowStart)
+	}
+	c := e.logCounter(q.ID)
+	kept := func() (int64, bool) {
+		e.mu.Lock()
+		defer e.mu.Unlock()
+		if c.entry == nil || now.Sub(c.entry.loadedAt) >= counterTTL ||
+			(!IsRolling(q.Window) && !c.entry.windowStart.Equal(windowStart)) {
+			return 0, false
+		}
+		return c.entry.value, true
+	}
+	if v, ok := kept(); ok {
+		return v, nil
+	}
+	c.sum.Lock()
+	defer c.sum.Unlock()
+	if v, ok := kept(); ok {
+		return v, nil
+	}
+	// Its age counts from here, not from now: this request may have waited.
+	read := e.clock().UTC()
+	value, before, err := e.sumLog(ctx, q, c, windowStart, read)
+	if err != nil {
+		return 0, err
+	}
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	value += c.added - before
+	if e.logs[q.ID] == c { // not forgotten meanwhile
+		c.entry = &cacheEntry{value: value, windowStart: windowStart, loadedAt: read}
+	}
+	return value, nil
+}
+
+// sumLog adds up a quota's window, reading as little of the log as it can.
+// before is c.added when the read that gave the sum began. The caller holds
+// c.sum.
+func (e *Engine) sumLog(ctx context.Context, q *store.Quota, c *logCounter, start, now time.Time) (sum, before int64, err error) {
+	e.mu.Lock()
+	kept, before := c.settled, c.added
+	e.mu.Unlock()
+	if kept != nil && IsRolling(q.Window) && start.Before(kept.start) {
+		start = kept.start // a request that waited for another one's sum
+	}
+	if kept != nil && kept.of == ruleKey(q) && (start.Equal(kept.start) || (IsRolling(q.Window) && !start.After(kept.cut))) {
+		next := *kept
+		next.start = start
+		if cut := now.Add(-settleAfter); cut.After(next.cut) {
+			next.cut = cut
+		}
+		sums, mark, err := e.store.SumQuotaSpans(ctx, q, start,
+			store.QuotaSpan{From: kept.start, To: next.start}, store.QuotaSpan{From: kept.cut, To: next.cut}, store.QuotaSpan{From: next.cut})
+		if err != nil {
+			return 0, 0, err
+		}
+		deleted := !mark.RetentionBefore.Equal(kept.mark.RetentionBefore) && mark.RetentionBefore.After(kept.start)
+		if mark.Rewritten == kept.mark.Rewritten && !deleted {
+			next.value += sums[1] - sums[0]
+			e.mu.Lock()
+			if c.settled == kept { // not read whole meanwhile
+				c.settled = &next
+			}
+			e.mu.Unlock()
+			if now.Sub(kept.readAt) >= rereadEvery {
+				e.reread(q, c)
+			}
+			return next.value + sums[2], before, nil
+		}
+		// This second read has what was recorded during the first one.
+		now = e.clock().UTC()
+		e.mu.Lock()
+		before = c.added
+		e.mu.Unlock()
+	}
+	settled, recent, err := e.sumWhole(ctx, q, start, now)
+	if err != nil {
+		return 0, 0, err
+	}
+	e.mu.Lock()
+	c.settled = settled
+	e.mu.Unlock()
+	return settled.value + recent, before, nil
+}
+
+// sumWhole reads all of a quota's window.
+func (e *Engine) sumWhole(ctx context.Context, q *store.Quota, start, now time.Time) (*settledSum, int64, error) {
+	cut := now.Add(-settleAfter)
+	if cut.Before(start) {
+		cut = start
+	}
+	sums, mark, err := e.store.SumQuotaSpans(ctx, q, start, store.QuotaSpan{From: start, To: cut}, store.QuotaSpan{From: cut})
+	if err != nil {
+		return nil, 0, err
+	}
+	return &settledSum{of: ruleKey(q), start: start, cut: cut, value: sums[0], mark: mark, readAt: now}, sums[1], nil
+}
+
+// reread reads a window whole while requests go on with what is kept.
+func (e *Engine) reread(q *store.Quota, c *logCounter) {
+	if !e.rereading.TryLock() {
+		return // the next sum asks again
+	}
+	go func() {
+		defer e.rereading.Unlock()
+		// Not the request's context: it may carry a transaction.
+		ctx, cancel := context.WithTimeout(context.Background(), rereadTimeout)
+		defer cancel()
+		now := e.clock().UTC()
+		start, _, err := WindowBounds(q.Window, now)
+		var settled *settledSum
+		if err == nil {
+			settled, _, err = e.sumWhole(ctx, q, start, now)
+		}
+		if err != nil {
+			slog.WarnContext(ctx, "read a quota's window again", "error", err.Error(), "quota_id", q.ID)
+			return
+		}
+		e.mu.Lock()
+		defer e.mu.Unlock()
+		if c.settled != nil && c.settled.of == settled.of && c.settled.readAt.Before(now) {
+			c.settled = settled
+		}
+	}()
+}
+
+func (e *Engine) logCounter(quotaID string) *logCounter {
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	c := e.logs[quotaID]
+	if c == nil {
+		c = &logCounter{}
+		e.logs[quotaID] = c
+	}
+	return c
+}
+
+func (e *Engine) addLogged(q *store.Quota, amount int64) {
+	if store.IsMediaMetric(q.Metric) {
+		return
+	}
+	c := e.logCounter(q.ID)
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	c.added += amount
+	if c.entry != nil {
+		c.entry.value += amount
+	}
+}
+
+func (e *Engine) forgetLogged(quotaID string) {
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	delete(e.logs, quotaID)
+}
+
+// ForgetCounters drops every cached counter on this replica. Call after
+// recorded usage moved to another team.
+func (e *Engine) ForgetCounters() {
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	e.cache = map[string]*cacheEntry{}
+	e.logs = map[string]*logCounter{}
+}
+
 func (e *Engine) currentValue(ctx context.Context, q *store.Quota, windowStart, now time.Time) (int64, error) {
 	if eventSourced(q) {
-		return e.sumEvents(ctx, q, windowStart)
+		return e.logValue(ctx, q, windowStart, now)
 	}
 	e.mu.Lock()
 	entry, ok := e.cache[q.ID]
 	e.mu.Unlock()
-	if ok && entry.windowStart.Equal(windowStart) && now.Sub(entry.loadedAt) < 5*time.Second {
+	if ok && entry.windowStart.Equal(windowStart) && now.Sub(entry.loadedAt) < counterTTL {
 		return entry.value, nil
 	}
 
@@ -587,26 +909,16 @@ func (e *Engine) currentValue(ctx context.Context, q *store.Quota, windowStart, 
 	if value == 0 {
 		// Either a genuinely fresh window or a ledger that was lost. Rebuilding
 		// from the immutable event log makes both cases correct.
-		rebuilt, rebuildErr := e.sumEvents(ctx, q, windowStart)
-		if rebuildErr != nil {
-			return 0, rebuildErr
-		}
-		if rebuilt > 0 {
-			if err := e.store.SetLedger(ctx, q.ID, windowStart, rebuilt); err != nil {
-				return 0, err
-			}
-		}
-		value = rebuilt
+		return e.rebuild(ctx, q, windowStart, now)
 	}
-	e.mu.Lock()
-	e.cache[q.ID] = &cacheEntry{value: value, windowStart: windowStart, loadedAt: now}
-	e.mu.Unlock()
+	e.remember(q.ID, value, windowStart, now)
 	return value, nil
 }
 
-// Reconcile rewrites every calendar-window ledger row from the event log. It
-// runs on a schedule and after a cache loss, and is the recovery path when the
-// fast counter store is unavailable.
+// Reconcile corrects every calendar counter from the event log. It runs on a
+// schedule and after a cache loss, and is the recovery path when the fast
+// counter store is unavailable. Requests recorded meanwhile are neither lost
+// nor counted twice (store.ReconcileLedger).
 func (e *Engine) Reconcile(ctx context.Context) error {
 	quotas, err := e.store.ListQuotas(ctx)
 	if err != nil {
@@ -617,21 +929,19 @@ func (e *Engine) Reconcile(ctx context.Context) error {
 		return err
 	}
 	for _, q := range quotas {
-		if IsRolling(q.Window) || store.IsMediaMetric(q.Metric) {
-			continue
+		if eventSourced(q) {
+			continue // counted from the log on every evaluation
 		}
 		windowStart, _, err := WindowBounds(q.Window, now)
 		if err != nil {
 			return err
 		}
-		value, err := e.sumEvents(ctx, q, windowStart)
-		if err != nil {
+		if _, err := e.store.ReconcileLedger(ctx, q, windowStart); err != nil {
 			return err
 		}
-		if err := e.store.SetLedger(ctx, q.ID, windowStart, value); err != nil {
-			return fmt.Errorf("reconcile quota %s: %w", q.ID, err)
-		}
 	}
+	// Not the sums of the log: they are read again on their own (settledSum),
+	// and forgetting them would make the next request of every team wait.
 	e.mu.Lock()
 	e.cache = map[string]*cacheEntry{}
 	e.mu.Unlock()

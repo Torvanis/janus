@@ -8,6 +8,7 @@ import (
 	"encoding/base64"
 	"fmt"
 	"net/http"
+	"strings"
 	"sync"
 	"time"
 )
@@ -31,6 +32,8 @@ type Session struct {
 	AbsoluteEnds time.Time
 	// IdleTimeout is the idle limit in force for this session's user.
 	IdleTimeout time.Duration
+	// User is the session's user as Get read it; nil when it did not.
+	User *SessionUser
 }
 
 // TimeoutError is ErrNoSession for a session that just ended on a limit,
@@ -57,6 +60,35 @@ func WithBackground(ctx context.Context) context.Context {
 func IsBackground(ctx context.Context) bool {
 	v, _ := ctx.Value(backgroundKey{}).(bool)
 	return v
+}
+
+type passwordChangeKey struct{}
+
+// passwordChangePrefix starts the id of a session opened with a password that
+// must be replaced first. The id is made by Janus and looked up whole, so the
+// mark cannot be added or removed by the browser, and every replica sees it.
+const passwordChangePrefix = "pwchange."
+
+// WithPasswordChangeRequired makes Create open a session that is only good
+// for replacing the password it was opened with.
+func WithPasswordChangeRequired(ctx context.Context) context.Context {
+	return context.WithValue(ctx, passwordChangeKey{}, true)
+}
+
+// PasswordChangeRequired reports that the session was opened with a temporary
+// or expired password. It stays so for the life of the session: changing the
+// password ends it and opens an ordinary one.
+func (s *Session) PasswordChangeRequired() bool {
+	return s != nil && strings.HasPrefix(s.ID, passwordChangePrefix)
+}
+
+// newSessionID makes the random id of a session.
+func newSessionID(ctx context.Context) (string, error) {
+	id, err := randomToken()
+	if required, _ := ctx.Value(passwordChangeKey{}).(bool); required {
+		id = passwordChangePrefix + id
+	}
+	return id, err
 }
 
 // ActivityHeader is sent by the app with "background" on requests it makes
@@ -98,8 +130,8 @@ func NewMemorySessionStore(ttl, idleTimeout time.Duration) *MemorySessionStore {
 }
 
 // Create issues a new session for the user.
-func (m *MemorySessionStore) Create(_ context.Context, userID string) (*Session, error) {
-	id, err := randomToken()
+func (m *MemorySessionStore) Create(ctx context.Context, userID string) (*Session, error) {
+	id, err := newSessionID(ctx)
 	if err != nil {
 		return nil, err
 	}

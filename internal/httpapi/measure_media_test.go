@@ -220,14 +220,15 @@ func TestSelfHostedMediaIsMeasuredAndPriced(t *testing.T) {
 	if ev.AccountingMode != usage.AccountingMeasured || ev.BilledUnit != "image" || ev.BilledQuantity != 3 || ev.CostNano != 30_000_000 {
 		t.Errorf("image edit: %s %s %v cost %d", ev.AccountingMode, ev.BilledUnit, ev.BilledQuantity, ev.CostNano)
 	}
-	// The transcript's own tokens keep the model's token rates (the test
-	// model has some); the audio adds its per-minute line.
+	// The line per minute is the whole price: the transcript's tokens, which
+	// Janus only estimates here, are not billed beside it at the token rates
+	// the test model has.
 	ev = next("/v1/audio/transcriptions", map[string]string{"model": "test-model", "response_format": "verbose_json"}, "file", "a.mp3", []byte("ID3 mp3 bytes"))
-	if ev.BilledUnit != "audio_minute" || ev.BilledQuantity != 0.75 || ev.CostNano < 4_500_000 || ev.BilledLine != "price_audio_minute_nanousd" {
+	if ev.BilledUnit != "audio_minute" || ev.BilledQuantity != 0.75 || ev.CostNano != 4_500_000 || ev.BilledLine != "price_audio_minute_nanousd" {
 		t.Errorf("STT verbose_json: %s %v cost %d line %q", ev.BilledUnit, ev.BilledQuantity, ev.CostNano, ev.BilledLine)
 	}
 	ev = next("/v1/audio/transcriptions", map[string]string{"model": "test-model"}, "file", "a.wav", testWAV(120))
-	if ev.BilledUnit != "audio_minute" || ev.BilledQuantity != 2 || ev.CostNano < 12_000_000 || ev.TokensIn != 0 {
+	if ev.BilledUnit != "audio_minute" || ev.BilledQuantity != 2 || ev.CostNano != 12_000_000 || ev.TokensIn != 0 {
 		t.Errorf("STT WAV upload: %s %v cost %d in %d", ev.BilledUnit, ev.BilledQuantity, ev.CostNano, ev.TokensIn)
 	}
 	// Seconds reported as usage: the per-minute line prices the audio and

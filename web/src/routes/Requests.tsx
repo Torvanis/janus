@@ -3,15 +3,25 @@ import { useState, type ReactNode } from 'react';
 import { Link } from 'react-router-dom';
 import { useQuery } from '@tanstack/react-query';
 import { api, qs } from '../lib/api';
-import { publicModelName, type Model, type UsageEvent } from '../lib/types';
-import { formatDuration, formatNumber, formatUSD, modalityLabel } from '../lib/format';
+import { publicModelName, type ChargedRuns, type Model, type UsageEvent } from '../lib/types';
+import { formatNumber, formatUSD, modalityLabel } from '../lib/format';
 import { AsyncSection, Drawer, EmptyState, Pagination } from '../components/ui';
 import { StatusBadge } from '../components/StatusBadge';
 import { ChargedTeam } from '../components/ChargedTeam';
 import { TimeCell } from '../components/TableText';
 import { useUrlState, useUrlStateBatch } from '../lib/hooks';
 import { t } from '../lib/i18n';
-import { FilterSelect, RangePicker, RequestDetail, SortHeader, TokenSizeFilter, tokenSizeParams, type RangeKey } from './shared';
+import {
+  FilterSelect,
+  RangePicker,
+  RequestDetail,
+  SortHeader,
+  TokenSizeFilter,
+  requestDuration,
+  tokenSizeParams,
+  type RangeKey,
+  RequestCost,
+} from './shared';
 import { useLocalOnly } from '../app/session';
 
 const PAGE_SIZE = 50;
@@ -32,6 +42,7 @@ const MODALITIES = [
   'moderation',
   'decision',
   'fine_tune',
+  'realtime',
 ];
 
 export function RequestsPage(): ReactNode {
@@ -76,7 +87,7 @@ export function RequestsPage(): ReactNode {
   const requests = useQuery({
     queryKey: ['requests', range, modality, status, model, tokenID, tokensIn, tokensOut, sort, offset],
     queryFn: () =>
-      api.get<{ requests: UsageEvent[]; total_count: number }>(
+      api.get<{ requests: UsageEvent[]; total_count: number; classifier_cost?: ChargedRuns }>(
         `/api/v1/requests${qs({ ...filterParams, limit: PAGE_SIZE, offset })}`,
       ),
     refetchInterval: 15_000,
@@ -199,6 +210,11 @@ export function RequestsPage(): ReactNode {
                         <SortHeader label={t('tables.tokensIn')} sortKey="tokens_in" active={sort} onSort={setSort} />
                         <SortHeader label={t('tables.tokensOut')} sortKey="tokens_out" active={sort} onSort={setSort} />
                         {localOnly ? null : <SortHeader label={t('tables.cost')} sortKey="cost" active={sort} onSort={setSort} />}
+                        {!localOnly && data.classifier_cost ? (
+                          <th scope="col" className="num" title={t('requests.classifierRunsHint')}>
+                            {t('requests.classifierRuns')}
+                          </th>
+                        ) : null}
                       </tr>
                     </thead>
                     <tbody>
@@ -221,15 +237,32 @@ export function RequestsPage(): ReactNode {
                           <td>
                             <StatusBadge status={event.http_status} streaming={event.streaming} />
                           </td>
-                          <td className="num small">{formatDuration(event.latency_ms)}</td>
+                          <td className="num small">{requestDuration(event)}</td>
                           <td className="num small">{formatNumber(event.tokens_in)}</td>
                           <td className="num small">{formatNumber(event.tokens_out)}</td>
-                          {localOnly ? null : <td className="num small">{formatUSD(event.cost_nanousd)}</td>}
+                          {localOnly ? null : (
+                            <td className="num small">
+                              <RequestCost event={event} />
+                            </td>
+                          )}
+                          {!localOnly && data.classifier_cost ? (
+                            <td className="num small">
+                              {event.classifier_runs ? formatUSD(event.classifier_cost_nanousd ?? 0) : '—'}
+                            </td>
+                          ) : null}
                         </tr>
                       ))}
                     </tbody>
                   </table>
                 </div>
+                {!localOnly && data.classifier_cost?.unlisted_runs ? (
+                  <p className="small muted" style={{ margin: 'var(--janus-space-3)' }}>
+                    {t('requests.classifierRunsUnlisted', {
+                      value: formatUSD(data.classifier_cost.unlisted_cost_nanousd),
+                      count: formatNumber(data.classifier_cost.unlisted_runs),
+                    })}
+                  </p>
+                ) : null}
                 <Pagination
                   offset={offset}
                   limit={PAGE_SIZE}

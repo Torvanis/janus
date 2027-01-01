@@ -194,7 +194,7 @@ func TestSlowBufferedRepliesDoNotEjectPoolMembers(t *testing.T) {
 			t.Fatalf("slow request %d: %d %s", i, rec.Code, rec.Body.String())
 		}
 	}
-	h.server.pending.Wait()
+	h.server.pending.Wait(context.Background())
 	if ej, err := h.store.PoolMemberEjections(context.Background(), time.Now().UTC()); err != nil || len(ej) != 0 {
 		t.Fatalf("members ejected for slow replies: %+v %v", ej, err)
 	}

@@ -122,6 +122,10 @@ type routedEngine struct {
 	// efforts, when set, is the only reasoning_effort values it accepts;
 	// others get vLLM's 400 listing them.
 	efforts []string
+	// calls are the files it makes with Chat's create_file before it
+	// answers, one a request. answered is called with each of them.
+	calls    []string
+	answered func()
 }
 
 func newRoutedEngine(t *testing.T, name string) *routedEngine {
@@ -145,11 +149,41 @@ func newRoutedEngine(t *testing.T, name string) *routedEngine {
 			_, _ = fmt.Fprintf(w, `{"error":{"message":"Unexpected reasoning effort %s. Supported types are %s.","type":"BadRequestError","code":400}}`, effort, strings.Join(efforts, ", "))
 			return
 		}
+		if b["stream"] == true && b["tools"] != nil {
+			e.stream(w)
+			return
+		}
 		w.Header().Set("Content-Type", "application/json")
 		_, _ = fmt.Fprintf(w, `{"id":"x","choices":[{"message":{"role":"assistant","content":"answer from %s"},"finish_reason":"stop"}],"usage":{"prompt_tokens":10,"completion_tokens":5}}`, name)
 	}))
 	t.Cleanup(e.srv.Close)
 	return e
+}
+
+// stream answers as an engine does in Chat: with the next of its calls, or
+// with its name.
+func (e *routedEngine) stream(w http.ResponseWriter) {
+	e.mu.Lock()
+	delta, finish := map[string]any{"content": "answer from " + e.name}, "stop"
+	after := func() {}
+	if len(e.calls) > 0 {
+		args, _ := json.Marshal(map[string]string{"filename": e.calls[0], "content": "x"})
+		delta, finish = map[string]any{"tool_calls": []any{map[string]any{"index": 0, "id": store.NewID(), "type": "function",
+			"function": map[string]string{"name": "create_file", "arguments": string(args)}}}}, "tool_calls"
+		e.calls = e.calls[1:]
+		if e.answered != nil {
+			after = e.answered
+		}
+	}
+	e.mu.Unlock()
+	after()
+	w.Header().Set("Content-Type", "text/event-stream")
+	for _, frame := range []map[string]any{{"choices": []any{map[string]any{"delta": delta}}},
+		{"choices": []any{map[string]any{"delta": map[string]any{}, "finish_reason": finish}}, "usage": map[string]int{"prompt_tokens": 10, "completion_tokens": 5}}} {
+		raw, _ := json.Marshal(frame)
+		_, _ = fmt.Fprintf(w, "data: %s\n\n", raw)
+	}
+	_, _ = io.WriteString(w, "data: [DONE]\n\n")
 }
 
 func (e *routedEngine) last() map[string]any {

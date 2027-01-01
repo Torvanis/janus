@@ -82,7 +82,7 @@ func TestTokenAffinityHTTPPreservesKeyAndChangesGrants(t *testing.T) {
 		if result.Code != expected {
 			t.Fatalf("context %q: status=%d want=%d %s", target, result.Code, expected, result.Body.String())
 		}
-		h.server.pending.Wait()
+		h.server.pending.Wait(context.Background())
 	}
 	rows, _, err := h.store.ListRequests(ctx, store.RequestFilter{TokenID: tok.ID})
 	if err != nil {

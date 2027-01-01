@@ -282,7 +282,8 @@ type Candidate struct {
 
 // Context is what selection knows about the request.
 type Context struct {
-	// EstimatedTokens is a rough size of the request (bytes / 4).
+	// EstimatedTokens is a rough size of the request: bytes / 4, with inline
+	// pictures and files counted apart from the text.
 	EstimatedTokens int64
 	// Granted reports whether the caller holds a grant on a route's model
 	// (consulted only for routes with RestrictToGranted).

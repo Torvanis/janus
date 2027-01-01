@@ -735,6 +735,13 @@ func (s *Store) reportOptionLabels(ctx context.Context, sets map[string]*reportO
 			}
 		}
 		sort.Strings(ids)
+		if dim == "model" {
+			var err error
+			if out[dim], err = s.reportModelNames(ctx, ids); err != nil {
+				return out, err
+			}
+			continue
+		}
 		for begin := 0; begin < len(ids); begin += 500 {
 			end := min(begin+500, len(ids))
 			rows, err := s.query(ctx, `SELECT id,name FROM `+table+` WHERE id IN (`+placeholders(end-begin)+`)`, toArgs(ids[begin:end])...)

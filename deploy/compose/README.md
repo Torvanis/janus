@@ -90,9 +90,16 @@ bundle there, copy the backup directory over and run `./restore.sh` before
    `compose.yaml` and the scripts and keeps `.env`, `certs/` and `backups/`.
 3. `docker compose pull && docker compose up -d`
 
-Janus migrates the database on start. There is no downgrade after a migration;
+Janus migrates the database on start. With a request log of many millions of
+rows that can take minutes: `docker compose ps` says "starting" until it is done,
+and `docker compose logs -f janus` shows the steps. There is no downgrade after a migration;
 restore the backup instead. A PostgreSQL major version change (16 to 17) is a
 dump and restore, never just an image change.
+
+## Stopping
+
+`docker compose stop` and `up -d` give Janus 45 seconds to finish running answers
+and write their usage. Set `JANUS_STOP_GRACE_PERIOD` in `.env` to change that.
 
 ## License key file
 

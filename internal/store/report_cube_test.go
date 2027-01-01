@@ -44,7 +44,7 @@ func seedCubeEvents(t *testing.T, s *Store, now time.Time, span time.Duration, n
 			UpstreamID:         pick([]string{"up1", "up2", ""}),
 			Modality:           pick([]string{"chat", "embeddings", "image"}),
 			EndpointPath:       pick([]string{"/v1/chat/completions", "/v1/embeddings", "/v1/images/generations"}),
-			ClientApp:          pick([]string{"", "hermes", "curl", "hérmes ✓|1:x"}),
+			ClientApp:          pick([]string{"", "hermes", "curl", "hérmes ✓|1:x", InternalClientApp}),
 			HTTPStatus:         statuses[rng.Intn(len(statuses))],
 			SubscriptionID:     pick([]string{"", "", "sub1"}),
 			TokensIn:           rng.Int63n(5000),

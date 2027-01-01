@@ -7,7 +7,6 @@ import { api } from '../../lib/api';
 import {
   isRenamedModel,
   publicModelName,
-  type AdminUserRow,
   type Grant,
   type Group,
   type ManagedModelRow,
@@ -19,6 +18,7 @@ import { IconButton, RowActions } from '../../components/IconButton';
 import { useUrlState, useUrlStateBatch } from '../../lib/hooks';
 import { t } from '../../lib/i18n';
 import { SearchInput } from '../shared';
+import { PersonPicker } from '../../components/PersonPicker';
 
 /** How the list is grouped: one card per model, or one card per grantee. */
 type GrantsView = 'model' | 'grantee';
@@ -786,11 +786,6 @@ function CreateGrantModal({
     queryFn: () => api.get<{ teams: { id: string; name: string }[] }>('/api/v1/admin/teams'),
     enabled: open,
   });
-  const users = useQuery({
-    queryKey: ['admin', 'users', 'for-grants'],
-    queryFn: () => api.get<{ users: AdminUserRow[] }>('/api/v1/admin/users?limit=200'),
-    enabled: open,
-  });
   const serviceTokens = useQuery({
     queryKey: ['admin', 'service-tokens', 'for-grants'],
     queryFn: () => api.get<{ service_tokens: ServiceTokenRow[] }>('/api/v1/admin/service-tokens?status=active'),
@@ -949,16 +944,7 @@ function CreateGrantModal({
         ) : null}
 
         {granteeType === 'user' ? (
-          <Field label={t('adminGrants.personLabel')} required>
-            <select className="select" value={granteeId} onChange={(event) => setGranteeId(event.target.value)}>
-              <option value="">{t('adminGrants.choosePerson')}</option>
-              {(users.data?.users ?? []).map((user) => (
-                <option key={user.id} value={user.id}>
-                  {user.name || user.email} · {user.email}
-                </option>
-              ))}
-            </select>
-          </Field>
+          <PersonPicker label={t('adminGrants.personLabel')} value={granteeId} onChange={setGranteeId} />
         ) : null}
 
         {granteeType === 'service_token' ? (

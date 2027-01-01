@@ -232,7 +232,7 @@ func ByteEstimatableOutput(modality string) bool {
 	return true
 }
 
-// ModalityForPath classifies a request path into the canonical 14-value
+// ModalityForPath classifies a request path into the canonical
 // modality enum. Classification happens at request time and is stored
 // explicitly, so analytics never has to re-parse paths.
 func ModalityForPath(path string) string {
@@ -260,6 +260,8 @@ func ModalityForPath(path string) string {
 		return adapter.ModalityThread
 	case strings.Contains(p, "/files"):
 		return adapter.ModalityFile
+	case strings.HasSuffix(p, "/realtime"), strings.Contains(p, "/live/sessions"):
+		return adapter.ModalityRealtime
 	case strings.HasSuffix(p, "/decisions"), strings.HasSuffix(p, "/systemone"):
 		return adapter.ModalityDecision
 	case strings.Contains(p, "/moderations"):
@@ -280,6 +282,8 @@ func ModalityLabel(m string) string {
 		return "Speech to text"
 	case adapter.ModalityFineTune:
 		return "Fine-tuning"
+	case adapter.ModalityRealtime:
+		return "Live voice"
 	default:
 		if m == "" {
 			return "Unknown"

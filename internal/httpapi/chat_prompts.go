@@ -5,6 +5,7 @@ import (
 	"net/http"
 	"regexp"
 	"strings"
+	"unicode/utf8"
 
 	"github.com/go-chi/chi/v5"
 
@@ -57,7 +58,7 @@ func (s *Server) applyChatPromptBody(p *store.ChatPrompt, body chatPromptBody) *
 		if v == "" {
 			return ErrInvalidRequest("Write the prompt text first").WithParam("body")
 		}
-		if len(v) > chatMaxPromptChars {
+		if utf8.RuneCountInString(v) > chatMaxPromptChars {
 			return ErrInvalidRequest("A prompt can be at most 20,000 characters").WithParam("body")
 		}
 		enc, err := s.chatEncrypt(v)

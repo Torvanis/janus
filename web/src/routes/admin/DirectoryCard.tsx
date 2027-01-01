@@ -45,6 +45,7 @@ type Draft = {
   name_attr: string;
   groups_attr: string;
   group_filter: string;
+  group_name_attr: string;
   admin_groups: string;
   default_domain: string;
   windows_domain: string;
@@ -64,6 +65,7 @@ const empty: Draft = {
   name_attr: 'displayName',
   groups_attr: 'memberOf',
   group_filter: '',
+  group_name_attr: '',
   admin_groups: '',
   default_domain: '',
   windows_domain: '',
@@ -83,6 +85,7 @@ function toDraft(d: DirectoryView): Draft {
     name_attr: d.name_attr,
     groups_attr: d.groups_attr,
     group_filter: d.group_filter,
+    group_name_attr: d.group_name_attr,
     admin_groups: d.admin_groups.join(', '),
     default_domain: d.default_domain ?? '',
     windows_domain: d.windows_domain ?? '',
@@ -103,6 +106,7 @@ function payload(d: Draft) {
     name_attr: d.name_attr,
     groups_attr: d.groups_attr,
     group_filter: d.group_filter,
+    group_name_attr: d.group_name_attr.trim(),
     admin_groups: d.admin_groups
       .split(',')
       .map((s) => s.trim())
@@ -196,7 +200,7 @@ export function DirectoryCard(): ReactNode {
           <p className="muted small">{t('adminDir.intro')}</p>
         </div>
         {configured ? (
-          <button type="button" className="btn btn-ghost btn-sm" onClick={() => setConfirmRemove(true)} disabled={!licensed}>
+          <button type="button" className="btn btn-ghost btn-sm" onClick={() => setConfirmRemove(true)}>
             {t('adminDir.remove')}
           </button>
         ) : null}
@@ -212,7 +216,7 @@ export function DirectoryCard(): ReactNode {
         </div>
       ) : null}
       <form className="stack" onSubmit={submit}>
-        <fieldset className="stack" disabled={!licensed} style={{ border: 0, padding: 0, margin: 0 }}>
+        <fieldset className="stack" disabled={!licensed && !configured} style={{ border: 0, padding: 0, margin: 0 }}>
           <div className="grid grid-halves">
             <Field label={t('adminDir.url')} hint={t('adminDir.urlHint')}>
               <input
@@ -334,6 +338,15 @@ export function DirectoryCard(): ReactNode {
               />
             </Field>
           </div>
+          <Field label={t('adminDir.groupNameAttr')} hint={t('adminDir.groupNameAttrHint')}>
+            <input
+              className="input"
+              aria-label={t('adminDir.groupNameAttr')}
+              value={draft.group_name_attr}
+              onChange={set('group_name_attr')}
+              placeholder="cn"
+            />
+          </Field>
           <Field label={t('adminDir.adminGroups')} hint={t('adminDir.adminGroupsHint')}>
             <input
               className="input"

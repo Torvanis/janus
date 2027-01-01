@@ -37,7 +37,7 @@ spec:
           type: RuntimeDefault
       containers:
         - name: janus
-          image: ghcr.io/torvanis/janus:2026.12.3
+          image: ghcr.io/torvanis/janus:2027.1.1
           imagePullPolicy: IfNotPresent
           ports:
             - name: http
@@ -74,7 +74,8 @@ spec:
               path: /healthz
               port: http
             periodSeconds: 5
-            failureThreshold: 60
+            # 30 minutes: a new version may change a large database before it answers.
+            failureThreshold: 360
           readinessProbe:
             httpGet:
               path: /readyz

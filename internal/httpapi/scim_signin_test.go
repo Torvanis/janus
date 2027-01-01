@@ -117,7 +117,7 @@ func TestSCIMSignInIdentityBridge(t *testing.T) {
 				wantID = u.ID
 			}
 			if tc.takeover {
-				if _, err := h.store.ClaimSCIMIdentity(ctx, "different-subject", identity.Email, "Other", true); err != nil {
+				if _, err := h.store.ClaimSCIMIdentity(ctx, "", "different-subject", identity.Email, true); err != nil {
 					t.Fatal(err)
 				}
 			}

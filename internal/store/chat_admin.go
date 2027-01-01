@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"strings"
 	"time"
+	"unicode/utf8"
 )
 
 // Janus Chat administration.
@@ -118,6 +119,19 @@ type ChatAdminSettings struct {
 	// EffortEnabled: choosing a thinking effort. Off: every model thinks
 	// at its own default.
 	EffortEnabled bool `json:"effort_enabled"`
+	// VoiceEnabled: spoken conversations in Chat. On by default, and still
+	// off in effect until a voice model is enabled and granted.
+	VoiceEnabled bool `json:"voice_enabled"`
+	// VoiceModels are the voice models people may talk to in Chat, by
+	// public name (empty = every voice model they are granted).
+	VoiceModels []string `json:"voice_models"`
+	// VoiceModel and VoiceName are what a person who chose nothing gets
+	// ("" = the first one available, and the provider's own default).
+	VoiceModel string `json:"voice_model"`
+	VoiceName  string `json:"voice_name"`
+	// VoiceSteps are the voices put together from a speech-to-text and a
+	// text-to-speech model. People see them beside the voice models.
+	VoiceSteps []ChatVoiceSteps `json:"voice_steps"`
 	// WebPages is which web pages chat models may make Janus read
 	// (read_page, deep research). A JANUS_WEB_* variable set when Janus
 	// started wins over the matching field.
@@ -128,8 +142,11 @@ type ChatAdminSettings struct {
 	// ToolsOff lists Chat tools turned off for everyone (ChatTools; tools
 	// are on by default).
 	ToolsOff []string `json:"tools_off"`
-	// Search is the Janus-run web search for models whose provider has
-	// none (local models). Off by default.
+	// ProviderSearch lets a model use the web search its own provider runs
+	// (Grok, OpenAI, Claude, Gemini). Off: Search is used instead.
+	ProviderSearch bool `json:"provider_search"`
+	// Search is the web search Janus runs, for models whose provider has
+	// none or may not use it. Off by default.
 	Search ChatSearchSettings `json:"search"`
 	// ImageModel is the model Chat makes images with when a chat model
 	// calls create_image ("" = the first image model the person may use).
@@ -152,6 +169,20 @@ type ChatAdminSettings struct {
 	// Models curates the picker, keyed by public model name.
 	Models    map[string]ChatModelSetting `json:"models"`
 	UpdatedAt time.Time                   `json:"updated_at"`
+	// stored is the row these settings were read from, "" when there is none.
+	// See ReplaceChatAdminSettings.
+	stored string
+}
+
+// Clone returns settings that share no list or map with c, so a request can be
+// decoded over them while c still says what was stored.
+func (c ChatAdminSettings) Clone() (ChatAdminSettings, error) {
+	out := ChatAdminSettings{stored: c.stored}
+	raw, err := json.Marshal(c)
+	if err == nil {
+		err = json.Unmarshal(raw, &out)
+	}
+	return out, err
 }
 
 // DefaultChatAdminSettings is what an instance gets before an admin saves:
@@ -170,6 +201,10 @@ func DefaultChatAdminSettings() ChatAdminSettings {
 		CompareEnabled:      true,
 		InstructionsEnabled: true,
 		EffortEnabled:       true,
+		VoiceEnabled:        true,
+		ProviderSearch:      true,
+		VoiceModels:         []string{},
+		VoiceSteps:          []ChatVoiceSteps{},
 		WebPages:            ChatWebPages{}.normalized(),
 		StarterPrompts:      []string{},
 		ToolsOff:            []string{},
@@ -194,6 +229,21 @@ func (c *ChatAdminSettings) Validate() error {
 	c.TranscribeModel = strings.TrimSpace(c.TranscribeModel)
 	c.DescribeModel = strings.TrimSpace(c.DescribeModel)
 	c.NamingModel = strings.TrimSpace(c.NamingModel)
+	c.VoiceModels = cleanIDs(c.VoiceModels)
+	c.VoiceModel, c.VoiceName = strings.TrimSpace(c.VoiceModel), strings.TrimSpace(c.VoiceName)
+	if err := c.validateVoiceSteps(); err != nil {
+		return err
+	}
+	if IsChatVoiceSteps(c.VoiceModel) {
+		if c.StepsVoice(c.VoiceModel) == nil {
+			c.VoiceModel = "" // it was removed
+		}
+	} else if c.VoiceModel != "" && len(c.VoiceModels) > 0 && !contains(c.VoiceModels, c.VoiceModel) {
+		return &ValidationError{Field: "voice_model", Message: "the default voice model must be one of the allowed voice models"}
+	}
+	if len(c.VoiceName) > 64 {
+		return &ValidationError{Field: "voice_name", Message: "that voice name is too long"}
+	}
 	switch c.Naming = strings.TrimSpace(c.Naming); c.Naming {
 	case "", ChatNamingSameModel, ChatNamingOff:
 	case ChatNamingModel:
@@ -210,7 +260,7 @@ func (c *ChatAdminSettings) Validate() error {
 	c.Access.Teams = cleanIDs(c.Access.Teams)
 	c.Access.Users = cleanIDs(c.Access.Users)
 	c.Access.Message = strings.TrimSpace(c.Access.Message)
-	if len(c.Access.Message) > 300 {
+	if utf8.RuneCountInString(c.Access.Message) > 300 {
 		return &ValidationError{Field: "access.message", Message: "the message for people without access is limited to 300 characters"}
 	}
 	if c.Access.Mode == ChatAccessRestricted && len(c.Access.Groups)+len(c.Access.Teams)+len(c.Access.Users) == 0 {
@@ -221,7 +271,7 @@ func (c *ChatAdminSettings) Validate() error {
 	}
 	c.DefaultModel = strings.TrimSpace(c.DefaultModel)
 	c.OrgInstructions = strings.TrimSpace(c.OrgInstructions)
-	if len(c.OrgInstructions) > ChatOrgInstructionsMax {
+	if utf8.RuneCountInString(c.OrgInstructions) > ChatOrgInstructionsMax {
 		return &ValidationError{Field: "org_instructions", Message: fmt.Sprintf("instructions are limited to %d characters", ChatOrgInstructionsMax)}
 	}
 	prompts := make([]string, 0, len(c.StarterPrompts))
@@ -230,7 +280,7 @@ func (c *ChatAdminSettings) Validate() error {
 		if p == "" {
 			continue
 		}
-		if len(p) > ChatStarterPromptMax {
+		if utf8.RuneCountInString(p) > ChatStarterPromptMax {
 			return &ValidationError{Field: "starter_prompts", Message: fmt.Sprintf("each suggestion is limited to %d characters", ChatStarterPromptMax)}
 		}
 		prompts = append(prompts, p)
@@ -316,20 +366,50 @@ func (s *Store) ChatAdminSettings(ctx context.Context) (ChatAdminSettings, error
 	}
 	out.WebPages = out.WebPages.normalized()
 	out.UpdatedAt = updated
+	out.stored = raw
 	return out, nil
+}
+
+// encode validates the settings and returns them as they are stored.
+func (c ChatAdminSettings) encode() (string, error) {
+	if err := c.Validate(); err != nil {
+		return "", err
+	}
+	c.UpdatedAt = time.Time{}
+	encoded, err := json.Marshal(c)
+	return string(encoded), err
 }
 
 // SetChatAdminSettings validates and stores the settings.
 func (s *Store) SetChatAdminSettings(ctx context.Context, c ChatAdminSettings) error {
-	if err := c.Validate(); err != nil {
-		return err
-	}
-	c.UpdatedAt = time.Time{}
-	encoded, err := json.Marshal(c)
+	encoded, err := c.encode()
 	if err != nil {
 		return err
 	}
-	return s.putSystemSetting(ctx, SettingChat, string(encoded))
+	return s.putSystemSetting(ctx, SettingChat, encoded)
+}
+
+// ReplaceChatAdminSettings stores next only while the settings are still those
+// read as was. It reports false, and changes nothing, when somebody else saved
+// in between: the caller reads them again and applies its change to those.
+func (s *Store) ReplaceChatAdminSettings(ctx context.Context, was, next ChatAdminSettings) (bool, error) {
+	encoded, err := next.encode()
+	if err != nil {
+		return false, err
+	}
+	now := FormatTime(nowUTC())
+	var n int64
+	if was.stored == "" {
+		n, err = s.execCount(ctx, `INSERT INTO system_setting (key, value, updated_at) VALUES (?,?,?) ON CONFLICT (key) DO NOTHING`,
+			SettingChat, encoded, now)
+	} else {
+		n, err = s.execCount(ctx, `UPDATE system_setting SET value = ?, updated_at = ? WHERE key = ? AND value = ?`,
+			encoded, now, SettingChat, was.stored)
+	}
+	if err != nil {
+		return false, fmt.Errorf("replace %s setting: %w", SettingChat, err)
+	}
+	return n > 0, nil
 }
 
 // SetGrantChatLabel sets (or clears, with "") a grant's chat name and

@@ -3,7 +3,93 @@ package httpapi
 import (
 	"bytes"
 	"encoding/json"
+	"sync"
+
+	"github.com/torvanis/janus/internal/adapter"
+	"github.com/torvanis/janus/internal/store"
+	"github.com/torvanis/janus/internal/usage"
 )
+
+// promptTextBytes sizes the prompt for the byte estimate, once and only when
+// an estimate is needed. What a very large request streams past the kept body
+// counts as text unless the body ends inside a file.
+func promptTextBytes(event *store.UsageEvent, body []byte) func() int64 {
+	read := sync.OnceValues(func() (int64, bool) { return usage.PromptTextBytes(body) })
+	return func() int64 {
+		size, cut := read()
+		if !cut {
+			size += max(0, event.RequestBytes-int64(len(body)))
+		}
+		return size
+	}
+}
+
+func estimatedPromptBytes(event *store.UsageEvent) int64 {
+	if event.PromptBytes != nil {
+		return event.PromptBytes()
+	}
+	return event.RequestBytes
+}
+
+// streamMeter follows a stream's text and its usage reports together, to tell
+// what a report covers. Providers differ: OpenAI sends one count after the
+// text, Gemini a running count with every chunk, Anthropic one before the text
+// (1 output token) and the real one at the end. When a stream is cut, only the
+// text no report covers is estimated; a reported count is never replaced.
+type streamMeter struct {
+	collector adapter.StreamCollector
+	text      streamTextCounter
+	frames    int
+	// covered is the text already streamed when the last report came, and
+	// final whether that report came with or after the end of the answer.
+	covered int64
+	final   bool
+	// closing: the last report came after text and carried none itself, the
+	// shape of a closing usage frame.
+	closing bool
+}
+
+// feed takes in what one upstream line became for the client. The collector
+// has already read the line.
+func (m *streamMeter) feed(out []byte) {
+	before := m.text.bytes
+	m.text.Feed(out)
+	if k, ok := m.collector.(*customChatCollector); ok && k.c.mode == customChatSynthetic {
+		return // its Usage parses the whole reply each time
+	}
+	u := m.collector.Usage()
+	if u.UsageFrames != m.frames {
+		m.frames, m.covered = u.UsageFrames, m.text.bytes
+		m.final = m.text.ended || u.FinishReason != ""
+		m.closing = before > 0 && m.text.bytes == before
+	} else if m.text.bytes > before {
+		m.closing = false
+	}
+}
+
+// Usage is the collector's usage, plus an estimate of the output streamed
+// after the last count when that was not the final one.
+func (m *streamMeter) Usage() adapter.Usage {
+	u := m.collector.Usage()
+	if u.Reported && !u.CostReported && !m.final && m.frames > 0 {
+		if tail := usage.EstimateTokensFromBytes(m.text.bytes - m.covered); tail > 0 {
+			u.TokensOut += tail
+			u.OutputEstimated = true
+		}
+	}
+	return u
+}
+
+// ended reports whether the stream's own frames say it was finished. A usage
+// report counts only as a closing frame: one that came first or along with the
+// text says nothing about the end. In a stream whose text Janus cannot read
+// (sound), any report counts.
+func (m *streamMeter) ended(u adapter.Usage) bool {
+	if m.text.ended {
+		return true
+	}
+	return (u.Reported || u.CostReported) && (!m.text.measured || m.closing)
+}
 
 // streamTextCounter measures the generated text a stream carried, for the
 // byte-count metering fallback.
@@ -26,12 +112,20 @@ import (
 type streamTextCounter struct {
 	bytes    int64
 	measured bool
+	// ended: a frame closed the answer (a finish reason, [DONE], or the
+	// Responses and Messages end events). closed: nothing follows that
+	// frame (a finish reason may still be followed by the usage). failed:
+	// the provider sent an error event, or ended the answer as failed.
+	ended, closed, failed bool
 }
 
 type streamTextFrame struct {
+	Type    string          `json:"type"`
+	Error   json.RawMessage `json:"error"`
 	Choices []struct {
-		Text  *string `json:"text"`
-		Delta *struct {
+		FinishReason *string `json:"finish_reason"`
+		Text         *string `json:"text"`
+		Delta        *struct {
 			Content          *string `json:"content"`
 			ReasoningContent *string `json:"reasoning_content"`
 			Reasoning        *string `json:"reasoning"`
@@ -68,16 +162,33 @@ func (c *streamTextCounter) Feed(out []byte) {
 		}
 		payload, ok := sseDataPayload(line)
 		if !ok {
+			if bytes.Equal(bytes.TrimSpace(line), []byte("data: [DONE]")) {
+				c.ended, c.closed = true, true
+			}
 			continue
 		}
 		var frame streamTextFrame
 		if err := json.Unmarshal(payload, &frame); err != nil {
 			continue
 		}
+		switch frame.Type {
+		case "response.completed", "response.incomplete", "message_stop":
+			c.ended, c.closed = true, true
+		case "response.failed":
+			c.ended, c.closed, c.failed = true, true, true
+		case "error":
+			c.failed = true
+		}
+		if len(frame.Error) > 0 && frame.Error[0] == '{' {
+			c.failed = true
+		}
 		if len(frame.Choices) > 0 {
 			c.measured = true
 		}
 		for _, ch := range frame.Choices {
+			if ch.FinishReason != nil && *ch.FinishReason != "" {
+				c.ended = true
+			}
 			if ch.Text != nil {
 				c.bytes += int64(len(*ch.Text))
 			}

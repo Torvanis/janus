@@ -274,8 +274,7 @@ func hookUnauthorized(w http.ResponseWriter, r *http.Request, message string) {
 func (s *Server) handleToolHook(w http.ResponseWriter, r *http.Request, tool string) {
 	start := time.Now()
 	ctx := r.Context()
-	presented, ok := strings.CutPrefix(r.Header.Get("Authorization"), "Bearer ")
-	presented = strings.TrimSpace(presented)
+	presented, ok := bearerCredential(r)
 	if !ok || presented == "" {
 		hookUnauthorized(w, r, "Janus needs your Janus API key: set JANUS_API_KEY where your tool runs.")
 		return

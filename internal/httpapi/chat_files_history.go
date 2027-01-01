@@ -94,6 +94,27 @@ func chatFileRef(a *store.ChatAttachment) string {
 	return a.StorageRef
 }
 
+// chatFileForModel is a file's text as a model reads it: one a reply made may
+// hold its sources (chatForModel).
+func chatFileForModel(a *store.ChatAttachment, text string) string {
+	if a.Kind == store.ChatAttachmentFile {
+		return chatForModel(text)
+	}
+	return text
+}
+
+// chatIsReply reports a file that holds the reply's own text and no more: the
+// report of deep research (chatSaveResearchReport), which may add the source
+// list.
+func chatIsReply(file, reply string) bool {
+	plain := func(s string) string {
+		return strings.TrimSpace(chatCiteMarkSpaced.ReplaceAllString(s, ""))
+	}
+	reply = plain(reply)
+	rest, same := strings.CutPrefix(plain(file), reply)
+	return reply != "" && same && (rest == "" || strings.HasPrefix(rest, "\n\n"+chatSourcesHeading))
+}
+
 // generated is an earlier reply that made files, as the model sees it.
 func (b *chatHistoryBuild) generated(ctx context.Context, m *store.ChatMessage, text string, atts []*store.ChatAttachment) chatWireMessage {
 	by := firstNonEmpty(m.ServedModel, m.ModelName)
@@ -124,6 +145,13 @@ func (b *chatHistoryBuild) generated(ctx context.Context, m *store.ChatMessage, 
 			fmt.Fprintf(&bodies, "\n<file name=%q>[could not be read from file storage]</file>", name)
 			continue
 		}
+		if chatIsReply(body, b.s.chatDecrypt(m.ContentEnc)) {
+			// Its text is above already. Should that be left out to fit
+			// the model's context window, read_file still opens it.
+			fmt.Fprintf(&bodies, "\n<file name=%q>[the reply above, saved as a file; not repeated here]</file>", name)
+			continue
+		}
+		body = chatFileForModel(a, body)
 		if est := int64(len(body))/4 + 1; est <= budget {
 			budget -= est
 			fmt.Fprintf(&bodies, "\n<file name=%q>\n%s\n</file>", name, body)
@@ -208,7 +236,7 @@ func (b *chatToolbox) readFile(ctx context.Context, args string) string {
 	if !utf8.Valid(data) {
 		return fail("it is not a text file", name+" is not a text file, so it cannot be read.")
 	}
-	lines := strings.Split(strings.TrimSuffix(string(data), "\n"), "\n")
+	lines := strings.Split(strings.TrimSuffix(chatFileForModel(hit, string(data)), "\n"), "\n")
 	start := max(in.Offset, 1)
 	if start > len(lines) {
 		return fail("it asked for lines past the end", fmt.Sprintf("%s has %d lines; offset %d is past the end.", name, len(lines), in.Offset))

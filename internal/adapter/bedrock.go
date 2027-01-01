@@ -11,6 +11,7 @@ import (
 	"net/http"
 	"net/url"
 	"sort"
+	"strconv"
 	"strings"
 	"time"
 )
@@ -114,7 +115,7 @@ func (a *Bedrock) Prepare(up Upstream, req *Request) (*Prepared, error) {
 	if req.Streaming {
 		action = "converse-stream"
 	}
-	target := fmt.Sprintf("%s/model/%s/%s", strings.TrimRight(up.BaseURL, "/"), url.PathEscape(req.Model), action)
+	target := fmt.Sprintf("%s/model/%s/%s", strings.TrimRight(up.BaseURL, "/"), awsURIEncode(req.Model, false), action)
 
 	body, err := chatToConverse(req.Body)
 	if err != nil {
@@ -131,52 +132,91 @@ func (a *Bedrock) Prepare(up Upstream, req *Request) (*Prepared, error) {
 	if err := signAWSV4(signable, body, creds, region, "bedrock", time.Now().UTC()); err != nil {
 		return nil, err
 	}
-	return &Prepared{URL: target, Header: signable.Header, Body: body}, nil
+	return &Prepared{URL: target, Header: signable.Header, Body: body, Signed: true}, nil
 }
 
 // chatToConverse maps an OpenAI chat request onto the Bedrock Converse shape.
+// Text, the output cap, temperature, top_p and stop are carried. What this
+// translation cannot carry (tools, pictures and other files, a fixed answer
+// format, several answers) is refused by name, never dropped.
 func chatToConverse(body []byte) ([]byte, error) {
 	if len(body) == 0 {
 		return body, nil
 	}
 	var in struct {
 		Messages []struct {
-			Role    string `json:"role"`
-			Content any    `json:"content"`
+			Role         string          `json:"role"`
+			Content      json.RawMessage `json:"content"`
+			ToolCalls    []any           `json:"tool_calls"`
+			FunctionCall json.RawMessage `json:"function_call"`
 		} `json:"messages"`
-		MaxTokens   *int     `json:"max_tokens"`
-		Temperature *float64 `json:"temperature"`
+		MaxTokens           *int            `json:"max_tokens"`
+		MaxCompletionTokens *int            `json:"max_completion_tokens"`
+		Temperature         *float64        `json:"temperature"`
+		TopP                *float64        `json:"top_p"`
+		Stop                json.RawMessage `json:"stop"`
+		N                   *int            `json:"n"`
+		Tools               []any           `json:"tools"`
+		Functions           []any           `json:"functions"`
+		ResponseFormat      *struct {
+			Type string `json:"type"`
+		} `json:"response_format"`
 	}
 	if err := json.Unmarshal(body, &in); err != nil {
-		return nil, fmt.Errorf("parse chat completion request: %w", err)
+		return nil, callerError("", fmt.Errorf("parse chat completion request: %w", err))
+	}
+	refuse := func(param, what string) error {
+		return &RequestError{Param: param, Message: "Janus cannot send " + what + " to a model on AWS Bedrock yet. Leave it out, or use a model from another provider."}
+	}
+	switch {
+	case len(in.Tools) > 0:
+		return nil, refuse("tools", "tools")
+	case len(in.Functions) > 0:
+		return nil, refuse("functions", "functions (tools)")
+	case in.ResponseFormat != nil && in.ResponseFormat.Type != "" && in.ResponseFormat.Type != "text":
+		return nil, refuse("response_format", "a fixed answer format (response_format)")
+	case in.N != nil && *in.N > 1:
+		return nil, refuse("n", "a request for several answers (n above 1)")
 	}
 	messages := []map[string]any{}
 	system := []map[string]any{}
 	for _, m := range in.Messages {
-		text, ok := m.Content.(string)
-		if !ok {
-			encoded, err := json.Marshal(m.Content)
-			if err != nil {
-				return nil, fmt.Errorf("encode message content: %w", err)
-			}
-			text = string(encoded)
+		if m.Role == "tool" || m.Role == "function" || len(m.ToolCalls) > 0 || (len(m.FunctionCall) > 0 && string(m.FunctionCall) != "null") {
+			return nil, refuse("messages", "tool calls and their results")
 		}
-		if m.Role == "system" {
-			system = append(system, map[string]any{"text": text})
-			continue
+		blocks, kind, err := converseText(m.Content)
+		if err != nil {
+			return nil, callerError("messages", err)
 		}
-		messages = append(messages, map[string]any{"role": m.Role, "content": []map[string]any{{"text": text}}})
+		if kind != "" {
+			return nil, refuse("messages", "message parts of type "+kind+" (pictures, sound and files)")
+		}
+		switch {
+		case len(blocks) == 0:
+		case m.Role == "system" || m.Role == "developer":
+			system = append(system, blocks...)
+		default:
+			messages = append(messages, map[string]any{"role": m.Role, "content": blocks})
+		}
 	}
 	out := map[string]any{"messages": messages}
 	if len(system) > 0 {
 		out["system"] = system
 	}
 	inference := map[string]any{}
-	if in.MaxTokens != nil {
+	if in.MaxCompletionTokens != nil {
+		inference["maxTokens"] = *in.MaxCompletionTokens
+	} else if in.MaxTokens != nil {
 		inference["maxTokens"] = *in.MaxTokens
 	}
 	if in.Temperature != nil {
 		inference["temperature"] = *in.Temperature
+	}
+	if in.TopP != nil {
+		inference["topP"] = *in.TopP
+	}
+	if stops := stopSequences(in.Stop); len(stops) > 0 {
+		inference["stopSequences"] = stops
 	}
 	if len(inference) > 0 {
 		out["inferenceConfig"] = inference
@@ -186,6 +226,33 @@ func chatToConverse(body []byte) ([]byte, error) {
 		return nil, fmt.Errorf("encode Converse request: %w", err)
 	}
 	return encoded, nil
+}
+
+// converseText reads a message's content (a string, null, or a list of parts)
+// as Converse text blocks. other names the type of the first part that is not
+// text.
+func converseText(content json.RawMessage) (blocks []map[string]any, other string, err error) {
+	if len(content) == 0 || string(content) == "null" {
+		return nil, "", nil
+	}
+	var text string
+	if json.Unmarshal(content, &text) == nil {
+		return []map[string]any{{"text": text}}, "", nil
+	}
+	var parts []struct {
+		Type string  `json:"type"`
+		Text *string `json:"text"`
+	}
+	if err := json.Unmarshal(content, &parts); err != nil {
+		return nil, "", fmt.Errorf("message content must be text or a list of parts")
+	}
+	for _, p := range parts {
+		if p.Text == nil || (p.Type != "text" && p.Type != "") {
+			return nil, strconv.Quote(p.Type), nil
+		}
+		blocks = append(blocks, map[string]any{"text": *p.Text})
+	}
+	return blocks, "", nil
 }
 
 // ExtractUsage reads the Converse usage block. TokensIn is the whole prompt:
@@ -751,11 +818,32 @@ func signAWSV4(req *http.Request, body []byte, creds awsCredentials, region, ser
 	return nil
 }
 
+// canonicalURIPath is the path as AWS signs it. For every service but S3 the
+// path that goes on the wire is URI-encoded once more, so the "%3A" of a
+// model id's colon is signed as "%253A" (checked against botocore).
 func canonicalURIPath(p string) string {
 	if p == "" {
 		return "/"
 	}
-	return p
+	return awsURIEncode(p, true)
+}
+
+// awsURIEncode is AWS's UriEncode: every byte but the unreserved characters
+// (letters, digits, "-", ".", "_", "~") becomes %XX with capital hex digits.
+// url.PathEscape leaves ":" and others as they are.
+func awsURIEncode(s string, keepSlash bool) string {
+	var b strings.Builder
+	for i := 0; i < len(s); i++ {
+		c := s[i]
+		switch {
+		case 'a' <= c && c <= 'z', 'A' <= c && c <= 'Z', '0' <= c && c <= '9',
+			c == '-', c == '.', c == '_', c == '~', c == '/' && keepSlash:
+			b.WriteByte(c)
+		default:
+			fmt.Fprintf(&b, "%%%02X", c)
+		}
+	}
+	return b.String()
 }
 
 func hmacSHA256(key []byte, data string) []byte {

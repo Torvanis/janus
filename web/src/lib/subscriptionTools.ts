@@ -83,6 +83,8 @@ const REASONS: Record<string, string> = {
   child_safety: 'Child Safety',
   policy_check_unavailable: 'Policy check unavailable',
   request_not_inspectable: 'Request could not be read',
+  websocket_refused: 'WebSocket refused, cannot be checked',
+  not_inspected: 'WebSocket, not inspected',
   secrets: 'Secrets',
   pii: 'Personal information',
   prompt_injection: 'Prompt injection',

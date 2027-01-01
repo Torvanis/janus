@@ -119,6 +119,17 @@ func (m PoolMember) Servable() bool {
 // disabled upstream. Routers are judged by the caller over their routes
 // (see RouterModelIDs). live is called with catalog model ids.
 func (m *ManagedModel) ServesLive(live func(modelID string) bool) bool {
+	return m.serves(live, FallbackTriggerTargetUnavailable)
+}
+
+// ServesResponding is ServesLive for upstreams that are on but may not
+// respond. A single-target alias then counts its fallback when it reacts to an
+// unreachable upstream.
+func (m *ManagedModel) ServesResponding(responds func(modelID string) bool) bool {
+	return m.serves(responds, FallbackTriggerUpstreamUnreachable)
+}
+
+func (m *ManagedModel) serves(live func(modelID string) bool, trigger string) bool {
 	if m == nil {
 		return false
 	}
@@ -138,7 +149,7 @@ func (m *ManagedModel) ServesLive(live func(modelID string) bool) bool {
 	if m.FallbackModelID == "" || m.FallbackBroken || !live(m.FallbackModelID) {
 		return false
 	}
-	return enabled > 1 || m.HasFallbackTrigger(FallbackTriggerTargetUnavailable)
+	return enabled > 1 || m.HasFallbackTrigger(trigger)
 }
 
 // RouterModelIDs lists every model a router can send a request to: its
@@ -409,25 +420,9 @@ func (s *Store) replaceSingleMember(ctx context.Context, tx *sql.Tx, id, modelID
 }
 
 // loadPool reads an alias's members and presentation.
-func (s *Store) loadPool(ctx context.Context, m *ManagedModel) error {
-	rows, err := s.query(ctx, `SELECT model_id, weight, priority, enabled, context_capacity, position
-		FROM managed_model_target WHERE managed_model_id = ? ORDER BY position ASC, model_id ASC`, m.ID)
+func (r *managedReads) loadPool(ctx context.Context, m *ManagedModel) error {
+	members, err := r.poolMembers(ctx, m.ID)
 	if err != nil {
-		return fmt.Errorf("load pool members: %w", err)
-	}
-	members := []PoolMember{}
-	for rows.Next() {
-		var pm PoolMember
-		var enabled int
-		if err := rows.Scan(&pm.ModelID, &pm.Weight, &pm.Priority, &enabled, &pm.ContextCapacity, &pm.Position); err != nil {
-			_ = rows.Close()
-			return fmt.Errorf("scan pool member: %w", err)
-		}
-		pm.Enabled = enabled != 0
-		members = append(members, pm)
-	}
-	_ = rows.Close()
-	if err := rows.Err(); err != nil {
 		return err
 	}
 	if len(members) == 0 && m.TargetModelID != "" {
@@ -435,7 +430,7 @@ func (s *Store) loadPool(ctx context.Context, m *ManagedModel) error {
 		members = []PoolMember{{ModelID: m.TargetModelID, Weight: 1, Enabled: true}}
 	}
 	for i := range members {
-		model, err := s.ModelByID(ctx, members[i].ModelID)
+		model, err := r.model(ctx, members[i].ModelID)
 		if errors.Is(err, ErrNotFound) {
 			members[i].Missing = true
 			continue
@@ -449,9 +444,7 @@ func (s *Store) loadPool(ctx context.Context, m *ManagedModel) error {
 		members[i].UpstreamID = model.UpstreamID
 		members[i].UpstreamName = model.UpstreamName
 		members[i].ContextWindow = model.ContextWindow
-		if up, err := s.UpstreamByID(ctx, model.UpstreamID); err == nil {
-			members[i].AdapterType = up.AdapterType
-		}
+		members[i].AdapterType = r.adapterType(ctx, model.UpstreamID)
 	}
 	m.Pool.Members = members
 	return nil

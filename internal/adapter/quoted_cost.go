@@ -47,6 +47,8 @@ import (
 // choosing and cannot be recognized from its URL.
 var quotingHosts = map[string]bool{
 	"api.x.ai":           true,
+	"api.grok.com":       true,
+	"us.api.grok.com":    true,
 	"openrouter.ai":      true,
 	"router.requesty.ai": true,
 	"api.perplexity.ai":  true,

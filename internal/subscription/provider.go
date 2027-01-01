@@ -109,6 +109,13 @@ type ConnectionRouter interface {
 	ConnectionBaseURL(meta map[string]string) string
 }
 
+// LiveVoice is implemented by providers whose plan opens live voice calls with
+// its sign-in. LiveVoiceModels are the models for it: the vendors leave them
+// out of the lists of models they publish.
+type LiveVoice interface {
+	LiveVoiceModels() []string
+}
+
 // EndpointOwner is implemented by providers to say which URLs are their own:
 // the sign-in, account and inference endpoints Janus calls for them. The
 // provider's header policy goes out on Janus's own requests to those URLs

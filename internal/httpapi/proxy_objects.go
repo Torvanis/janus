@@ -334,15 +334,6 @@ func (c *createdIDSniffer) Close() error { return c.body.Close() }
 // that names one in a reference field must own it.
 var trackedIDPattern = regexp.MustCompile(`^(file|resp|video|vs|conv|upload|batch|ftjob|asst|thread|run|cntr)[-_][A-Za-z0-9_-]{6,}$`)
 
-// referencePrefixes are how a tracked id starts inside a JSON string.
-var referencePrefixes = func() [][]byte {
-	var out [][]byte
-	for _, family := range []string{"file", "resp", "video", "vs", "conv", "upload", "batch", "ftjob", "asst", "thread", "run", "cntr"} {
-		out = append(out, []byte(`"`+family+`-`), []byte(`"`+family+`_`))
-	}
-	return out
-}()
-
 // referenceKeys are the fields that refer to a stored object besides the
 // ones named *_id and *_ids.
 var referenceKeys = map[string]bool{
@@ -358,56 +349,18 @@ func isReferenceKey(key string) bool {
 // to: strings shaped like a provider object id, under a reference field (or
 // in a list or an {"id": ...} object directly under one).
 func referencedObjectIDs(body []byte) []string {
-	// Nearly every request refers to nothing; do not decode those.
-	mentions := false
-	for _, prefix := range referencePrefixes {
-		if bytes.Contains(body, prefix) {
-			mentions = true
-			break
-		}
-	}
-	if !mentions {
-		return nil
-	}
-	var doc any
-	dec := json.NewDecoder(bytes.NewReader(body))
-	dec.UseNumber()
-	if dec.Decode(&doc) != nil {
-		return nil
-	}
-	seen := map[string]bool{}
-	var out []string
-	var walk func(v any, ref bool, depth int)
-	walk = func(v any, ref bool, depth int) {
-		if depth > 64 {
-			return
-		}
-		switch x := v.(type) {
-		case string:
-			if ref && len(x) <= maxObjectIDBytes && trackedIDPattern.MatchString(x) && !seen[x] {
-				seen[x] = true
-				out = append(out, x)
-			}
-		case []any:
-			for _, e := range x {
-				walk(e, ref, depth+1)
-			}
-		case map[string]any:
-			for k, e := range x {
-				// {"conversation": {"id": "conv_…"}}: the id of an object
-				// that is itself the value of a reference field.
-				walk(e, isReferenceKey(k) || (ref && k == "id"), depth+1)
-			}
-		}
-	}
-	walk(doc, false, 0)
-	return out
+	scan := &referenceScan{}
+	scan.feed(body)
+	return scan.ids
 }
 
 // checkReferences refuses a request that refers to a stored object the caller
 // did not create through the gateway.
 func (s *Server) checkReferences(ctx context.Context, ownerType, ownerID string, body []byte) *APIError {
-	ids := referencedObjectIDs(body)
+	return s.checkObjectIDs(ctx, ownerType, ownerID, referencedObjectIDs(body))
+}
+
+func (s *Server) checkObjectIDs(ctx context.Context, ownerType, ownerID string, ids []string) *APIError {
 	if len(ids) == 0 {
 		return nil
 	}

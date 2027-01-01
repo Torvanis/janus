@@ -7,6 +7,7 @@ import (
 	"strconv"
 	"strings"
 	"time"
+	"unicode/utf8"
 
 	"github.com/torvanis/janus/internal/store"
 )
@@ -69,6 +70,17 @@ type chatSettingsBody struct {
 	ToolsOff *[]string `json:"tools_off"`
 	// ReasoningEffort: thinking effort for every chat ("" = default).
 	ReasoningEffort *string `json:"reasoning_effort"`
+	// ProviderSearch: let a model use its provider's own web search (on
+	// unless turned off; the administrator can turn it off for everyone,
+	// and Child Safety for an age range).
+	ProviderSearch *bool `json:"provider_search"`
+	// VoiceModel and VoiceName: who answers in a voice call ("" = the
+	// organization's default).
+	VoiceModel *string `json:"voice_model"`
+	VoiceName  *string `json:"voice_name"`
+	// VoicePause: how long a pause in a call may be before the answer
+	// comes ("" = normal, short, long).
+	VoicePause *string `json:"voice_pause"`
 }
 
 // chatSettingsView: the person's chat preferences, used in every chat
@@ -84,12 +96,17 @@ type chatSettingsView struct {
 	MusicModel      string   `json:"music_model"`
 	ToolsOff        []string `json:"tools_off"`
 	ReasoningEffort string   `json:"reasoning_effort"`
+	ProviderSearch  bool     `json:"provider_search"`
+	VoiceModel      string   `json:"voice_model"`
+	VoiceName       string   `json:"voice_name"`
+	VoicePause      string   `json:"voice_pause"`
 }
 
 func (s *Server) chatSettingsView(st *store.ChatUserSetting) chatSettingsView {
 	return chatSettingsView{Instructions: s.chatDecrypt(st.InstructionsEnc), DefaultModel: st.DefaultModel,
 		ImageModel: st.ImageModel, VideoModel: st.VideoModel, MusicModel: st.MusicModel,
-		ToolsOff: chatUserToolsOff(st), ReasoningEffort: st.ReasoningEffort}
+		ToolsOff: chatUserToolsOff(st), ReasoningEffort: st.ReasoningEffort, ProviderSearch: !st.ProviderSearchOff,
+		VoiceModel: st.VoiceModel, VoiceName: st.VoiceName, VoicePause: st.VoicePause}
 }
 
 // chatUserToolsOff is every tool the person turned off, memory included.
@@ -109,6 +126,9 @@ func chatUserToolsOff(st *store.ChatUserSetting) []string {
 type chatPrefs struct {
 	ToolsOff []string
 	Effort   string
+	// ProviderSearchOff: the person wants Janus to search, not the
+	// model's provider.
+	ProviderSearchOff bool
 }
 
 func (s *Server) chatPrefsFor(ctx context.Context, userID string) chatPrefs {
@@ -117,7 +137,7 @@ func (s *Server) chatPrefsFor(ctx context.Context, userID string) chatPrefs {
 		s.Logger.WarnContext(ctx, "read chat settings for a reply", "error", err.Error())
 		return chatPrefs{}
 	}
-	p := chatPrefs{ToolsOff: chatUserToolsOff(st), Effort: st.ReasoningEffort}
+	p := chatPrefs{ToolsOff: chatUserToolsOff(st), Effort: st.ReasoningEffort, ProviderSearchOff: st.ProviderSearchOff}
 	if !s.chatAdmin(ctx).EffortEnabled {
 		p.Effort = ""
 	}
@@ -218,7 +238,7 @@ func (s *Server) handleChatSettingsPut(w http.ResponseWriter, r *http.Request) {
 	}
 	if body.Instructions != nil {
 		v := strings.TrimSpace(*body.Instructions)
-		if len(v) > chatMaxInstructionChars {
+		if utf8.RuneCountInString(v) > chatMaxInstructionChars {
 			WriteError(w, r, ErrInvalidRequest("Instructions can be at most 8,000 characters").WithParam("instructions"))
 			return
 		}
@@ -238,7 +258,8 @@ func (s *Server) handleChatSettingsPut(w http.ResponseWriter, r *http.Request) {
 		in    *string
 		out   *string
 		param string
-	}{{body.VideoModel, &st.VideoModel, "video_model"}, {body.MusicModel, &st.MusicModel, "music_model"}} {
+	}{{body.VideoModel, &st.VideoModel, "video_model"}, {body.MusicModel, &st.MusicModel, "music_model"},
+		{body.VoiceModel, &st.VoiceModel, "voice_model"}, {body.VoiceName, &st.VoiceName, "voice_name"}} {
 		if f.in == nil {
 			continue
 		}
@@ -248,6 +269,20 @@ func (s *Server) handleChatSettingsPut(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		*f.out = v
+	}
+	if p := body.VoicePause; p != nil {
+		if !slices.Contains(store.ChatVoicePauses, *p) {
+			WriteError(w, r, ErrInvalidRequest("The pause is short, long, or empty for normal.").WithParam("voice_pause"))
+			return
+		}
+		st.VoicePause = *p
+	}
+	if body.ProviderSearch != nil {
+		if *body.ProviderSearch && st.ProviderSearchOff && s.chatSearchMustBeRead(r.Context(), user) {
+			WriteError(w, r, chatTurnedOff("The provider's own web search").WithParam("provider_search"))
+			return
+		}
+		st.ProviderSearchOff = !*body.ProviderSearch
 	}
 	memBefore := st.MemoryOff
 	if _, apiErr := s.applyChatPrefs(r.Context(), st, body.ToolsOff, body.ReasoningEffort, body.ImageModel); apiErr != nil {
@@ -262,7 +297,8 @@ func (s *Server) handleChatSettingsPut(w http.ResponseWriter, r *http.Request) {
 }
 
 // chatSweepTemporary purges temporary conversations idle since before
-// now-ChatTemporaryTTL (files first, then rows). Returns how many went.
+// now-ChatTemporaryTTL, and those their owner deleted (files first, then
+// rows). Returns how many went.
 func (s *Server) chatSweepTemporary(ctx context.Context, now time.Time) int {
 	stale, err := s.Store.StaleTemporaryChats(ctx, now.Add(-s.chatTemporaryTTL(ctx)), chatSweepBatch)
 	if err != nil {
@@ -271,10 +307,7 @@ func (s *Server) chatSweepTemporary(ctx context.Context, now time.Time) int {
 	}
 	n := 0
 	for _, c := range stale {
-		if atts, err := s.Store.ChatAttachmentsForConversation(ctx, c.UserID, c.ID); err == nil {
-			s.chatDeleteAttachments(ctx, atts)
-		}
-		if err := s.Store.PurgeChatConversation(ctx, c.UserID, c.ID); err != nil {
+		if err := s.chatPurge(ctx, c); err != nil {
 			s.Logger.Warn("purge temporary chat", "error", err.Error(), "conversation_id", c.ID)
 			continue
 		}

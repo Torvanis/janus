@@ -4,7 +4,7 @@ import { Link } from 'react-router-dom';
 import { useQuery } from '@tanstack/react-query';
 import { api, qs } from '../lib/api';
 import type { PersonalDashboard, QuotaStatus } from '../lib/types';
-import { formatDateTime, formatDuration, formatNumber, formatQuotaValue, formatUSD, quotaValueTitle } from '../lib/format';
+import { formatDateTime, formatNumber, formatQuotaValue, quotaValueTitle } from '../lib/format';
 import { cacheMeta } from '../lib/cache';
 import { AreaChart, BarList, DonutChart, QuotaRing } from '../components/charts';
 import { AsyncSection, EmptyState, SkeletonRows } from '../components/ui';
@@ -14,7 +14,16 @@ import { TimeCell } from '../components/TableText';
 import { useUrlState } from '../lib/hooks';
 import { t } from '../lib/i18n';
 import { useDefaultMetric, useLocalOnly, useMe, type DashboardMetric } from '../app/session';
-import { RangePicker, TokenDirectionPicker, tokenDirectionSeries, type RangeKey, type TokenDirection } from './shared';
+import {
+  RangePicker,
+  TokenDirectionPicker,
+  requestDuration,
+  tokenDirectionSeries,
+  type RangeKey,
+  type TokenDirection,
+  RequestCost,
+  classifierRunsMeta,
+} from './shared';
 import { Money } from '../components/Money';
 
 export function DashboardPage(): ReactNode {
@@ -97,7 +106,7 @@ export function DashboardPage(): ReactNode {
                 <MetricTile
                   label={t('dashboard.spend')}
                   value={<Money nano={data.totals.cost_nanousd} summary />}
-                  meta={t('dashboard.spendMeta')}
+                  meta={classifierRunsMeta(data.totals) ?? t('dashboard.spendMeta')}
                 />
               )}
               <MetricTile
@@ -250,11 +259,15 @@ export function DashboardPage(): ReactNode {
                           <td>
                             <StatusBadge status={event.http_status} />
                           </td>
-                          <td className="num small">{formatDuration(event.latency_ms)}</td>
+                          <td className="num small">{requestDuration(event)}</td>
                           <td className="num small">
                             {formatNumber(event.tokens_in)} / {formatNumber(event.tokens_out)}
                           </td>
-                          {localOnly ? null : <td className="num small">{formatUSD(event.cost_nanousd)}</td>}
+                          {localOnly ? null : (
+                            <td className="num small">
+                              <RequestCost event={event} />
+                            </td>
+                          )}
                         </tr>
                       ))}
                     </tbody>

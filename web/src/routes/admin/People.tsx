@@ -3,7 +3,7 @@ import { Link, useLocation, useNavigate, useParams } from 'react-router-dom';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import { api, qs } from '../../lib/api';
 import type { AdminUserDetail, AdminUserRow, Group, Team } from '../../lib/types';
-import { formatDate, formatDateTime, formatNumber, formatRelative, formatUSD, titleCase } from '../../lib/format';
+import { formatDate, formatDateTime, formatNumber, formatRelative, titleCase } from '../../lib/format';
 import { AreaChart, type MetricKey } from '../../components/charts';
 import { ChargedTeam } from '../../components/ChargedTeam';
 import { AsyncSection, Badge, ConfirmDialog, Drawer, EmptyState, Field, Modal, Pagination, useToast } from '../../components/ui';
@@ -11,7 +11,7 @@ import { StatusBadge } from '../../components/StatusBadge';
 import { IconButton, RowActions } from '../../components/IconButton';
 import { HeaderLabel, Truncate } from '../../components/TableText';
 import { useDebounced, useUrlState, useUrlStateBatch } from '../../lib/hooks';
-import { DetailRow, FilterSelect, SearchInput, SortHeader, TokenSizeFilter, tokenSizeParams } from '../shared';
+import { DetailRow, FilterSelect, RequestCost, SearchInput, SortHeader, TokenSizeFilter, tokenSizeParams } from '../shared';
 import { RetainedPanel } from '../../components/RouteTopNav';
 import { PeopleNavigation } from './PeopleNavigation';
 import { LegacyWorkspaceRedirect } from '../../app/LegacyWorkspaceRedirect';
@@ -705,7 +705,11 @@ function UserDetailDrawer({ userId, onClose }: { userId: string | null; onClose:
                           </td>
                           <td className="num small">{formatNumber(request.tokens_in)}</td>
                           <td className="num small">{formatNumber(request.tokens_out)}</td>
-                          {localOnly ? null : <td className="num small">{formatUSD(request.cost_nanousd)}</td>}
+                          {localOnly ? null : (
+                            <td className="num small">
+                              <RequestCost event={request} />
+                            </td>
+                          )}
                         </tr>
                       ))}
                     </tbody>

@@ -33,6 +33,10 @@ import (
 //     settled by the event that bills it, given back if it fails or is
 //     cancelled (never billed).
 //
+// Speech Janus asks for itself (Read aloud, the sentences of a voice call, a
+// voice sample) counts by its minutes and its cost. It is made in many small
+// parts, which are no sound clips.
+//
 // Speech to text is its own kind ("transcription minutes"), not sound:
 // transcribing a meeting is reading sound, not making it, and an admin who
 // limits music and read-aloud should not cut off dictation by accident.
@@ -110,10 +114,14 @@ func mediaPlan(kind string, measured *usage.UnitUse, bodyBytes int, rates usage.
 		}
 	}
 	if measured != nil {
-		if nano, _, ok := rates.PriceUnit(*measured); ok {
+		if nano, _, _, ok := priceUse(rates, *measured); ok {
 			plan.CostNano = nano
+		} else if measured.Base == usage.LineCharacters {
+			plan.CostNano, _, _, _ = audioTimeLine(rates, float64(plan.Seconds), usage.UnitUse{Attrs: measured.Attrs})
 		}
 	}
+	request, _, _ := rates.RequestPrice(1, nil)
+	plan.CostNano += request
 	return plan
 }
 
@@ -217,6 +225,9 @@ func stampMediaUse(event *store.UsageEvent) {
 			return
 		}
 		event.MediaCount = 1
+		if event.SpokenPart {
+			event.MediaCount = 0 // a part of a text that is read, no clip
+		}
 		switch {
 		case event.SoundSeconds > 0:
 			event.MediaSeconds = event.SoundSeconds

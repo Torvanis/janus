@@ -72,13 +72,25 @@ type reportWindow struct {
 	remaining func(amount int64) *float64
 }
 
+func reportRequestCount(facts []*reportFact) int64 {
+	var n int64
+	for _, f := range facts {
+		if !IsInternalClientApp(f.e.ClientApp) {
+			n++
+		}
+	}
+	return n
+}
+
 // reportFactSource is the raw engine: facts already loaded and filtered.
 type reportFactSource struct {
 	facts []*reportFact
 	loc   *time.Location
 }
 
-func (f reportFactSource) count(context.Context) (int64, error) { return int64(len(f.facts)), nil }
+func (f reportFactSource) count(context.Context) (int64, error) {
+	return reportRequestCount(f.facts), nil
+}
 
 func (f reportFactSource) totals(_ context.Context, metrics []string) (map[string]*float64, map[string]reporting.Approx, error) {
 	return reportMetrics(f.facts, metrics), nil, nil
@@ -95,6 +107,12 @@ func (f reportFactSource) warnings(context.Context) ([]string, error) {
 func (f reportFactSource) quality(context.Context) (reportQualityCounts, error) {
 	var q reportQualityCounts
 	for _, x := range f.facts {
+		if q.earliest.IsZero() || x.e.CreatedAt.Before(q.earliest) {
+			q.earliest = x.e.CreatedAt
+		}
+		if IsInternalClientApp(x.e.ClientApp) {
+			continue // these are counts of requests
+		}
 		if !x.groupsKnown {
 			q.groupsUnknown++
 		}
@@ -119,9 +137,6 @@ func (f reportFactSource) quality(context.Context) (reportQualityCounts, error) 
 		if x.costStatus == "unknown" {
 			q.costStatusUnknown++
 		}
-		if q.earliest.IsZero() || x.e.CreatedAt.Before(q.earliest) {
-			q.earliest = x.e.CreatedAt
-		}
 	}
 	return q, nil
 }
@@ -129,7 +144,7 @@ func (f reportFactSource) quality(context.Context) (reportQualityCounts, error) 
 func (f reportFactSource) users(context.Context) (map[string]bool, error) {
 	out := map[string]bool{}
 	for _, x := range f.facts {
-		if x.e.UserID != "" {
+		if x.e.UserID != "" && !IsInternalClientApp(x.e.ClientApp) {
 			out[x.e.UserID] = true
 		}
 	}
@@ -144,7 +159,7 @@ func (f reportFactSource) window(_ context.Context, from, to time.Time, kind, id
 		}
 	}
 	return reportWindow{
-		n:          int64(len(matching)),
+		n:          reportRequestCount(matching),
 		costsKnown: reportCostsKnown(matching),
 		metrics:    func(m []string) map[string]*float64 { return reportMetrics(matching, m) },
 		remaining:  func(amount int64) *float64 { return reportBudgetRemaining(amount, matching) },

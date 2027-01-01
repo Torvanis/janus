@@ -132,9 +132,15 @@ func scimNormalizeObject(body map[string]any, attrs []map[string]any) error {
 					return scimBad(canonical + " must contain strings")
 				}
 			case "boolean":
-				if _, ok := v.(bool); !ok {
+				b, ok := v.(bool)
+				if text, isText := v.(string); isText {
+					// Entra ID sends "True" and "False" as text by default.
+					b, ok = strings.EqualFold(text, "true"), strings.EqualFold(text, "true") || strings.EqualFold(text, "false")
+				}
+				if !ok {
 					return scimBad(canonical + " must be boolean")
 				}
+				body[canonical] = b
 			case "complex":
 				m, ok := v.(map[string]any)
 				if !ok {
@@ -422,9 +428,15 @@ func (s *Server) scimResources(w http.ResponseWriter, r *http.Request, kind, id 
 	// Child Safety: administrators are told.
 	covered := s.childCoveredNow(r.Context())
 	defer s.childCoverageLost(r.Context(), covered, "the directory (SCIM) removed them from a team")
+	guard := s.breakGlass()
 	if r.Method == "DELETE" {
-		if err := s.Store.DeleteSCIMResource(r.Context(), kind, id); err != nil {
+		if err := s.Store.DeleteSCIMResource(r.Context(), kind, id, guard); err != nil {
 			scimStoreFailure(w, err)
+			return
+		}
+		if len(guard.Kept) > 0 {
+			s.breakGlassKept(r, guard)
+			scimJSON(w, 204, nil)
 			return
 		}
 		if kind == "Groups" {
@@ -442,6 +454,7 @@ func (s *Server) scimResources(w http.ResponseWriter, r *http.Request, kind, id 
 		scimFailure(w, 400, "invalidSyntax", "Expected a JSON object")
 		return
 	}
+	var patched func(map[string]any) (map[string]any, error)
 	if r.Method == "PATCH" {
 		// Envelope names, like resource attributes, are case-insensitive.
 		normalized := map[string]any{}
@@ -487,31 +500,32 @@ func (s *Server) scimResources(w http.ResponseWriter, r *http.Request, kind, id 
 			}
 			operations = append(operations, operation)
 		}
+		// patched applies the operations to a resource as it is stored.
+		patched = func(current map[string]any) (map[string]any, error) {
+			var err error
+			for _, operation := range operations {
+				if err = scimCheckImmutable(current, kind, operation); err != nil {
+					return nil, err
+				}
+				if current, err = scim.ApplyPatch(current, []scim.Operation{operation}); err != nil {
+					return nil, err
+				}
+			}
+			return current, scimPrepareSave(kind, current)
+		}
 		old, err := s.Store.SCIMResource(r.Context(), kind, id)
 		if err != nil {
 			scimStoreFailure(w, err)
 			return
 		}
-		body = old
-		for _, operation := range operations {
-			if err = scimCheckImmutable(body, kind, operation); err != nil {
-				scimStoreFailure(w, err)
-				return
-			}
-			body, err = scim.ApplyPatch(body, []scim.Operation{operation})
-			if err != nil {
-				scimStoreFailure(w, err)
-				return
-			}
+		if body, err = patched(old); err != nil {
+			scimStoreFailure(w, err)
+			return
 		}
-	}
-	if err := scimValidateResource(kind, body); err != nil {
+	} else if err := scimPrepareSave(kind, body); err != nil {
 		scimStoreFailure(w, err)
 		return
 	}
-	delete(body, "id")
-	delete(body, "meta")
-	delete(body, "groups")
 	if kind == "Users" && id != "" {
 		// Reactivating a disabled account takes a licensed seat again.
 		// Provisioning new accounts stays ungated (they are checked at their
@@ -521,7 +535,14 @@ func (s *Server) scimResources(w http.ResponseWriter, r *http.Request, kind, id 
 			return
 		}
 	}
-	resource, err := s.Store.SaveSCIMResource(r.Context(), kind, id, body)
+	var resource map[string]any
+	if patched != nil {
+		// Applied again to the resource as it is under the lock: another
+		// change may have been saved since it was read above.
+		resource, err = s.Store.UpdateSCIMResource(r.Context(), kind, id, patched, guard)
+	} else {
+		resource, err = s.Store.SaveSCIMResource(r.Context(), kind, id, body, guard)
+	}
 	if err != nil {
 		scimStoreFailure(w, err)
 		return
@@ -538,8 +559,21 @@ func (s *Server) scimResources(w http.ResponseWriter, r *http.Request, kind, id 
 		s.reevaluateGroupAdmins(r.Context())
 	}
 	s.scimAudit(r, action, kind, fmt.Sprint(resource["id"]))
+	s.breakGlassKept(r, guard)
 	w.Header().Set("Location", resource["meta"].(map[string]any)["location"].(string))
 	scimJSON(w, status, scimProject(resource, r.URL.Query()))
+}
+
+// scimPrepareSave validates a complete resource and drops the fields the
+// server owns.
+func scimPrepareSave(kind string, body map[string]any) error {
+	if err := scimValidateResource(kind, body); err != nil {
+		return err
+	}
+	delete(body, "id")
+	delete(body, "meta")
+	delete(body, "groups")
+	return nil
 }
 
 // scimReactivationSeatCheck refuses to turn a disabled account active when no
@@ -679,8 +713,40 @@ func scimDropPath(dst map[string]any, path string) {
 
 // mountSCIMAdminRoutes must be mounted under the application's RequireAdmin and CSRF guards.
 func (s *Server) mountSCIMAdminRoutes(r chi.Router) {
+	r.Put("/admin/scim/config", func(w http.ResponseWriter, r *http.Request) {
+		var in struct {
+			SignInProvider *string `json:"sign_in_provider"`
+		}
+		if !scimDecode(w, r, &in) {
+			return
+		}
+		if in.SignInProvider == nil {
+			WriteError(w, r, ErrInvalidRequest("sign_in_provider is required: main, ldap, the slug of an added provider, or an empty text for no choice.").WithParam("sign_in_provider"))
+			return
+		}
+		before, err := s.Store.SCIMSignInProvider(r.Context())
+		if err == nil {
+			err = s.Store.SetSCIMSignInProvider(r.Context(), strings.TrimSpace(*in.SignInProvider))
+		}
+		var invalid *store.ValidationError
+		if errors.As(err, &invalid) {
+			WriteError(w, r, ErrInvalidRequest(invalid.Message+".").WithParam(invalid.Field))
+			return
+		}
+		if err != nil {
+			WriteError(w, r, err)
+			return
+		}
+		s.audit(r, "scim.config.update", "scim_config", "sign_in_provider", before, strings.TrimSpace(*in.SignInProvider))
+		scimAdminJSON(w, 200, map[string]any{"sign_in_provider": strings.TrimSpace(*in.SignInProvider)})
+	})
 	r.Get("/admin/scim/config", func(w http.ResponseWriter, r *http.Request) {
-		scimAdminJSON(w, 200, map[string]any{"base_url": s.scimBase(), "documentation": s.scimBase() + "/ServiceProviderConfig", "enabled": true, "group_mapping": map[string]any{"source": "SCIM Groups", "target": "teams", "membership": "Provisioned membership is reconciled independently of manual membership"}})
+		provider, err := s.Store.SCIMSignInProvider(r.Context())
+		if err != nil {
+			scimStoreFailure(w, err)
+			return
+		}
+		scimAdminJSON(w, 200, map[string]any{"sign_in_provider": provider, "base_url": s.scimBase(), "documentation": s.scimBase() + "/ServiceProviderConfig", "enabled": true, "group_mapping": map[string]any{"source": "SCIM Groups", "target": "teams", "membership": "Provisioned membership is reconciled independently of manual membership"}})
 	})
 	r.Get("/admin/scim/tokens", func(w http.ResponseWriter, r *http.Request) {
 		tokens, err := s.Store.ListSCIMTokens(r.Context())
@@ -892,6 +958,21 @@ func (s *Server) scimAudit(r *http.Request, action, kind, id string) {
 	entry := &store.AuditEntry{Action: action, ResourceType: kind, ResourceID: id, ActorLabel: "SCIM token " + actor}
 	if err := s.appendAudit(r.Context(), entry); err != nil && s.Logger != nil {
 		s.Logger.ErrorContext(r.Context(), "append SCIM audit entry", "action", action)
+	}
+}
+
+// breakGlassKept records what the directory asked for and did not get, because
+// the account is a break-glass administrator.
+func (s *Server) breakGlassKept(r *http.Request, guard *store.BreakGlass) {
+	actor, _ := r.Context().Value(scimActorKey{}).(string)
+	for _, k := range guard.Kept {
+		s.Logger.WarnContext(r.Context(), "directory sync asked to change a break-glass administrator; Janus kept the account as it is",
+			"user_id", k.User.ID, "email", k.User.Email, "asked", strings.Join(k.Asked, ","), "reason", k.Reason)
+		entry := &store.AuditEntry{Action: "break_glass_kept", ResourceType: "user", ResourceID: k.User.ID, ActorLabel: "SCIM token " + actor,
+			NewValue: encodeAuditValue(map[string]any{"email": k.User.Email, "directory_asked": k.Asked, "reason": k.Reason, "is_active": k.User.IsActive})}
+		if err := s.appendAudit(r.Context(), entry); err != nil {
+			s.Logger.ErrorContext(r.Context(), "append SCIM audit entry", "action", entry.Action)
+		}
 	}
 }
 func (s *Server) mountSCIMRoutes(r chi.Router) {

@@ -7,6 +7,8 @@ import (
 	"fmt"
 	"log/slog"
 	"net/http"
+	"os"
+	"strconv"
 	"strings"
 	"sync"
 	"time"
@@ -41,14 +43,19 @@ type Result struct {
 // takes effect without a restart, and Reschedule wakes the loop so a shorter
 // interval applies immediately rather than after the current (longer) wait.
 type Service struct {
-	store     *store.Store
-	cipher    *crypto.Cipher
-	client    *http.Client
-	metrics   *telemetry.Metrics
-	alerts    *alerting.Dispatcher
-	logger    *slog.Logger
-	interval  time.Duration
-	failures  sync.Map // upstreamID -> int
+	store    *store.Store
+	cipher   *crypto.Cipher
+	client   *http.Client
+	metrics  *telemetry.Metrics
+	alerts   *alerting.Dispatcher
+	logger   *slog.Logger
+	interval time.Duration
+	// replica tells this process apart from the others that check the same
+	// upstreams: they share one count of failed checks in a row.
+	replica string
+	// failures is what this process saw itself (upstreamID -> streak).
+	failures  sync.Map
+	answered  sync.Map // upstreamID -> true once it answered this process
 	lastRunAt time.Time
 	// retryAt, when later than the next scheduled run, holds the
 	// scheduler off after a run that could not list the upstreams (the
@@ -86,7 +93,7 @@ func (s *Service) Client() *http.Client { return s.client }
 
 // New builds a discovery service.
 func New(s *store.Store, cipher *crypto.Cipher, client *http.Client, metrics *telemetry.Metrics, alerts *alerting.Dispatcher, logger *slog.Logger, interval time.Duration) *Service {
-	return &Service{store: s, cipher: cipher, client: client, metrics: metrics, alerts: alerts, logger: logger, interval: interval, wake: make(chan struct{}, 1)}
+	return &Service{store: s, cipher: cipher, client: client, metrics: metrics, alerts: alerts, logger: logger, interval: interval, replica: store.NewID(), wake: make(chan struct{}, 1)}
 }
 
 // LastRun reports when discovery last completed.
@@ -238,6 +245,12 @@ func (s *Service) RunFor(ctx context.Context, up *store.Upstream) Result {
 
 	seen := make([]string, 0, len(models))
 	catalog := s.priceCatalog()
+	// Most polls repeat what is stored: only models with news are written.
+	known, err := s.store.KnownModels(ctx, up.ID)
+	if err != nil {
+		return s.fail(ctx, up, res, err, started)
+	}
+	var unchanged []string
 	for _, m := range models {
 		// The catalog is the reference layer: exact model first, else the
 		// default for the provider and model type. The provider's API
@@ -250,7 +263,15 @@ func (s *Service) RunFor(ctx context.Context, up *store.Upstream) Result {
 		if m.ContextWindow > 0 {
 			values["context_window"] = m.ContextWindow
 		}
-		created, err := s.store.UpsertDiscoveredMetadata(ctx, up.ID, m.Name, m.Modalities, store.AutomaticMetadata{Upstream: values, Reference: reference, ReferenceSources: referenceSources, Warnings: m.MetadataWarnings})
+		automatic := store.AutomaticMetadata{Upstream: values, Reference: reference, ReferenceSources: referenceSources, Warnings: m.MetadataWarnings}
+		facts := capability.FromProvider(m.Capabilities, started.UTC())
+		if known[m.Name].Unchanged(m.Modalities, automatic, facts) {
+			unchanged = append(unchanged, m.Name)
+			seen = append(seen, m.Name)
+			continue
+		}
+		delete(known, m.Name) // a second row of the same name compares with nothing
+		created, err := s.store.UpsertDiscoveredMetadata(ctx, up.ID, m.Name, m.Modalities, automatic)
 		if err != nil {
 			return s.fail(ctx, up, res, err, started)
 		}
@@ -259,7 +280,7 @@ func (s *Service) RunFor(ctx context.Context, up *store.Upstream) Result {
 		}
 		// What the provider's list says the model can do. Losing it costs
 		// detail on the model card, not the discovery run.
-		if err := s.store.SetDiscoveredCapabilities(ctx, up.ID, m.Name, capability.FromProvider(m.Capabilities, started.UTC())); err != nil {
+		if err := s.store.SetDiscoveredCapabilities(ctx, up.ID, m.Name, facts); err != nil {
 			s.logger.WarnContext(ctx, "record discovered capabilities", "model", m.Name, "error", err.Error())
 		}
 		// A provider that can identify a guard classifier at discovery time
@@ -277,6 +298,9 @@ func (s *Service) RunFor(ctx context.Context, up *store.Upstream) Result {
 		}
 		seen = append(seen, m.Name)
 	}
+	if err := s.store.TouchDiscoveredModels(ctx, up.ID, unchanged); err != nil {
+		return s.fail(ctx, up, res, err, started)
+	}
 	var keepRoles []string
 	for role, why := range report.Unlisted() {
 		keepRoles = append(keepRoles, role)
@@ -290,11 +314,29 @@ func (s *Service) RunFor(ctx context.Context, up *store.Upstream) Result {
 	res.Stale = stale
 	res.DurationMs = time.Since(started).Milliseconds()
 
-	if _, failing := s.failures.LoadAndDelete(up.ID); failing {
+	last, failing := s.failures.LoadAndDelete(up.ID)
+	wasCutOff := failing && last.(streak).wasCutOff
+	if failed, err := s.store.ClearFailedChecks(ctx, store.UpstreamCheck(up.ID)); err != nil {
+		s.logger.WarnContext(ctx, "clear failed upstream checks", "error", err.Error())
+	} else if failed {
+		failing = true
+	}
+	_, before := s.answered.Load(up.ID)
+	if wasCutOff || !before {
+		// Only the replica that was cut off ends that alert: the others
+		// reached the upstream all along.
+		if _, err := s.store.ReleaseAlert(ctx, upstreamCutOffKey(up.ID)); err != nil {
+			s.logger.WarnContext(ctx, "release upstream alert", "error", err.Error())
+		}
+	}
+	if failing || !before {
 		// The upstream answers again: free its "unreachable" claim so the
-		// next outage is announced.
+		// next outage is announced. The first answer after a start counts
+		// too: the claim may date from an outage before the restart.
 		if _, err := s.store.ReleaseAlert(ctx, upstreamDownKey(up.ID)); err != nil {
 			s.logger.WarnContext(ctx, "release upstream alert", "error", err.Error())
+		} else {
+			s.answered.Store(up.ID, true)
 		}
 	}
 	s.metrics.DiscoveryRuns.WithLabelValues(up.Name, "ok").Inc()
@@ -361,23 +403,44 @@ func (s *Service) fail(ctx context.Context, up *store.Upstream, res Result, caus
 		s.logger.WarnContext(ctx, "record upstream check", "error", err.Error())
 	}
 
-	count := 1
+	var mine streak
 	if prev, ok := s.failures.Load(up.ID); ok {
-		count = prev.(int) + 1
+		mine = prev.(streak)
 	}
-	s.failures.Store(up.ID, count)
+	mine.failed++
+	count := mine.failed
+	// The replicas count together, so that all of them hide and offer the
+	// upstream's models in Chat at the same moment.
+	if shared, counted, err := s.store.CountFailedScheduledCheck(ctx, store.UpstreamCheck(up.ID), s.replica, cause.Error(), s.EffectiveInterval(ctx)); err != nil {
+		s.logger.WarnContext(ctx, "count failed upstream check", "error", err.Error())
+	} else {
+		count = shared
+		mine.compare(shared, counted)
+	}
+	s.failures.Store(up.ID, mine)
 	// Alert only once the failure looks persistent, so a single blip stays quiet.
 	// Every replica runs discovery, so the alert is claimed cluster-wide:
-	// the first replica to see the third failure sends it, once per outage
+	// the replica that sees the third failure sends it, once per outage
 	// (re-announced after upstreamDownWindow if it is still down).
-	if count == 3 && s.claimUpstreamDown(ctx, up.ID) {
+	if count >= store.NotRespondingAfter && s.claimUpstreamDown(ctx, upstreamDownKey(up.ID), count) {
 		s.alerts.Dispatch(ctx, alerting.Event{
 			Trigger: alerting.TriggerUpstreamDown, Severity: "critical", NotifyAdmins: true,
 			Title: "Upstream " + up.Name + " is unreachable",
-			Body:  "Model discovery has failed three times in a row. Last error: " + cause.Error(),
+			Body:  "Model discovery has failed " + timesInWords(count) + " times in a row. Last error: " + cause.Error(),
 		})
 	}
-	s.logger.WarnContext(ctx, "model discovery failed", "upstream", up.Name, "error", cause.Error(), "consecutive_failures", count)
+	// Another replica's successes keep the shared count low while this one
+	// has lost its way to the upstream: its share of the requests fails.
+	if mine.cutOff() && s.claimUpstreamDown(ctx, upstreamCutOffKey(up.ID), mine.alone) {
+		host, _ := os.Hostname()
+		s.alerts.Dispatch(ctx, alerting.Event{
+			Trigger: alerting.TriggerUpstreamDown, Severity: "critical", NotifyAdmins: true,
+			Title: "Upstream " + up.Name + " is unreachable from one Janus replica",
+			Body: "Model discovery has failed " + timesInWords(mine.alone) + " times in a row on replica " + host + ", while another replica reaches the upstream. " +
+				"Requests this replica sends there may fail. Check its network, DNS and outbound rules. Last error: " + cause.Error(),
+		})
+	}
+	s.logger.WarnContext(ctx, "model discovery failed", "upstream", up.Name, "error", cause.Error(), "consecutive_failures", max(count, mine.failed))
 	return res
 }
 
@@ -386,13 +449,60 @@ const upstreamDownWindow = 24 * time.Hour
 
 func upstreamDownKey(id string) string { return "upstream_down:" + id }
 
-// claimUpstreamDown reports whether this replica sends the alert. A
-// database error sends it anyway: an outage must never be silent.
-func (s *Service) claimUpstreamDown(ctx context.Context, id string) bool {
-	ok, err := s.store.ClaimAlert(ctx, upstreamDownKey(id), upstreamDownWindow)
+// upstreamCutOffKey is the claim for an upstream that some replica reaches and
+// another does not. It is a claim of its own, so that the healthy replicas'
+// successes do not free it, and an outage for everyone is still announced.
+func upstreamCutOffKey(id string) string { return "upstream_cut_off:" + id }
+
+// streak is a replica's own failed checks of one upstream in a row.
+type streak struct {
+	failed int
+	// shared is the count of all replicas after the last of them. It starts
+	// over when another replica reaches the upstream, which cleared counts;
+	// alone is how many failed while the shared count stayed low.
+	shared, cleared, alone int
+	// wasCutOff: at some point of the streak cutOff was true.
+	wasCutOff bool
+}
+
+// compare takes in the shared count after one more failure. One that was not
+// counted is another replica's failure too: no sign that it reaches the
+// upstream, although the count did not go up.
+func (k *streak) compare(shared int, counted bool) {
+	if shared >= store.NotRespondingAfter {
+		k.shared, k.cleared, k.alone = shared, 0, 0 // down for everyone
+		return
+	}
+	if !counted {
+		k.shared = shared
+		return
+	}
+	if shared <= k.shared {
+		k.cleared++
+	}
+	k.shared, k.alone = shared, k.alone+1
+	k.wasCutOff = k.wasCutOff || k.cutOff()
+}
+
+// cutOff reports that this replica cannot reach what another one can. The
+// count starting over once is not enough: editing the upstream does that too.
+func (k streak) cutOff() bool { return k.alone >= store.NotRespondingAfter && k.cleared > 1 }
+
+func timesInWords(n int) string {
+	if n == store.NotRespondingAfter {
+		return "three"
+	}
+	return strconv.Itoa(n)
+}
+
+// claimUpstreamDown reports whether this replica sends the alert. A database
+// error sends it anyway (an outage must never be silent), but only on the
+// third failure, not on every run that follows.
+func (s *Service) claimUpstreamDown(ctx context.Context, key string, failures int) bool {
+	ok, err := s.store.ClaimAlert(ctx, key, upstreamDownWindow)
 	if err != nil {
 		s.logger.WarnContext(ctx, "claim upstream alert", "error", err.Error())
-		return true
+		return failures == store.NotRespondingAfter
 	}
 	return ok
 }

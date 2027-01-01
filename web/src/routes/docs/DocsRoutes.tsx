@@ -220,7 +220,10 @@ function buildSearchIndex(): SearchDoc[] {
       kind: 'Error',
       fields: [
         { tokens: tokenize(entry.code), weight: 5 },
-        { tokens: tokenize(`${entry.when} ${entry.action}`), weight: 1 },
+        {
+          tokens: tokenize(`${entry.when} ${entry.action} ${(entry.codes ?? []).map((c) => `${c.code} ${c.meaning}`).join(' ')}`),
+          weight: 1,
+        },
       ],
     });
   }
@@ -521,6 +524,15 @@ function ErrorCatalog(): ReactNode {
             <p className="small secondary" style={{ marginTop: 8 }}>
               <strong>When:</strong> {entry.when}
             </p>
+            {entry.codes ? (
+              <ul className="small secondary">
+                {entry.codes.map((c) => (
+                  <li key={c.code} id={c.code}>
+                    <code>{c.code}</code>: {c.meaning}
+                  </li>
+                ))}
+              </ul>
+            ) : null}
             <p className="small secondary" style={{ marginBottom: 0 }}>
               <strong>What to do:</strong> {entry.action}
             </p>
@@ -619,7 +631,7 @@ function slugify(value: string): string {
     .replace(/^-|-$/g, '');
 }
 
-const DOCUMENTED_CODES = new Set(ERROR_CATALOG.map((entry) => entry.code));
+const DOCUMENTED_CODES = new Set(ERROR_CATALOG.flatMap((entry) => [entry.code, ...(entry.codes ?? []).map((c) => c.code)]));
 
 /**
  * Docs paragraph text with `backticks` rendered as code. A backticked error

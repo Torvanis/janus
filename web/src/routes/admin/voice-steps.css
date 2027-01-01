@@ -1,0 +1,42 @@
+/* Voices from an organization's own speech models (VoiceSteps.tsx). */
+.voice-steps-title {
+  margin: 0;
+  font-size: 1rem;
+}
+.voice-steps-about {
+  margin: 4px 0 0;
+  max-width: 62ch;
+}
+.voice-steps {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: var(--janus-space-4);
+  align-items: start;
+  min-width: 0;
+  margin: 0;
+  padding: var(--janus-space-4);
+  border: 1px solid var(--janus-color-border-default);
+  border-radius: 12px;
+}
+.voice-steps-end {
+  grid-column: 1 / -1;
+  display: flex;
+  justify-content: flex-end;
+}
+/* Whether the speech-to-text model takes speech while it is said. */
+.voice-steps-live {
+  gap: 8px;
+  min-height: 32px;
+  margin-top: 4px;
+  cursor: pointer;
+}
+@media (max-width: 640px) {
+  .voice-steps {
+    grid-template-columns: minmax(0, 1fr);
+  }
+  .voice-steps-end > .btn {
+    flex: 1;
+    min-height: 44px;
+    justify-content: center;
+  }
+}

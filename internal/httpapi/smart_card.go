@@ -135,7 +135,7 @@ func (s *Server) handleSmartCardLogin(w http.ResponseWriter, r *http.Request) {
 	}
 	var identity *auth.Identity
 	if user != nil {
-		identity = &auth.Identity{Subject: user.AuthID, Email: user.Email, EmailVerified: true, Name: user.Name}
+		identity = accountIdentity(user)
 	} else {
 		email := ""
 		if len(id.Emails) > 0 {
@@ -147,13 +147,16 @@ func (s *Server) handleSmartCardLogin(w http.ResponseWriter, r *http.Request) {
 			refuse("no_email", "This card carries no email address or UPN to create an account from. Ask an administrator to create your account.", &id)
 			return
 		}
-		subject := "pki:" + firstNonEmptyStr(id.EDIPI, id.UPN, email)
-		identity = &auth.Identity{Subject: subject, Email: email, EmailVerified: true, Name: firstNonEmptyStr(id.Name, email)}
+		subject := cardSubjectPrefix + firstNonEmptyStr(id.EDIPI, id.UPN, email)
+		identity = &auth.Identity{Subject: subject, Email: email, EmailVerified: true, Name: firstNonEmptyStr(id.Name, email), GroupsUnknown: true}
 		how = "provisioned"
 	}
 	r = r.WithContext(context.WithValue(r.Context(), cardSignInKey{}, map[string]any{"matched_by": how, "subject": id.Subject, "issuer": id.Issuer, "serial": id.Serial}))
 	s.completeSignIn(w, r, identity, redirectTo)
 }
+
+// cardSubjectPrefix starts the sign-in id of an account made from a card.
+const cardSubjectPrefix = "pki:"
 
 type cardSignInKey struct{}
 

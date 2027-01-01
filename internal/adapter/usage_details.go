@@ -1,8 +1,11 @@
 package adapter
 
 import (
+	"bytes"
 	"encoding/json"
+	"maps"
 	"regexp"
+	"strconv"
 	"strings"
 )
 
@@ -201,20 +204,24 @@ type responsesOutput struct {
 }
 
 // webSearchCalls counts the web_search_call items of a Responses object's
-// output: OpenAI bills each hosted web search call.
+// output that searched: OpenAI bills those, not the items that opened a found
+// page or looked for a word in it.
 func (r responsesOutput) webSearchCalls() int64 {
 	if len(r.Output) == 0 || r.Output[0] != '[' {
 		return 0
 	}
 	var items []struct {
-		Type string `json:"type"`
+		Type   string `json:"type"`
+		Action struct {
+			Type string `json:"type"`
+		} `json:"action"`
 	}
 	if json.Unmarshal(r.Output, &items) != nil {
 		return 0
 	}
 	var n int64
 	for _, item := range items {
-		if item.Type == "web_search_call" {
+		if item.Type == "web_search_call" && item.Action.Type != "open_page" && item.Action.Type != "find_in_page" {
 			n++
 		}
 	}
@@ -246,6 +253,58 @@ func (u *Usage) setSearches(n int64) {
 	if n > u.ToolCalls[ToolWebSearch] {
 		u.ToolCalls[ToolWebSearch] = n
 	}
+}
+
+// searchesSeen counts the web searches a stream shows as finished, one by one.
+// The provider's own count comes with its last event and is used when it
+// came; a stream that was cut has only these.
+type searchesSeen map[string]bool
+
+// item takes in a Responses API event: a finished web_search_call that
+// searched. A failed one is not billed.
+func (s *searchesSeen) item(payload []byte) {
+	if !bytes.Contains(payload, []byte(`"web_search_call"`)) {
+		return
+	}
+	var ev struct {
+		Type  string          `json:"type"`
+		Index int             `json:"output_index"`
+		Item  json.RawMessage `json:"item"`
+	}
+	if json.Unmarshal(payload, &ev) != nil || ev.Type != "response.output_item.done" {
+		return
+	}
+	var item struct {
+		ID     string `json:"id"`
+		Status string `json:"status"`
+	}
+	if json.Unmarshal(ev.Item, &item) != nil || item.Status == "failed" {
+		return
+	}
+	one := responsesOutput{Output: append(append([]byte{'['}, ev.Item...), ']')}
+	if one.webSearchCalls() == 1 {
+		s.add(firstNonEmptyStr(item.ID, strconv.Itoa(ev.Index)))
+	}
+}
+
+func (s *searchesSeen) add(id string) {
+	if *s == nil {
+		*s = searchesSeen{}
+	}
+	(*s)[id] = true
+}
+
+// apply returns u with the searches seen when it has no count of its own.
+// fee is what one costs when the adapter knows it (0: priced by the proxy).
+func (s searchesSeen) apply(u Usage, fee int64) Usage {
+	n := int64(len(s))
+	if n == 0 || u.ToolCalls[ToolWebSearch] > 0 {
+		return u
+	}
+	u.ToolCalls = maps.Clone(u.ToolCalls) // the collector's own
+	u.setSearches(n)
+	u.ToolFeeNano = n * fee
+	return u
 }
 
 // ToolWebSearch is the Usage.ToolCalls key of hosted web searches (and

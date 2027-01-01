@@ -116,6 +116,16 @@ func (s *Store) SettleObjectJob(ctx context.Context, upstreamID, objectID string
 	return n == 1, err
 }
 
+// ClaimObjectBill reports whether this read of an object's finished result is
+// the one to bill, for a provider that quotes the cost on the result (xAI
+// video): true once per object, whichever replica asks. A video is not
+// followed up, so its state is empty until then.
+func (s *Store) ClaimObjectBill(ctx context.Context, upstreamID, objectID string) (bool, error) {
+	n, err := s.execCount(ctx, `UPDATE upstream_object SET state = ? WHERE upstream_id = ? AND object_id = ? AND state = ''`,
+		ObjectJobSettled, upstreamID, objectID)
+	return n == 1, err
+}
+
 // Owner kinds of a stored provider object.
 const (
 	ObjectOwnerUser         = "user"

@@ -33,6 +33,10 @@ const (
 // or its history was cleared). Janus fails the job with a clear message.
 var ErrGone = errors.New("the engine no longer has this job; it may have restarted")
 
+// ErrTooLarge reports a finished result over the size limit its template
+// sets. Asking again gives the same answer.
+var ErrTooLarge = errors.New("over the template's limit")
+
 // Caller makes Janus's own authenticated calls to the upstream that holds a
 // job (the upstream's credential and header policy are applied by the
 // caller). path is relative to the upstream root, e.g. /v1/videos/{id}.

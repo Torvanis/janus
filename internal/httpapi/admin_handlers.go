@@ -18,6 +18,7 @@ import (
 	"github.com/go-chi/chi/v5"
 
 	"github.com/torvanis/janus/internal/adapter"
+	"github.com/torvanis/janus/internal/alerting"
 	"github.com/torvanis/janus/internal/authz"
 	"github.com/torvanis/janus/internal/crypto"
 	"github.com/torvanis/janus/internal/quota"
@@ -54,6 +55,8 @@ func (s *Server) mountAdminRoutes(r chi.Router) {
 	r.Get("/admin/system/discovery-interval", s.handleGetDiscoveryInterval)
 	r.Patch("/admin/system/discovery-interval", s.handlePatchDiscoveryInterval)
 	r.Delete("/admin/system/discovery-interval", s.handleDeleteDiscoveryInterval)
+	r.Get("/admin/system/classifier-cost", s.handleGetClassifierCost)
+	r.Put("/admin/system/classifier-cost", s.handlePutClassifierCost)
 
 	r.Get("/admin/upstreams", s.handleListUpstreams)
 	r.Post("/admin/upstreams", s.gateCreate("upstream", s.handleCreateUpstream))
@@ -78,6 +81,8 @@ func (s *Server) mountAdminRoutes(r chi.Router) {
 	r.Patch("/admin/grants/{id}/chat", s.handleAdminGrantChatLabel)
 	r.Get("/admin/chat", s.handleAdminChatGet)
 	r.Put("/admin/chat", s.handleAdminChatPut)
+	r.Get("/admin/chat/features", s.handleAdminChatFeatures)
+	r.Get("/admin/chat/voice-names", s.handleAdminVoiceNames)
 	r.Post("/admin/chat/search-test", s.handleAdminChatSearchTest)
 
 	// Service tokens and managed models (see admin_service_tokens.go).
@@ -317,7 +322,7 @@ func (s *Server) handleAdminOverview(w http.ResponseWriter, r *http.Request) {
 			return nil
 		})
 	}
-	bucket, buckets := seriesShape(label)
+	bucket, buckets := seriesShape(label, start, end)
 	if want["series"] {
 		run(func() error {
 			series, err := s.Store.UsageSeries(ctx, scope, bucket, buckets)
@@ -336,10 +341,25 @@ func (s *Server) handleAdminOverview(w http.ResponseWriter, r *http.Request) {
 			// models; Available lists every model with traffic for the
 			// picker.
 			pick := store.PerfSelect{Top: overviewPerfModels, ModelIDs: perfModelIDs(r.URL.Query().Get("models"))}
-			modelPerformance, err := s.Store.ModelPerformanceSeriesFor(ctx, scope, bucket, buckets, pick)
+			// The page refreshes every 20 s and these figures come from the
+			// request log: every viewer of the same range shares one read a
+			// minute.
+			read := func() (store.ModelPerformanceSeries, error) {
+				return s.Store.ModelPerformanceSeriesFor(ctx, scope, bucket, buckets, pick)
+			}
+			var modelPerformance store.ModelPerformanceSeries
+			var err error
+			if label == "custom" {
+				modelPerformance, err = read()
+			} else {
+				modelPerformance, err = cachedRead(&s.perfCache, "overview_performance:"+label+":"+strings.Join(pick.ModelIDs, ","), read)
+			}
 			if err != nil {
 				return err
 			}
+			// The names below are filled in per answer: not in the shared one.
+			modelPerformance.Models = slices.Clone(modelPerformance.Models)
+			modelPerformance.Available = slices.Clone(modelPerformance.Available)
 			if len(modelPerformance.Models) > 0 || len(modelPerformance.Available) > 0 {
 				upstreams, err := s.Store.ListUpstreams(ctx)
 				if err != nil {
@@ -378,7 +398,7 @@ func (s *Server) handleAdminOverview(w http.ResponseWriter, r *http.Request) {
 			return nil
 		})
 		run(func() error {
-			topTeams, err := s.overviewTopTeams(ctx, scope)
+			topTeams, err := s.topTeams(ctx, scope, 10, nil)
 			if err != nil {
 				return err
 			}
@@ -453,14 +473,10 @@ func (s *Server) handleAdminOverview(w http.ResponseWriter, r *http.Request) {
 	WriteJSON(w, http.StatusOK, out)
 }
 
-// overviewTopTeams ranks teams by recorded attribution (never the current
-// roster): one grouped query by recorded team list, an event counting for
-// every team in its list.
-func (s *Server) overviewTopTeams(ctx context.Context, scope store.UsageScope) ([]store.Breakdown, error) {
-	teams, err := s.Store.ListTeams(ctx)
-	if err != nil {
-		return nil, err
-	}
+// teamTotals is every team's usage by recorded attribution (never the
+// current roster): one grouped query by recorded team list, an event counting
+// for every team in its list.
+func (s *Server) teamTotals(ctx context.Context, scope store.UsageScope) (map[string]store.Totals, error) {
 	bySnapshot, err := s.Store.AggregateUsageBy(ctx, scope, "team_snapshot")
 	if err != nil {
 		return nil, err
@@ -476,8 +492,26 @@ func (s *Server) overviewTopTeams(ctx context.Context, scope store.UsageScope) (
 			perTeam[id] = addTotals(perTeam[id], t)
 		}
 	}
+	return perTeam, nil
+}
+
+// topTeams ranks the teams that used something in scope, most output first,
+// and keeps the first limit. show, when set, leaves out the teams the caller
+// may not see.
+func (s *Server) topTeams(ctx context.Context, scope store.UsageScope, limit int, show func(*store.Team) bool) ([]store.Breakdown, error) {
+	teams, err := s.Store.ListTeams(ctx)
+	if err != nil {
+		return nil, err
+	}
+	perTeam, err := s.teamTotals(ctx, scope)
+	if err != nil {
+		return nil, err
+	}
 	topTeams := make([]store.Breakdown, 0, len(teams))
 	for _, team := range teams {
+		if show != nil && !show(team) {
+			continue
+		}
 		t := perTeam[team.ID]
 		// A zero-output request still represents usage (e.g. embeddings).
 		if t.Requests == 0 && t.TokensIn == 0 && t.TokensOut == 0 && t.TokensCached == 0 && t.TokensCacheWrite5m == 0 && t.TokensCacheWrite1h == 0 && t.CostNano == 0 {
@@ -494,8 +528,8 @@ func (s *Server) overviewTopTeams(ctx context.Context, scope store.UsageScope) (
 		}
 		return topTeams[i].Key < topTeams[j].Key
 	})
-	if len(topTeams) > 10 {
-		topTeams = topTeams[:10]
+	if len(topTeams) > limit {
+		topTeams = topTeams[:limit]
 	}
 	return topTeams, nil
 }
@@ -1298,12 +1332,22 @@ func (s *Server) handleCreateGrant(w http.ResponseWriter, r *http.Request) {
 
 func (s *Server) handleDeleteGrant(w http.ResponseWriter, r *http.Request) {
 	id := chi.URLParam(r, "id")
-	if err := s.Store.DeleteGrant(r.Context(), id); err != nil {
+	g, err := s.Store.GrantByID(r.Context(), id)
+	if err == nil {
+		err = s.Store.DeleteGrant(r.Context(), id)
+	}
+	if errors.Is(err, store.ErrNotFound) {
+		WriteError(w, r, ErrNotFoundf("grant"))
+		return
+	} else if err != nil {
 		WriteError(w, r, err)
 		return
 	}
 	s.InvalidateConfigCache()
-	s.audit(r, "grant_deleted", "grant", id, map[string]any{"id": id}, nil)
+	s.audit(r, "grant_deleted", "grant", id, map[string]any{
+		"id": id, "model_id": g.ModelID, "model_kind": g.ModelKind, "model_name": g.ModelName,
+		"grantee_type": g.GranteeType, "grantee_id": g.GranteeID, "grantee_name": g.GranteeName,
+	}, nil)
 	WriteJSON(w, http.StatusOK, map[string]any{"id": id, "deleted": true})
 }
 
@@ -1338,16 +1382,26 @@ func (s *Server) handleAdminListUsers(w http.ResponseWriter, r *http.Request) {
 	}
 	now := time.Now().UTC()
 	rows := make([]map[string]any, 0, len(users))
+	ids := make([]string, 0, len(users))
 	for _, u := range users {
-		totals, err := s.Store.AggregateUsage(r.Context(), store.UsageScope{UserID: u.ID, Start: now.AddDate(0, 0, -30), End: now})
-		if err != nil {
+		ids = append(ids, u.ID)
+	}
+	// One read per figure for the page, not one per person.
+	usageByUser, groupsByUser := map[string]store.Totals{}, map[string][]string{}
+	if len(ids) > 0 {
+		if usageByUser, err = s.Store.AggregateUsageBy(r.Context(), store.UsageScope{UserIDs: ids, Start: now.AddDate(0, 0, -30), End: now}, "user"); err != nil {
 			WriteError(w, r, err)
 			return
 		}
-		groups, err := s.Store.GroupNamesForUser(r.Context(), u.ID)
-		if err != nil {
+		if groupsByUser, err = s.Store.GroupNamesByUser(r.Context(), ids); err != nil {
 			WriteError(w, r, err)
 			return
+		}
+	}
+	for _, u := range users {
+		totals, groups := usageByUser[u.ID], groupsByUser[u.ID]
+		if groups == nil {
+			groups = []string{}
 		}
 		row := map[string]any{
 			"id": u.ID, "email": u.Email, "name": u.Name, "role": u.Role, "is_active": u.IsActive,
@@ -1378,7 +1432,9 @@ func (s *Server) handleAdminUserDetail(w http.ResponseWriter, r *http.Request) {
 		WriteError(w, r, err)
 		return
 	}
-	groupIDs, teamIDs, err := s.principalContext(r.Context(), user)
+	// Not principalContext: that adds the team the caller works under, which
+	// says nothing about the person being looked at.
+	groupIDs, err := s.Store.GroupIDsForUser(r.Context(), user.ID)
 	if err != nil {
 		WriteError(w, r, err)
 		return
@@ -1404,7 +1460,7 @@ func (s *Server) handleAdminUserDetail(w http.ResponseWriter, r *http.Request) {
 		WriteError(w, r, err)
 		return
 	}
-	quotas, err := s.Quota.Status(r.Context(), user.ID, teamIDs)
+	quotas, err := s.Quota.Status(r.Context(), user.ID, nil)
 	if err != nil {
 		WriteError(w, r, err)
 		return
@@ -1451,7 +1507,7 @@ func (s *Server) handleAdminUserDetail(w http.ResponseWriter, r *http.Request) {
 	}
 	start, end, label := rangeBounds(r)
 	usageScope := store.UsageScope{UserID: user.ID, Start: start, End: end}
-	bucket, buckets := seriesShape(label)
+	bucket, buckets := seriesShape(label, start, end)
 	series, err := s.Store.UsageSeries(r.Context(), usageScope, bucket, buckets)
 	if err != nil {
 		WriteError(w, r, err)
@@ -1503,18 +1559,6 @@ func (s *Server) handlePatchUser(w http.ResponseWriter, r *http.Request) {
 	if body.IsActive != nil {
 		active = *body.IsActive
 	}
-	// Refuse to leave the deployment with no administrator.
-	if user.IsAdmin() && (role != store.RoleAdmin || !active) {
-		admins, err := s.Store.AdminUserIDs(r.Context())
-		if err != nil {
-			WriteError(w, r, err)
-			return
-		}
-		if len(admins) <= 1 {
-			WriteError(w, r, ErrInvalidRequest("This is the last active administrator. Promote another user before changing this one."))
-			return
-		}
-	}
 	if actor != nil && actor.ID == user.ID && !active {
 		WriteError(w, r, ErrInvalidRequest("You cannot disable your own account."))
 		return
@@ -1528,7 +1572,12 @@ func (s *Server) handlePatchUser(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 	covered := s.childCoveredNow(r.Context())
-	if err := s.Store.UpdateUserAndTeams(r.Context(), id, role, active, body.TeamIDs); err != nil {
+	err = s.Store.UpdateUserAndTeams(r.Context(), id, role, active, body.TeamIDs)
+	if errors.Is(err, store.ErrLastAdmin) {
+		WriteError(w, r, ErrInvalidRequest("This is the last active administrator. Promote another user before changing this one."))
+		return
+	}
+	if err != nil {
 		teamHTTPError(w, r, err)
 		return
 	}
@@ -1576,19 +1625,12 @@ func (s *Server) handleDeleteUser(w http.ResponseWriter, r *http.Request) {
 		WriteError(w, r, ErrInvalidRequest("You cannot delete your own account."))
 		return
 	}
-	// Refuse to leave the deployment with no administrator.
-	if user.IsAdmin() {
-		admins, err := s.Store.AdminUserIDs(r.Context())
-		if err != nil {
-			WriteError(w, r, err)
-			return
-		}
-		if len(admins) <= 1 {
-			WriteError(w, r, ErrInvalidRequest("This is the last active administrator. Promote another user before deleting this one."))
-			return
-		}
+	err = s.Store.DeleteUserAccount(r.Context(), id)
+	if errors.Is(err, store.ErrLastAdmin) {
+		WriteError(w, r, ErrInvalidRequest("This is the last active administrator. Promote another user before deleting this one."))
+		return
 	}
-	if err := s.Store.MarkUserDeleted(r.Context(), id); err != nil {
+	if err != nil {
 		WriteError(w, r, err)
 		return
 	}
@@ -1668,7 +1710,11 @@ func (s *Server) handlePatchGroup(w http.ResponseWriter, r *http.Request) {
 			before = g
 		}
 	}
-	if before != nil && before.FromIDP && (body.Name != nil || body.Members != nil) {
+	if before == nil {
+		WriteError(w, r, ErrNotFoundf("group"))
+		return
+	}
+	if before.FromIDP && (body.Name != nil || body.Members != nil) {
 		WriteError(w, r, ErrInvalidRequest("Groups mirrored from the identity provider are read-only. Change membership in the identity provider instead."))
 		return
 	}
@@ -1686,7 +1732,7 @@ func (s *Server) handlePatchGroup(w http.ResponseWriter, r *http.Request) {
 			}
 			return
 		}
-		if before != nil && before.SubscriptionTools != value {
+		if before.SubscriptionTools != value {
 			s.audit(r, "group_subscription_tools_changed", "group", id,
 				map[string]any{"name": before.Name, "subscription_tools": before.SubscriptionTools},
 				map[string]any{"name": before.Name, "subscription_tools": value})
@@ -1720,6 +1766,13 @@ func (s *Server) handlePatchGroup(w http.ResponseWriter, r *http.Request) {
 func (s *Server) handleDeleteGroup(w http.ResponseWriter, r *http.Request) {
 	id := chi.URLParam(r, "id")
 	if err := s.Store.DeleteGroup(r.Context(), id); err != nil {
+		var invalid *store.ValidationError
+		switch {
+		case errors.Is(err, store.ErrNotFound):
+			err = ErrNotFoundf("That group")
+		case errors.As(err, &invalid):
+			err = ErrInvalidRequest(invalid.Message + ".")
+		}
 		WriteError(w, r, err)
 		return
 	}
@@ -1737,21 +1790,26 @@ func (s *Server) handleListTeams(w http.ResponseWriter, r *http.Request) {
 	}
 	now := time.Now().UTC()
 	rows := make([]map[string]any, 0, len(teams))
+	usageByTeam, err := s.teamTotals(r.Context(), store.UsageScope{Start: now.AddDate(0, 0, -30), End: now})
+	if err != nil {
+		WriteError(w, r, err)
+		return
+	}
+	membersByTeam, err := s.Store.AllTeamMemberIDs(r.Context())
+	if err != nil {
+		WriteError(w, r, err)
+		return
+	}
 	for _, t := range teams {
-		members, err := s.Store.TeamMemberIDs(r.Context(), t.ID)
-		if err != nil {
-			WriteError(w, r, err)
-			return
-		}
-		totals, err := s.Store.AggregateUsage(r.Context(), store.UsageScope{TeamIDs: []string{t.ID}, Start: now.AddDate(0, 0, -30), End: now})
-		if err != nil {
-			WriteError(w, r, err)
-			return
+		totals, members := usageByTeam[t.ID], membersByTeam[t.ID]
+		if members == nil {
+			members = []string{}
 		}
 		rows = append(rows, map[string]any{
 			"id": t.ID, "name": t.Name, "lead_user_id": t.LeadUserID, "lead_name": t.LeadName,
 			"lead_can_edit_quotas": t.LeadCanEditQuotas, "member_count": len(members),
 			"member_ids": members, "spend_30d_usd": usage.USD(totals.CostNano), "listed": t.Listed,
+			"archived_at": t.ArchivedAt, "created_at": t.CreatedAt,
 		})
 	}
 	WriteJSON(w, http.StatusOK, map[string]any{"teams": rows})
@@ -1875,6 +1933,9 @@ func (s *Server) handleDeleteTeam(w http.ResponseWriter, r *http.Request) {
 	covered := s.childCoveredNow(r.Context())
 	moved, err := s.Store.ArchiveTeam(r.Context(), id)
 	if err != nil {
+		if errors.Is(err, store.ErrNotFound) {
+			err = ErrNotFoundf("That team")
+		}
 		WriteError(w, r, err)
 		return
 	}
@@ -2172,13 +2233,31 @@ func (s *Server) handleUpdateQuota(w http.ResponseWriter, r *http.Request) {
 
 func (s *Server) handleDeleteQuota(w http.ResponseWriter, r *http.Request) {
 	id := chi.URLParam(r, "id")
+	q, err := s.Store.QuotaByID(r.Context(), id)
+	if errors.Is(err, store.ErrNotFound) {
+		WriteError(w, r, ErrNotFoundf("quota"))
+		return
+	} else if err != nil {
+		WriteError(w, r, err)
+		return
+	}
 	if err := s.Store.DeleteQuota(r.Context(), id); err != nil {
 		WriteError(w, r, err)
 		return
 	}
 	s.invalidateQuotaRules()
-	s.audit(r, "quota_deleted", "quota", id, map[string]any{"id": id}, nil)
+	s.audit(r, "quota_deleted", "quota", id, deletedQuotaAudit(q), nil)
 	WriteJSON(w, http.StatusOK, map[string]any{"id": id, "deleted": true})
+}
+
+// deletedQuotaAudit is a removed quota in the audit log, its limit in the unit
+// it was entered in, as in quota_created.
+func deletedQuotaAudit(q *store.Quota) map[string]any {
+	return map[string]any{
+		"id": q.ID, "subject_type": q.SubjectType, "subject_id": q.SubjectID, "model_id": q.ModelID, "metric": q.Metric,
+		"limit": quotaLimitForDisplay(q.Metric, q.Limit), "window": q.Window, "breach_behavior": q.BreachBehavior,
+		"alert_thresholds": q.AlertThresholds,
+	}
 }
 
 // --- Blocking rules ----------------------------------------------------------
@@ -2310,7 +2389,10 @@ func (s *Server) handleUpdateRule(w http.ResponseWriter, r *http.Request) {
 
 func (s *Server) handleDeleteRule(w http.ResponseWriter, r *http.Request) {
 	id := chi.URLParam(r, "id")
-	if err := s.Store.DeleteBlockingRule(r.Context(), id); err != nil {
+	if err := s.Store.DeleteBlockingRule(r.Context(), id); errors.Is(err, store.ErrNotFound) {
+		WriteError(w, r, ErrNotFoundf("rule"))
+		return
+	} else if err != nil {
 		WriteError(w, r, err)
 		return
 	}
@@ -2474,19 +2556,23 @@ func (s *Server) handleUpdateAlert(w http.ResponseWriter, r *http.Request) {
 	if len(body.Channels) == 0 {
 		body.Channels = []string{"in_app"}
 	}
-	if err := s.requireEmailChannelLicensed(body.Channels); err != nil {
-		WriteError(w, r, err)
-		return
+	enabled := existing.Enabled
+	if body.Enabled != nil {
+		enabled = *body.Enabled
+	}
+	// Only turning e-mail on needs the license: adding the channel, or
+	// enabling a rule that has it.
+	if !slices.Contains(existing.Channels, "email") || (enabled && !existing.Enabled) {
+		if err := s.requireEmailChannelLicensed(body.Channels); err != nil {
+			WriteError(w, r, err)
+			return
+		}
 	}
 	for _, c := range body.Channels {
 		if c == "webhook" && strings.TrimSpace(body.WebhookURL) == "" {
 			WriteError(w, r, ErrInvalidRequest("A webhook URL is required when the webhook channel is selected.").WithParam("webhook_url"))
 			return
 		}
-	}
-	enabled := existing.Enabled
-	if body.Enabled != nil {
-		enabled = *body.Enabled
 	}
 	severity := body.Severity
 	if severity == "" {
@@ -2500,19 +2586,29 @@ func (s *Server) handleUpdateAlert(w http.ResponseWriter, r *http.Request) {
 		WriteError(w, r, err)
 		return
 	}
+	// A webhook address carries its secret in the path: the entry names the
+	// host and says whether the address changed.
 	s.audit(r, "alert_updated", "alert_rule", existing.ID,
-		map[string]any{"trigger": existing.Trigger, "severity": existing.Severity, "channels": existing.Channels, "webhook_url": existing.WebhookURL, "enabled": existing.Enabled},
-		map[string]any{"trigger": updated.Trigger, "severity": updated.Severity, "channels": updated.Channels, "webhook_url": updated.WebhookURL, "enabled": updated.Enabled})
+		map[string]any{"trigger": existing.Trigger, "severity": existing.Severity, "channels": existing.Channels, "webhook_url": alerting.MaskWebhookURL(existing.WebhookURL), "enabled": existing.Enabled},
+		map[string]any{"trigger": updated.Trigger, "severity": updated.Severity, "channels": updated.Channels, "webhook_url": alerting.MaskWebhookURL(updated.WebhookURL), "webhook_url_changed": updated.WebhookURL != existing.WebhookURL, "enabled": updated.Enabled})
 	WriteJSON(w, http.StatusOK, map[string]any{"alert": updated})
 }
 
 func (s *Server) handleDeleteAlert(w http.ResponseWriter, r *http.Request) {
 	id := chi.URLParam(r, "id")
-	if err := s.Store.DeleteAlertRule(r.Context(), id); err != nil {
+	rule, err := s.Store.AlertRuleByID(r.Context(), id)
+	if err == nil {
+		err = s.Store.DeleteAlertRule(r.Context(), id)
+	}
+	if errors.Is(err, store.ErrNotFound) {
+		WriteError(w, r, ErrNotFoundf("alert"))
+		return
+	} else if err != nil {
 		WriteError(w, r, err)
 		return
 	}
-	s.audit(r, "alert_deleted", "alert_rule", id, map[string]any{"id": id}, nil)
+	s.audit(r, "alert_deleted", "alert_rule", id, map[string]any{"id": id, "trigger": rule.Trigger, "severity": rule.Severity, "channels": rule.Channels,
+		"webhook_url": alerting.MaskWebhookURL(rule.WebhookURL), "enabled": rule.Enabled}, nil)
 	WriteJSON(w, http.StatusOK, map[string]any{"id": id, "deleted": true})
 }
 
@@ -2527,7 +2623,11 @@ func (s *Server) handleTestAlert(w http.ResponseWriter, r *http.Request) {
 		WriteError(w, r, err)
 		return
 	}
-	if err := s.Alerts.SendTest(r.Context(), rule); err != nil {
+	emailTo := ""
+	if u := UserFrom(r.Context()); u != nil {
+		emailTo = u.Email
+	}
+	if err := s.Alerts.SendTest(r.Context(), rule, emailTo); err != nil {
 		WriteError(w, r, ErrInvalidRequest("The test alert could not be delivered — "+err.Error()))
 		return
 	}
@@ -2635,7 +2735,10 @@ func (s *Server) handlePatchFeatures(w http.ResponseWriter, r *http.Request) {
 
 func (s *Server) handleResolveFeedback(w http.ResponseWriter, r *http.Request) {
 	id := chi.URLParam(r, "id")
-	if err := s.Store.ResolveDocsFeedback(r.Context(), id); err != nil {
+	if err := s.Store.ResolveDocsFeedback(r.Context(), id); errors.Is(err, store.ErrNotFound) {
+		WriteError(w, r, ErrNotFoundf("That feedback"))
+		return
+	} else if err != nil {
 		WriteError(w, r, err)
 		return
 	}

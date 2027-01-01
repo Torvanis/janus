@@ -147,3 +147,29 @@ func TestMatchRateLimitRule(t *testing.T) {
 		}
 	}
 }
+
+// A request that one limit refuses must not use up another.
+func TestRefusedRequestTakesNothingFromOtherLimits(t *testing.T) {
+	l := NewRateLimiter()
+	now := time.Now()
+	both := []Rate{{Key: "wide", RPM: 20}, {Key: "narrow", RPM: 2}}
+	for i := 0; i < 2; i++ {
+		if ok, _ := l.AllowAll(both, now); !ok {
+			t.Fatalf("request %d refused", i)
+		}
+	}
+	for i := 0; i < 50; i++ {
+		ok, at := l.AllowAll(both, now)
+		if ok || !at.Equal(now.Add(30*time.Second)) {
+			t.Fatalf("allowed %v, next at %v", ok, at.Sub(now))
+		}
+	}
+	for i := 0; i < 18; i++ {
+		if ok, _ := l.Allow("wide", 20, now); !ok {
+			t.Fatalf("the wide limit had %d left, want 18", i)
+		}
+	}
+	if ok, _ := l.Allow("wide", 20, now); ok {
+		t.Error("the wide limit did not count the served requests")
+	}
+}

@@ -12,7 +12,7 @@ import (
 	"github.com/torvanis/janus/internal/subscription"
 )
 
-// userPurgeBatch bounds one pass of the deleted-content purge.
+// userPurgeBatch is how many accounts the deleted-content purge lists at a time.
 const userPurgeBatch = 200
 
 // PurgeHeldContent is the retention purge's content step (run by the daily
@@ -21,20 +21,22 @@ const userPurgeBatch = 200
 // ago are removed for good. Returns the number of accounts plus
 // conversations purged.
 func (s *Server) PurgeHeldContent(ctx context.Context, now time.Time) int64 {
-	var n int64
-	ids, err := s.Store.HeldUsersDue(ctx, now, userPurgeBatch)
-	if err != nil {
-		s.Logger.WarnContext(ctx, "list deleted accounts to purge", "error", err.Error())
-	}
-	for _, id := range ids {
-		if err := s.purgeUserContent(ctx, id); err != nil {
-			s.Logger.WarnContext(ctx, "purge deleted account content", "error", err.Error(), "user_id", id)
-			continue
+	n := purgeInBatches(ctx, userPurgeBatch, func() (listed, purged int) {
+		ids, err := s.Store.HeldUsersDue(ctx, now, userPurgeBatch)
+		if err != nil {
+			s.Logger.WarnContext(ctx, "list deleted accounts to purge", "error", err.Error())
+			return 0, 0
 		}
-		n++
-	}
-	n += int64(s.chatPurgeDeleted(ctx, now))
-	return n
+		for _, id := range ids {
+			if err := s.purgeUserContent(ctx, id); err != nil {
+				s.Logger.WarnContext(ctx, "purge deleted account content", "error", err.Error(), "user_id", id)
+				continue
+			}
+			purged++
+		}
+		return len(ids), purged
+	})
+	return n + s.chatPurgeDeleted(ctx, now)
 }
 
 // purgeUserContent removes a deleted person's files from storage, revokes
@@ -47,8 +49,12 @@ func (s *Server) purgeUserContent(ctx context.Context, userID string) error {
 	if u.IsActive {
 		return nil
 	}
-	if atts, err := s.Store.ChatAttachmentsForUser(ctx, userID); err == nil && len(atts) > 0 {
-		s.chatDeleteAttachments(ctx, atts)
+	atts, err := s.Store.ChatAttachmentsForUser(ctx, userID)
+	if err != nil {
+		return err
+	}
+	if err := s.chatDeleteAttachments(ctx, atts); err != nil {
+		return err
 	}
 	if conns, err := s.Store.ListUserSubscriptions(ctx, userID); err == nil {
 		for _, c := range conns {
@@ -95,24 +101,36 @@ func (s *Server) subscriptionShared(ctx context.Context, provider, subject, user
 
 // chatPurgeDeleted removes conversations their owner deleted more than
 // store.ChatDeletePurgeAfter ago (files first, then rows).
-func (s *Server) chatPurgeDeleted(ctx context.Context, now time.Time) int {
-	stale, err := s.Store.StaleDeletedChats(ctx, now.Add(-store.ChatDeletePurgeAfter), chatSweepBatch)
-	if err != nil {
-		s.Logger.WarnContext(ctx, "list deleted chats to purge", "error", err.Error())
-		return 0
-	}
-	n := 0
-	for _, c := range stale {
-		if atts, err := s.Store.ChatAttachmentsForConversation(ctx, c.UserID, c.ID); err == nil && len(atts) > 0 {
-			s.chatDeleteAttachments(ctx, atts)
+func (s *Server) chatPurgeDeleted(ctx context.Context, now time.Time) int64 {
+	return purgeInBatches(ctx, chatSweepBatch, func() (listed, purged int) {
+		stale, err := s.Store.StaleDeletedChats(ctx, now.Add(-store.ChatDeletePurgeAfter), chatSweepBatch)
+		if err != nil {
+			s.Logger.WarnContext(ctx, "list deleted chats to purge", "error", err.Error())
+			return 0, 0
 		}
-		if err := s.Store.PurgeChatConversation(ctx, c.UserID, c.ID); err != nil {
-			s.Logger.WarnContext(ctx, "purge deleted chat", "error", err.Error(), "conversation_id", c.ID)
-			continue
+		for _, c := range stale {
+			if err := s.chatPurge(ctx, c); err != nil {
+				s.Logger.WarnContext(ctx, "purge deleted chat", "error", err.Error(), "conversation_id", c.ID)
+				continue
+			}
+			purged++
 		}
-		n++
+		return len(stale), purged
+	})
+}
+
+// purgeInBatches repeats batch until one comes back short or removes
+// nothing (what is left keeps failing), so one daily run catches up however
+// much there is. Returns how many were purged.
+func purgeInBatches(ctx context.Context, size int, batch func() (listed, purged int)) (total int64) {
+	for ctx.Err() == nil {
+		listed, purged := batch()
+		total += int64(purged)
+		if listed < size || purged == 0 {
+			break
+		}
 	}
-	return n
+	return total
 }
 
 // handlePurgeUserContent deletes a deleted person's held content now,

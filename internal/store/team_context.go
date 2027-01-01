@@ -29,6 +29,15 @@ func (s *Store) SetSessionTeam(ctx context.Context, sessionID, userID, teamID st
 	})
 }
 
+// PurgeSessionTeams removes the team choice of sessions that have ended.
+func (s *Store) PurgeSessionTeams(ctx context.Context) (int64, error) {
+	res, err := s.runner(ctx).ExecContext(ctx, `DELETE FROM session_team_context WHERE NOT EXISTS (SELECT 1 FROM web_session w WHERE w.id = session_team_context.session_id)`)
+	if err != nil {
+		return 0, err
+	}
+	return res.RowsAffected()
+}
+
 // SessionTeam resolves the selected team without silently substituting another.
 func (s *Store) SessionTeam(ctx context.Context, sessionID, userID string) (string, error) {
 	var id string

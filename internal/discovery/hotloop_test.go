@@ -6,7 +6,6 @@ import (
 	"path/filepath"
 	"strings"
 	"sync"
-	"sync/atomic"
 	"testing"
 	"time"
 
@@ -14,21 +13,24 @@ import (
 	"github.com/torvanis/janus/internal/store"
 )
 
-// countingHandler counts log records whose message contains match.
-type countingHandler struct {
+// timingHandler notes when a log record whose message contains match came.
+type timingHandler struct {
 	match string
-	n     *atomic.Int64
+	came  chan time.Time
 }
 
-func (h countingHandler) Enabled(context.Context, slog.Level) bool { return true }
-func (h countingHandler) Handle(_ context.Context, r slog.Record) error {
+func (h timingHandler) Enabled(context.Context, slog.Level) bool { return true }
+func (h timingHandler) Handle(_ context.Context, r slog.Record) error {
 	if strings.Contains(r.Message, h.match) {
-		h.n.Add(1)
+		select {
+		case h.came <- time.Now():
+		default: // the test has seen enough
+		}
 	}
 	return nil
 }
-func (h countingHandler) WithAttrs([]slog.Attr) slog.Handler { return h }
-func (h countingHandler) WithGroup(string) slog.Handler      { return h }
+func (h timingHandler) WithAttrs([]slog.Attr) slog.Handler { return h }
+func (h timingHandler) WithGroup(string) slog.Handler      { return h }
 
 // TestDiscoverySchedulerBacksOffWhenUpstreamsCannotBeListed is the failover-test
 // hot loop: a run that cannot list the upstreams (database unreachable)
@@ -43,23 +45,33 @@ func TestDiscoverySchedulerBacksOffWhenUpstreamsCannotBeListed(t *testing.T) {
 	}
 	_ = db.Close() // every query now fails: "sql: database is closed"
 
-	var runs atomic.Int64
-	logger := slog.New(countingHandler{match: "list upstreams for discovery", n: &runs})
+	const backoff = 150 * time.Millisecond
+	came := make(chan time.Time, 4)
+	logger := slog.New(timingHandler{match: "list upstreams for discovery", came: came})
 	svc := discovery.New(db, nil, nil, nil, nil, logger, time.Hour)
-	svc.SetFailedRunBackoff(150 * time.Millisecond)
+	svc.SetFailedRunBackoff(backoff)
 
 	ctx, cancel := context.WithCancel(context.Background())
 	var wg sync.WaitGroup
 	svc.Start(ctx, &wg)
-	time.Sleep(400 * time.Millisecond)
+	// The first run at start, then one retry per backoff, however slow the
+	// machine is: it goes on trying, and never sooner than that. Without the
+	// backoff the runs were microseconds apart.
+	var last time.Time
+	for run := range cap(came) {
+		select {
+		case at := <-came:
+			if wait := at.Sub(last); run > 0 && wait < backoff {
+				t.Errorf("run %d came %v after the failed one before it, want at least %v", run+1, wait, backoff)
+			}
+			last = at
+		case <-time.After(time.Minute):
+			t.Fatalf("no run %d after a failed one", run+1)
+		}
+	}
 	cancel()
 	wg.Wait()
 
-	// The first run at start, then one retry per backoff: 2-4 in 400 ms.
-	// Without the backoff this was tens of thousands.
-	if n := runs.Load(); n < 2 || n > 4 {
-		t.Fatalf("discovery ran %d times in 400 ms with a 150 ms backoff after failures; want 2-4", n)
-	}
 	if !svc.LastRun().IsZero() {
 		t.Fatalf("a failed run must not count as the last discovery run (LastRun = %v)", svc.LastRun())
 	}

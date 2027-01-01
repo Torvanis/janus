@@ -146,7 +146,12 @@ func cubeGuardOverrides(capped map[string][]string) map[string]string {
 		for i, h := range hours {
 			quoted[i] = "'" + FormatTime(ParseTime(h)) + "'"
 		}
-		out[col] = "CASE WHEN " + rollupHourExpr + " IN (" + strings.Join(quoted, ", ") + ") THEN '" + cubeOtherValue + "' ELSE u." + col + " END"
+		keep := ""
+		if col == "client_app" {
+			// Readers tell classifier runs from requests by the app.
+			keep = " AND NOT (" + runSQL("u.client_app") + ")"
+		}
+		out[col] = "CASE WHEN " + rollupHourExpr + " IN (" + strings.Join(quoted, ", ") + ")" + keep + " THEN '" + cubeOtherValue + "' ELSE u." + col + " END"
 	}
 	return out
 }

@@ -105,7 +105,8 @@ func TestChatUsesProviderSearch(t *testing.T) {
 
 	sent := chatSend(t, h, sess, conv.ID, map[string]any{"content": "What's in the news today?"})
 	_, done := chatEvents(t, h, sess, sent["run_id"].(string), "")
-	if done["content"] != "Talks resume today." {
+	// The place the provider cited is a numbered link in the kept answer.
+	if done["content"] != "Talks resume today. [[1]](https://apnews.com/a)" {
 		t.Fatalf("done = %v", done)
 	}
 	f.mu.Lock()

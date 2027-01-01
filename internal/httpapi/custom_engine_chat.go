@@ -277,7 +277,7 @@ func (s *Server) customEngineChatSend(ctx context.Context, upstream *store.Upstr
 		return nil, nil, ErrUpstreamUnavailable(upstream.Name).WithReason(err.Error())
 	}
 	c := &customEngineChat{Adapter: base, sec: sec, model: requestedModel, id: "chatcmpl-" + event.RequestID,
-		created: time.Now().Unix(), usageChunk: q.includeUsage, reqBytes: int64(len(body))}
+		created: time.Now().Unix(), usageChunk: q.includeUsage, promptBytes: estimatedPromptBytes(event)}
 	streams := sec.Stream.Streams()
 	switch {
 	case event.Streaming && streams:
@@ -408,7 +408,8 @@ type customEngineChat struct {
 	created    int64
 	mode       customChatMode
 	usageChunk bool
-	reqBytes   int64
+	// promptBytes sizes the prompt for the estimate, as applyUsage does.
+	promptBytes int64
 }
 
 // customChatResult is a whole reply read from the engine.
@@ -428,6 +429,7 @@ func (c *customEngineChat) read(native []byte) (customChatResult, error) {
 	}
 	var out customChatResult
 	var b strings.Builder
+	ended := false
 	for _, line := range bytes.Split(native, []byte("\n")) {
 		ev, ok, err := customengine.ParseChatEvent(line, c.sec.Stream, c.sec.Usage)
 		if err != nil {
@@ -450,8 +452,12 @@ func (c *customEngineChat) read(native []byte) (customChatResult, error) {
 			out.completion = ev.CompletionTokens
 		}
 		if ev.Done {
+			ended = true
 			break
 		}
+	}
+	if !ended && out.finish == "" && c.streamEnds() {
+		return out, errReplyCut
 	}
 	out.text = b.String()
 	return out, nil
@@ -472,7 +478,7 @@ func (c *customEngineChat) usageBlock(in, out *int64, textBytes int64) map[strin
 	if in != nil && out != nil {
 		pt, ct = *in, *out
 	} else {
-		pt, ct = usage.EstimateTokensFromBytes(c.reqBytes), usage.EstimateTokensFromBytes(textBytes)
+		pt, ct = usage.EstimateTokensFromBytes(c.promptBytes), usage.EstimateTokensFromBytes(textBytes)
 	}
 	return map[string]any{"prompt_tokens": pt, "completion_tokens": ct, "total_tokens": pt + ct}
 }
@@ -669,6 +675,7 @@ func (k *customChatCollector) Feed(line []byte) {
 	}
 	if ev.CompletionTokens != nil {
 		k.out = ev.CompletionTokens
+		k.u.UsageFrames++
 	}
 }
 

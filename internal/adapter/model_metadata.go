@@ -22,7 +22,7 @@ func MetadataProvider(adapterType, baseURL string) string {
 		if adapterType == "openai_compatible" {
 			return "openai"
 		}
-	case "api.x.ai":
+	case "api.x.ai", "api.grok.com", "us.api.grok.com":
 		if adapterType == "openai_compatible" {
 			return "xai"
 		}

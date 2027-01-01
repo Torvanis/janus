@@ -879,6 +879,26 @@ type UsageEvent struct {
 	Measured       *usage.UnitUse `json:"-"`
 	StatusCheck    bool           `json:"-"`
 	BilledOnResult bool           `json:"-"`
+	// ProviderCalls is how many requests this one became at the provider
+	// (embeddings sent one input at a time); 0 is one. SpokenPart marks a
+	// piece of speech Janus asked for itself (Read aloud, a sentence of a
+	// voice call, a voice sample): no sound clip that somebody made. Neither
+	// is stored.
+	ProviderCalls int64 `json:"-"`
+	SpokenPart    bool  `json:"-"`
+	// ClaimResultBill says, for a StatusCheck whose reply quotes the job's
+	// cost, whether this read is the one to bill: a finished result can be
+	// read any number of times. Nil: bill it.
+	ClaimResultBill func() bool `json:"-"`
+	// SearchFeeNano is what the provider is known to charge for one hosted
+	// web search (adapter.WebSearchFeeNano), for a response that does not
+	// say what its searches cost. 0: not known. Not stored.
+	SearchFeeNano int64 `json:"-"`
+	// PromptBytes is the size of the prompt's text for the byte estimate
+	// used when the provider reports no usage: RequestBytes without the
+	// files sent inside it (usage.PromptTextBytes). Nil: RequestBytes. It
+	// holds the request body, so it is dropped before the event is queued.
+	PromptBytes func() int64 `json:"-"`
 	// BillingConditions are the request's billing conditions (tier, geo)
 	// that price lines and catalog modifiers match: set before applyUsage
 	// from what Janus knows about the upstream and model, then joined by
@@ -909,15 +929,22 @@ type UsageEvent struct {
 	// quoted call means Janus has no price that applies (no rate card, or no
 	// line for the measured unit).
 	EstimatedCostNano *int64 `json:"estimated_cost_nanousd,omitempty"`
-	FinishReason      string `json:"finish_reason"`
-	HTTPStatus        int    `json:"http_status"`
-	LatencyMs         int    `json:"latency_ms"`
-	TTFBMs            int    `json:"ttfb_ms"`
-	UpstreamMs        int    `json:"upstream_latency_ms"`
-	UserAgent         string `json:"client_user_agent"`
-	ClientIP          string `json:"client_ip"`
-	XForwardedFor     string `json:"x_forwarded_for"`
-	Referer           string `json:"referer"`
+	// ClassifierRuns and ClassifierCostNano are the classifier runs whose cost
+	// was added to this request ("Add to the request"). Each run has a usage
+	// event of its own, so CostNano does not contain them. Set at read time in
+	// a person's own request log (Store.AttachClassifierCost), never stored.
+	ClassifierRuns     int64 `json:"classifier_runs,omitempty"`
+	ClassifierCostNano int64 `json:"classifier_cost_nanousd,omitempty"`
+
+	FinishReason  string `json:"finish_reason"`
+	HTTPStatus    int    `json:"http_status"`
+	LatencyMs     int    `json:"latency_ms"`
+	TTFBMs        int    `json:"ttfb_ms"`
+	UpstreamMs    int    `json:"upstream_latency_ms"`
+	UserAgent     string `json:"client_user_agent"`
+	ClientIP      string `json:"client_ip"`
+	XForwardedFor string `json:"x_forwarded_for"`
+	Referer       string `json:"referer"`
 	// ClientApp names the calling application — an agent harness, IDE
 	// plugin, or app — when it identifies itself via an attribution header.
 	// User-Agent only ever reveals the SDK, so this is the only way to tell
@@ -980,14 +1007,25 @@ type UsageEvent struct {
 	// (tool rounds, retries, media and title calls): its tokens and cost
 	// count in full, but it is not counted again as a request.
 	ChatSubcall bool `json:"chat_subcall,omitempty"`
+	// Refused marks a request Janus did not send on (a quota, a policy, a
+	// wrong model name). It is listed, but request quotas do not count it.
+	Refused bool `json:"-"`
+	// RunModelID and RunModelName name the classifier of a classifier run
+	// whose cost was put on the request: ModelID and ModelName are then the
+	// request's (classifier_cost.go).
+	RunModelID   string `json:"run_model_id,omitempty"`
+	RunModelName string `json:"run_model_name,omitempty"`
+	// VoiceCallID ties a request to the voice call in Chat it was made
+	// for: the id of that call's own row, which carries it too.
+	VoiceCallID string `json:"voice_call_id,omitempty"`
 	// Classification is the label given to the request ("coding/rust")
 	// when it was classified inline. Background labels are written later,
 	// to classification_result, and joined onto the request log by
 	// request_id.
 	Classification string `json:"classification,omitempty"`
 	// SecgwAction summarizes what the Security Gateway did to this
-	// request ('' = no policy applied / nothing matched; observed,
-	// redacted, blocked, stream_cut). SecgwViolations counts the matched
+	// request ('' = no policy applied; checked, partly_checked = nothing
+	// matched; observed, redacted, blocked, stream_cut). SecgwViolations counts the matched
 	// checks. Both exist so the request log can show the outcome without a
 	// join, and so the troubleshooting filter can key on it.
 	SecgwAction     string `json:"secgw_action,omitempty"`
@@ -1010,11 +1048,17 @@ type UsageEvent struct {
 	// ClassificationTag is how Usage insights labeled the request (admin
 	// log only; attached on read, not stored on the event).
 	ClassificationTag *ClassificationTag `json:"classification_tag,omitempty"`
+	// Ledger is what this event adds to quota counters, written in the same
+	// transaction as the row. Not stored on it.
+	Ledger []LedgerAdd `json:"-"`
 	// AfterInsert, when set, runs on the goroutine that inserted the row,
 	// after the insert, with the row's ID populated. Used to write
 	// dependent rows (Security Gateway violations) without a second
 	// goroutine reading the event concurrently. Never persisted.
 	AfterInsert func(ctx context.Context) `json:"-"`
+	// WriteQueued is set once the event has been handed to the usage writer,
+	// so a request that crashes afterwards is not recorded a second time.
+	WriteQueued bool `json:"-"`
 	// AfterInsertHeaders writes the request's header log. Separate from
 	// AfterInsert because Security Gateway hooks REPLACE AfterInsert (each
 	// carries the cumulative violation list) and must not drop it.

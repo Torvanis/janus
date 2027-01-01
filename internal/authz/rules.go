@@ -94,6 +94,25 @@ func describeClause(c store.RuleClause) string {
 	return fmt.Sprintf("%s matches %q", c.Type, c.Pattern)
 }
 
+// ForwardedAddress is the IP address of one X-Forwarded-For entry. Some
+// proxies add the port of the connection (203.0.113.7:51234) or write IPv6 in
+// brackets ([2001:db8::7]:51234). An entry that is no address comes back as
+// it is.
+func ForwardedAddress(entry string) string {
+	entry = strings.TrimSpace(entry)
+	if net.ParseIP(entry) != nil {
+		return entry
+	}
+	host, _, err := net.SplitHostPort(entry)
+	if err != nil {
+		host = strings.TrimSuffix(strings.TrimPrefix(entry, "["), "]")
+	}
+	if net.ParseIP(host) == nil {
+		return entry
+	}
+	return host
+}
+
 func matchClause(c store.RuleClause, sig RequestSignals) bool {
 	switch c.Type {
 	case store.ClauseUserAgent:
@@ -102,7 +121,7 @@ func matchClause(c store.RuleClause, sig RequestSignals) bool {
 		return matchCIDR(c.Pattern, sig.SourceIP)
 	case store.ClauseXFF:
 		for _, ip := range strings.Split(sig.ForwardedFor, ",") {
-			if matchCIDR(c.Pattern, strings.TrimSpace(ip)) {
+			if matchCIDR(c.Pattern, ForwardedAddress(ip)) {
 				return true
 			}
 		}

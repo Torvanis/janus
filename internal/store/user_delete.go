@@ -3,6 +3,7 @@ package store
 import (
 	"context"
 	"database/sql"
+	"errors"
 	"time"
 )
 
@@ -48,9 +49,53 @@ func (s *Store) MarkUserDeleted(ctx context.Context, id string) error {
 	return s.exec(ctx, `UPDATE app_user SET deleted_at = ?, content_purged_at = '' WHERE id = ? AND deleted_at = ''`, FormatTime(nowUTC()), id)
 }
 
+// ErrLastAdmin refuses a change that would leave no active administrator.
+var ErrLastAdmin = errors.New("this is the last active administrator")
+
+// DeleteUserAccount is MarkUserDeleted for an administrator's request: it
+// refuses to delete the last active administrator (ErrLastAdmin).
+func (s *Store) DeleteUserAccount(ctx context.Context, id string) error {
+	return s.modelTx(ctx, func(tx *Store) error {
+		if err := tx.lockTeamMembership(ctx); err != nil {
+			return err
+		}
+		if err := tx.keepOneAdmin(ctx, id, RoleUser, false); err != nil {
+			return err
+		}
+		return tx.MarkUserDeleted(ctx, id)
+	})
+}
+
+// keepOneAdmin reports ErrLastAdmin when giving the person this role and
+// active flag would take away the last active administrator, by role or
+// through a group. The caller holds the membership lock, so two such changes
+// cannot both see the other administrator still there.
+func (s *Store) keepOneAdmin(ctx context.Context, id, role string, active bool) error {
+	u, err := s.UserByID(ctx, id)
+	if err != nil {
+		return err
+	}
+	if !u.IsActive || !u.IsAdmin() || (active && (role == RoleAdmin || u.AdminViaGroup)) {
+		return nil
+	}
+	var others int
+	if err := s.queryRow(ctx, `SELECT COUNT(*) FROM app_user WHERE `+activeAdminWhere+` AND id <> ?`, RoleAdmin, true, id).Scan(&others); err != nil {
+		return err
+	}
+	if others == 0 {
+		return ErrLastAdmin
+	}
+	return nil
+}
+
 // clearUserDeleted ends a hold (the person is back). Called whenever an
 // account becomes active again.
 func (s *Store) clearUserDeleted(ctx context.Context, id string) error {
+	// The directory record comes back with the account, or the directory could
+	// neither manage nor disable the person any more.
+	if err := s.exec(ctx, `UPDATE scim_resource SET deleted_at = '' WHERE id = ? AND kind = 'Users' AND deleted_at <> '' AND username_norm <> ?`, id, purgedIdentity(id)); err != nil {
+		return err
+	}
 	return s.exec(ctx, `UPDATE app_user SET deleted_at = '', content_purged_at = '' WHERE id = ? AND deleted_at <> ''`, id)
 }
 
@@ -93,7 +138,8 @@ func (s *Store) PurgeUserContent(ctx context.Context, userID string) error {
 		}
 		for _, q := range []string{
 			`DELETE FROM chat_search_term WHERE user_id = ?`,
-			`DELETE FROM chat_attachment WHERE user_id = ?`,
+			// Files storage could not delete keep their row for the sweep.
+			`DELETE FROM chat_attachment WHERE status <> '` + ChatAttachmentDeleting + `' AND user_id = ?`,
 			`DELETE FROM chat_run WHERE user_id = ?`,
 			`DELETE FROM chat_conversation WHERE user_id = ?`,
 			`DELETE FROM chat_memory WHERE user_id = ?`,

@@ -461,6 +461,21 @@ func (s *Store) MarkSubscriptionReauthOnce(ctx context.Context, id, reason strin
 	return false, s.MarkSubscriptionReauth(ctx, id, reason)
 }
 
+// MarkSubscriptionRefreshRefused is MarkSubscriptionReauthOnce for a vendor
+// that refused a refresh token: it changes the row only while that token is
+// still the stored one. When another replica has renewed the sign-in since,
+// the refused token was merely the old one and the connection is fine.
+func (s *Store) MarkSubscriptionRefreshRefused(ctx context.Context, id, refusedRefresh, reason string) (bool, error) {
+	res, err := s.runner(ctx).ExecContext(ctx, s.rebind(`UPDATE subscription_connection SET status = ?, last_error = ?, updated_at = ?
+		WHERE id = ? AND status <> ? AND refresh_token_encrypted = ?`),
+		SubscriptionReauthRequired, reason, FormatTime(nowUTC()), id, SubscriptionReauthRequired, refusedRefresh)
+	if err != nil {
+		return false, fmt.Errorf("mark subscription for reconnect: %w", err)
+	}
+	n, _ := res.RowsAffected()
+	return n > 0, nil
+}
+
 // SetSubscriptionModels replaces the cached model list and the selection
 // together, so a model the vendor withdrew can never stay selected.
 func (s *Store) SetSubscriptionModels(ctx context.Context, id string, models, selected []string) error {

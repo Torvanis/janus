@@ -74,7 +74,10 @@ func (s *Server) handleRemoveAdminGroup(w http.ResponseWriter, r *http.Request) 
 		WriteError(w, r, ErrInvalidRequest("That group name could not be decoded.").WithParam("name"))
 		return
 	}
-	if err := s.Store.RemoveAdminGroup(r.Context(), name); err != nil {
+	if err := s.Store.RemoveAdminGroup(r.Context(), name); errors.Is(err, store.ErrNotFound) {
+		WriteError(w, r, ErrNotFoundf("admin group"))
+		return
+	} else if err != nil {
 		WriteError(w, r, err)
 		return
 	}

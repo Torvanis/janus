@@ -150,10 +150,33 @@ type rowRunner interface {
 	QueryRowContext(context.Context, string, ...any) *sql.Row
 }
 
+// statementCount, when set, counts the statements run on one database
+// (CountStatements).
+var statementCount atomic.Pointer[statementCounter]
+
+type statementCounter struct {
+	db *sql.DB
+	n  atomic.Int64
+}
+
+// CountStatements reports how many statements this database is asked to run
+// while fn does. Tests use it to hold a page to a number of queries that does
+// not grow with its rows. Background work on the same database counts too.
+func (s *Store) CountStatements(fn func()) int64 {
+	c := &statementCounter{db: s.db}
+	statementCount.Store(c)
+	defer statementCount.Store(nil)
+	fn()
+	return c.n.Load()
+}
+
 // runner picks where a statement runs: the store's own transaction (a
 // tx-bound copy inside InTx), else the request transaction in ctx, else the
 // pool.
 func (s *Store) runner(ctx context.Context) rowRunner {
+	if c := statementCount.Load(); c != nil && c.db == s.db {
+		c.n.Add(1)
+	}
 	if s.tx != nil {
 		return s.tx
 	}

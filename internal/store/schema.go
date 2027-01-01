@@ -3,7 +3,11 @@ package store
 import (
 	"context"
 	"database/sql"
+	"errors"
 	"fmt"
+	"time"
+
+	"github.com/jackc/pgx/v5/pgconn"
 )
 
 // migration is one schema change set. stmt runs on every dialect. pgStmt runs
@@ -17,6 +21,12 @@ type migration struct {
 	pgStmt []string
 	down   []string
 	pgDown []string
+	// indexes are built on PostgreSQL after start-up, in the background
+	// (BuildIndexes), so that neither usage writes nor the start of a
+	// replica wait for them. SQLite creates them with the migration.
+	indexes []backgroundIndex
+	// dropIndexes go once every index above is there, the same way.
+	dropIndexes []string
 }
 
 // migrations are applied in order exactly once and recorded in schema_migration.
@@ -899,6 +909,20 @@ var migrations = []migration{
 	customEngineModelMigration,
 	billingConditionsMigration,
 	chatUserPrefsMigration,
+	voiceMigration,
+	chatVoiceMigration,
+	usageCountIndexMigration,
+	totpLastStepMigration,
+	voicePauseMigration,
+	rollupRunsMigration,
+	voiceStepsMigration,
+	usageRunModelMigration,
+	usageRefusedMigration,
+	classifierCostMigration,
+	voiceChatMigration,
+	failedCheckMigration,
+	chatProviderSearchMigration,
+	usageIndexesMigration,
 }
 
 // migrationAdvisoryLockKey is the pg_advisory_lock key that serializes
@@ -920,6 +944,30 @@ const migrationAdvisoryLockKey int64 = 0x6a616e75735f6d69 // "janus_mi"
 // new 0011.
 var renamedMigrations = map[string]string{
 	"0011_bigint_money_cache_write_rates": "0013_bigint_money_cache_write_rates",
+}
+
+// splitMigrations maps a migration to the ones that took over part of what it
+// did before it was released, all of which come before it. A database whose
+// ledger has it without them ran it when it still did everything.
+var splitMigrations = map[string][]string{
+	"0115_voice_steps":     {"0113_chat_voice_pause"},
+	"0118_classifier_cost": {"0114_usage_rollup_runs", "0116_usage_run_model"},
+}
+
+// recordSplitMigrations adds those parts to the ledger (and to applied).
+func (s *Store) recordSplitMigrations(ctx context.Context, applied map[string]bool) error {
+	for whole, parts := range splitMigrations {
+		for _, part := range parts {
+			if !applied[whole] || applied[part] {
+				continue
+			}
+			if _, err := s.db.ExecContext(ctx, s.rebind(`INSERT INTO schema_migration (name, applied_at) VALUES (?, ?)`), part, FormatTime(nowUTC())); err != nil {
+				return fmt.Errorf("record migration %s: %w", part, err)
+			}
+			applied[part] = true
+		}
+	}
+	return nil
 }
 
 // renameMigrations rewrites old names in the ledger (and in applied).
@@ -982,6 +1030,9 @@ func (s *Store) Migrate(ctx context.Context) error {
 	if err := s.renameMigrations(ctx, applied); err != nil {
 		return err
 	}
+	if err := s.recordSplitMigrations(ctx, applied); err != nil {
+		return err
+	}
 
 	for _, m := range migrations {
 		if applied[m.name] {
@@ -994,7 +1045,15 @@ func (s *Store) Migrate(ctx context.Context) error {
 		if s.dialect == DialectPostgres && len(m.pgStmt) > 0 {
 			stmts = append(append([]string{}, m.pgStmt...), m.stmt...)
 		}
-		if err := s.InTx(ctx, func(tx *sql.Tx) error {
+		if s.dialect != DialectPostgres {
+			for _, ix := range m.indexes {
+				stmts = append(append([]string{}, stmts...), `CREATE INDEX IF NOT EXISTS `+ix.name+` ON `+ix.on)
+			}
+			for _, name := range m.dropIndexes {
+				stmts = append(append([]string{}, stmts...), `DROP INDEX IF EXISTS `+name)
+			}
+		}
+		if err := s.migrationTx(ctx, m.name, func(tx *sql.Tx) error {
 			for _, stmt := range stmts {
 				if _, err := tx.ExecContext(ctx, stmt); err != nil {
 					return fmt.Errorf("apply migration %s: %w", m.name, err)
@@ -1007,6 +1066,53 @@ func (s *Store) Migrate(ctx context.Context) error {
 		}
 	}
 	return nil
+}
+
+// How a migration waits for a table that a running replica uses. PostgreSQL
+// lets nothing past an ALTER TABLE that waits: behind one long report query,
+// every request would wait too. So it waits briefly, steps back, and tries
+// again. Every migrationPatientEvery-th try waits longer than PostgreSQL's
+// deadlock_timeout (1 s), because only then does a running autovacuum make way.
+const (
+	migrationLockWait     = 250 * time.Millisecond
+	migrationPatientWait  = 1500 * time.Millisecond
+	migrationPatientEvery = 40
+)
+
+// migrationTx runs one migration in a transaction. On PostgreSQL it tries
+// until it gets its locks: there is nothing better to do, the replica cannot
+// serve without the migration.
+func (s *Store) migrationTx(ctx context.Context, name string, fn func(tx *sql.Tx) error) error {
+	if s.dialect != DialectPostgres {
+		return s.InTx(ctx, fn)
+	}
+	started := time.Now()
+	for try := 1; ; try++ {
+		wait := migrationLockWait
+		if try%migrationPatientEvery == 0 {
+			wait = migrationPatientWait
+		}
+		err := s.InTx(ctx, func(tx *sql.Tx) error {
+			if _, err := tx.ExecContext(ctx, fmt.Sprintf(`SET LOCAL lock_timeout = %d`, wait.Milliseconds())); err != nil {
+				return fmt.Errorf("set lock timeout: %w", err)
+			}
+			return fn(tx)
+		})
+		var pgErr *pgconn.PgError
+		if !errors.As(err, &pgErr) || (pgErr.Code != "55P03" && pgErr.Code != "40P01") { // lock_not_available, deadlock_detected
+			return err
+		}
+		if try%migrationPatientEvery == 0 {
+			s.logger().WarnContext(ctx, "database migration is waiting for a table that is in use; it goes on by itself",
+				"migration", name, "waited_ms", time.Since(started).Milliseconds(), "error", err.Error())
+		}
+		// As long as it waited: whatever queued behind it runs now.
+		select {
+		case <-ctx.Done():
+			return ctx.Err()
+		case <-time.After(wait):
+		}
+	}
 }
 
 // RollbackMigration reverses one applied migration by name and removes it

@@ -23,6 +23,11 @@ var (
 	migratedTemplates = map[string][]byte{}
 )
 
+// noFlush opens a test's database without waiting for the disk: nothing has to
+// survive a power cut, and on a CI machine whose disk is busy one flush can
+// take longer than what a test waits for.
+const noFlush = "?_pragma=synchronous(0)"
+
 func migrationListKey() string {
 	var b strings.Builder
 	for _, m := range migrations {
@@ -50,7 +55,7 @@ func OpenMigratedSQLite(ctx context.Context, path string) (*Store, error) {
 	if err := os.WriteFile(path, tpl, 0o600); err != nil {
 		return nil, err
 	}
-	return Open(ctx, "sqlite://"+path)
+	return Open(ctx, "sqlite://"+path+noFlush)
 }
 
 func buildMigratedTemplate(ctx context.Context) ([]byte, error) {
@@ -60,7 +65,7 @@ func buildMigratedTemplate(ctx context.Context) ([]byte, error) {
 	}
 	defer func() { _ = os.RemoveAll(dir) }()
 	path := filepath.Join(dir, "template.db")
-	s, err := Open(ctx, "sqlite://"+path)
+	s, err := Open(ctx, "sqlite://"+path+noFlush)
 	if err != nil {
 		return nil, err
 	}
@@ -73,4 +78,12 @@ func buildMigratedTemplate(ctx context.Context) ([]byte, error) {
 		return nil, err
 	}
 	return os.ReadFile(path)
+}
+
+// LowerReportRowLimit sets how many source rows a report may read and returns
+// the function that restores it. For tests outside this package.
+func LowerReportRowLimit(n int) (restore func()) {
+	old := reportMaxRows
+	reportMaxRows = n
+	return func() { reportMaxRows = old }
 }

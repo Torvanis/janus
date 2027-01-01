@@ -9,6 +9,7 @@ import (
 	"strings"
 	"sync"
 	"testing"
+	"time"
 
 	"github.com/torvanis/janus/internal/adapter"
 	"github.com/torvanis/janus/internal/capability"
@@ -27,6 +28,8 @@ type fakeMediaUpstream struct {
 	bodies      []string
 	transcribes int
 	describes   int
+	// slow (opt-in) is how long a transcription takes.
+	slow time.Duration
 }
 
 func newFakeMediaUpstream(t *testing.T, h *harness) *fakeMediaUpstream {
@@ -45,6 +48,7 @@ func newFakeMediaUpstream(t *testing.T, h *harness) *fakeMediaUpstream {
 			f.mu.Lock()
 			f.transcribes++
 			f.mu.Unlock()
+			time.Sleep(f.slow)
 			w.Header().Set("Content-Type", "application/json")
 			_, _ = w.Write([]byte(`{"text":"meet me at the old mill at noon"}`))
 		case strings.Contains(string(b), `"video_url"`) && strings.Contains(string(b), "Describe this video"):

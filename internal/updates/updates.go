@@ -15,6 +15,7 @@ import (
 	"log/slog"
 	"net/http"
 	"net/url"
+	"strings"
 	"sync"
 	"time"
 )
@@ -190,7 +191,10 @@ func (c *Checker) fetch(ctx context.Context, res *Result) error {
 	}
 	res.Published = body.Published
 	res.NotesURL = body.NotesURL
-	res.Advisory = body.Advisory
+	// The feed writes "none" when there is nothing to say; that is not a message.
+	if advisory := strings.TrimSpace(body.Advisory); !strings.EqualFold(advisory, "none") {
+		res.Advisory = advisory
+	}
 	res.MinSupported = body.MinSupported
 	res.UpdateAvailable = body.UpdateAvailable
 	res.Unsupported = body.Unsupported

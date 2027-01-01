@@ -6,7 +6,7 @@
  * for requests with no cache activity.
  */
 import { beforeEach, describe, expect, it, vi } from 'vitest';
-import { cleanup, render, screen } from '@testing-library/react';
+import { cleanup, render, screen, within } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import { MemoryRouter } from 'react-router-dom';
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
@@ -105,6 +105,69 @@ describe('charged teams in the request list', () => {
     expect(screen.getByRole('cell', { name: 'Platform' }).closest('tr')?.textContent).toContain('claude-cache-test');
     expect(screen.getByRole('cell', { name: 'Personal' }).closest('tr')?.textContent).toContain('personal-model');
   });
+});
+
+describe('classifier runs added to requests', () => {
+  function mockWith(classifier_cost?: Record<string, number>) {
+    mocked.get.mockImplementation((path: string) =>
+      Promise.resolve(
+        path.startsWith('/api/v1/requests')
+          ? {
+              requests: [
+                event({
+                  classifier_runs: classifier_cost ? 3 : undefined,
+                  classifier_cost_nanousd: classifier_cost ? 6_000_000 : undefined,
+                }),
+                event({ id: 'evt-2', model: 'no-runs' }),
+              ],
+              total_count: 2,
+              classifier_cost,
+            }
+          : { models: [] },
+      ),
+    );
+  }
+
+  it('shows what the runs of each request cost, and those of no request below', async () => {
+    mockWith({ runs: 4, cost_nanousd: 13_000_000, unlisted_runs: 1, unlisted_cost_nanousd: 7_000_000 });
+    renderRequests();
+    expect(await screen.findByRole('columnheader', { name: 'Classifier runs' })).toBeTruthy();
+    expect(screen.getByRole('cell', { name: 'claude-cache-test' }).closest('tr')?.lastElementChild?.textContent).toBe(
+      '$0.006000',
+    );
+    expect(screen.getByRole('cell', { name: 'no-runs' }).closest('tr')?.lastElementChild?.textContent).toBe('—');
+    expect(screen.getByText(/more for classifier runs that belong to no request/).textContent).toMatch(
+      /^\$0\.007000 more .*\(1\)/,
+    );
+    await userEvent.click(screen.getByRole('cell', { name: 'claude-cache-test' }));
+    await screen.findByText('Metering');
+    expect(within(screen.getByRole('dialog')).getByText('Classifier runs').nextElementSibling?.textContent).toBe('$0.006000 (3)');
+  });
+
+  it('shows nothing of them when nobody is charged for them', async () => {
+    mockWith();
+    renderRequests();
+    await screen.findByRole('cell', { name: 'no-runs' });
+    expect(screen.queryByText(/classifier runs/i)).toBeNull();
+  });
+});
+
+it('says how many requests were billed at the price per request', async () => {
+  mockRequests([
+    event({ billing_detail: { requests: 1, request_cost_nanousd: 10_000_000, request_line: 'price_request_nanousd' } }),
+    event({
+      id: 'e2',
+      model: 'many',
+      billing_detail: { requests: 3, request_cost_nanousd: 30_000_000, request_line: 'price_request_nanousd' },
+    }),
+  ]);
+  renderRequests();
+  await userEvent.click(await screen.findByRole('cell', { name: 'claude-cache-test' }));
+  expect((await screen.findByText('Price per request')).nextElementSibling?.textContent).toBe(
+    '1 request, $0.0100 · priced by price_request_nanousd',
+  );
+  await userEvent.click(screen.getByRole('cell', { name: 'many' }));
+  expect((await screen.findByText(/^3 requests, \$0\.03/)).textContent).toBeTruthy();
 });
 
 describe('request detail drawer — cache metering rows', () => {
@@ -239,5 +302,34 @@ describe('stopped requests', () => {
       const paths = mocked.get.mock.calls.map((call) => String(call[0]));
       expect(paths.some((p) => p.startsWith('/api/v1/requests') && p.includes('status=stopped'))).toBe(true);
     });
+  });
+});
+
+describe('Cost of a request without a price', () => {
+  it('says that no price is set instead of showing an amount of zero', async () => {
+    mocked.get.mockImplementation(async (path: string) => {
+      if (!path.includes('/requests')) return { tokens: [], teams: [] };
+      const requests = [
+        event({ id: 'e1', model: 'speaker', modality: 'tts', cost_nanousd: 0, token_accounting_method: 'measured_unpriced' }),
+        event({ id: 'e2', model: 'free-model', cost_nanousd: 0 }),
+        event({ id: 'e3', model: 'guessed-model', token_accounting_method: 'byte_count_fallback' }),
+        event({ id: 'e4', model: 'silent-model', cost_nanousd: 0, token_accounting_method: 'unmetered_modality' }),
+      ];
+      return { requests, total_count: requests.length, limit: 50, offset: 0 };
+    });
+    renderRequests();
+    const row = async (model: string) => (await screen.findByRole('cell', { name: model })).closest('tr')!;
+    const unpriced = await row('speaker');
+    expect(unpriced.textContent).toContain('No price');
+    expect(unpriced.textContent).not.toContain('$0');
+    const free = await row('free-model');
+    expect(free.textContent).toContain('$0.00');
+    expect(free.textContent).not.toContain('No price');
+    expect((await row('guessed-model')).textContent).toMatch(/\$0\.01.*Estimated/);
+    expect((await row('silent-model')).textContent).toContain('Not metered');
+
+    await userEvent.click(within(unpriced).getByRole('cell', { name: 'speaker' }));
+    const cost = within(await screen.findByRole('dialog')).getByText('No price');
+    expect(cost).toBeTruthy();
   });
 });

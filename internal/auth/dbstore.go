@@ -62,7 +62,7 @@ func (d *DBSessionStore) Limits(ctx context.Context, admin bool) (absolute, idle
 
 // Create issues a new session for the user.
 func (d *DBSessionStore) Create(ctx context.Context, userID string) (*Session, error) {
-	id, err := randomToken()
+	id, err := newSessionID(ctx)
 	if err != nil {
 		return nil, err
 	}
@@ -81,6 +81,13 @@ func (d *DBSessionStore) Create(ctx context.Context, userID string) (*Session, e
 	}
 	return &Session{ID: ws.ID, UserID: ws.UserID, CSRFToken: ws.CSRFToken, CreatedAt: ws.CreatedAt, LastSeenAt: ws.LastSeenAt, AbsoluteEnds: ws.AbsoluteEnds}, nil
 }
+
+// SessionUser is the user row a session check reads.
+type SessionUser = store.User
+
+// sessionTouchEvery is how often use of a session is written down (API keys
+// have the same limit). The idle timeout can come early by at most this much.
+const sessionTouchEvery = 30 * time.Second
 
 // Get returns a live session and slides its idle window.
 func (d *DBSessionStore) Get(ctx context.Context, id string) (*Session, error) {
@@ -119,13 +126,14 @@ func (d *DBSessionStore) Get(ctx context.Context, id string) (*Session, error) {
 	// Slide the idle window, unless this is the app polling in the
 	// background (X-Janus-Activity: background): a dashboard left open
 	// must still time out. Failing to record the touch must not sign the
-	// user out mid-request; the next successful touch catches up.
-	if !IsBackground(ctx) {
+	// user out mid-request; the next successful touch catches up. A page
+	// makes many calls at once: one write per sessionTouchEvery is enough.
+	if !IsBackground(ctx) && now.Sub(ws.LastSeenAt) >= min(sessionTouchEvery, idle/10) {
 		if err := d.db.TouchWebSession(ctx, id, now); err == nil {
 			ws.LastSeenAt = now
 		}
 	}
-	return &Session{ID: ws.ID, UserID: ws.UserID, CSRFToken: ws.CSRFToken, CreatedAt: ws.CreatedAt, LastSeenAt: ws.LastSeenAt, AbsoluteEnds: ends, IdleTimeout: idle}, nil
+	return &Session{ID: ws.ID, UserID: ws.UserID, CSRFToken: ws.CSRFToken, CreatedAt: ws.CreatedAt, LastSeenAt: ws.LastSeenAt, AbsoluteEnds: ends, IdleTimeout: idle, User: u}, nil
 }
 
 // Delete ends one session.

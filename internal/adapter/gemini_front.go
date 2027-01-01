@@ -5,6 +5,7 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"maps"
 	"net/http"
 	"net/url"
 	"strings"
@@ -262,6 +263,101 @@ type geminiInRequest struct {
 	GenerateContentRequest json.RawMessage `json:"generateContentRequest"`
 }
 
+// geminiFields names the fields Janus reads in one object of a Gemini request,
+// with the objects inside it (nil: a plain value, or one whose names are the
+// caller's own, such as a call's args).
+type geminiFields map[string]geminiFields
+
+var (
+	geminiPartFields = geminiFields{
+		"thoughtSignature": nil, "functionCall": nil, "functionResponse": nil, "executableCode": nil, "codeExecutionResult": nil,
+		"inlineData": {"mimeType": nil},
+		"fileData":   {"mimeType": nil, "fileUri": nil},
+	}
+	geminiContentFields = geminiFields{"parts": geminiPartFields}
+	geminiRequestFields = geminiFields{
+		"contents": geminiContentFields, "systemInstruction": geminiContentFields,
+		"tools":      {"functionDeclarations": {"parametersJsonSchema": nil}},
+		"toolConfig": {"functionCallingConfig": {"allowedFunctionNames": nil}},
+		"generationConfig": {
+			"topP": nil, "maxOutputTokens": nil, "stopSequences": nil, "candidateCount": nil, "presencePenalty": nil,
+			"frequencyPenalty": nil, "responseMimeType": nil, "responseSchema": nil, "responseJsonSchema": nil,
+		},
+	}
+)
+
+// camel returns raw with the snake_case spelling of these fields replaced by
+// the camelCase one. Google takes both (its own REST examples write
+// system_instruction and inline_data); the caller's other names and values
+// are left as they are, and so is raw when it has nothing to replace.
+func (f geminiFields) camel(raw json.RawMessage) json.RawMessage {
+	t := bytes.TrimSpace(raw)
+	if len(f) == 0 || len(t) == 0 {
+		return raw
+	}
+	changed := false
+	visit := func(fields geminiFields, v json.RawMessage) json.RawMessage {
+		out := fields.camel(v)
+		changed = changed || !bytes.Equal(out, v)
+		return out
+	}
+	var value any
+	switch t[0] {
+	case '[':
+		var list []json.RawMessage
+		if json.Unmarshal(t, &list) != nil {
+			return raw
+		}
+		for i := range list {
+			list[i] = visit(f, list[i])
+		}
+		value = list
+	case '{':
+		var m map[string]json.RawMessage
+		if json.Unmarshal(t, &m) != nil {
+			return raw
+		}
+		for name, inner := range f {
+			if snake := snakeCase(name); snake != name {
+				if v, ok := m[snake]; ok {
+					if _, both := m[name]; !both {
+						m[name] = v
+					}
+					delete(m, snake)
+					changed = true
+				}
+			}
+			if v, ok := m[name]; ok {
+				m[name] = visit(inner, v)
+			}
+		}
+		value = m
+	}
+	if !changed {
+		return raw
+	}
+	var out bytes.Buffer
+	enc := json.NewEncoder(&out)
+	enc.SetEscapeHTML(false)
+	if enc.Encode(value) != nil {
+		return raw
+	}
+	return out.Bytes()
+}
+
+// snakeCase is a camelCase field name in snake_case.
+func snakeCase(name string) string {
+	var b strings.Builder
+	for _, c := range name {
+		if c >= 'A' && c <= 'Z' {
+			b.WriteByte('_')
+			c += 'a' - 'A'
+		}
+		b.WriteRune(c)
+	}
+	return b.String()
+}
+
 // geminiContents reads contents: an array of Content, one Content, or a
 // string (the SDKs' shorthand, normally expanded client-side).
 func geminiContents(raw json.RawMessage) ([]geminiInContent, error) {
@@ -383,7 +479,10 @@ func geminiResponseText(resp json.RawMessage) string {
 // the output-cap field the server takes).
 func GeminiToChat(body []byte, model string, stream bool, innerType string) ([]byte, error) {
 	var in geminiInRequest
-	if err := json.Unmarshal(body, &in); err != nil {
+	// countTokens may wrap a whole request.
+	names := geminiFields{"generateContentRequest": geminiRequestFields}
+	maps.Copy(names, geminiRequestFields)
+	if err := json.Unmarshal(names.camel(body), &in); err != nil {
 		return nil, fmt.Errorf("the request body is not a GenerateContentRequest: %v", err)
 	}
 	if len(in.GenerateContentRequest) > 0 && len(in.Contents) == 0 {
@@ -514,7 +613,7 @@ func GeminiToChat(body []byte, model string, stream bool, innerType string) ([]b
 		}
 		for key, val := range t {
 			switch key {
-			case "functionDeclarations", "function_declarations":
+			case "functionDeclarations":
 				var decls []struct {
 					Name                 string          `json:"name"`
 					Description          string          `json:"description"`
@@ -655,7 +754,7 @@ func GeminiTokenEstimate(body []byte) int64 {
 	walk = func(key string, x any) {
 		switch t := x.(type) {
 		case map[string]any:
-			if key == "inlineData" {
+			if key == "inlineData" || key == "inline_data" {
 				return
 			}
 			for k, val := range t {

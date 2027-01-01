@@ -132,7 +132,8 @@ func TestPlanCatalogsReportCapabilities(t *testing.T) {
 			}
 		})
 		ids, _, caps, err := FetchModels(ctx, x, nil, "t")
-		if err != nil || len(ids) != 3 {
+		// The voice model is on no list of xAI's: Janus adds it.
+		if err != nil || !reflect.DeepEqual(ids, []string{"grok-4.3", "grok-4.3-latest", "grok-imagine-image", "grok-voice-latest"}) {
 			t.Fatalf("ids=%v err=%v", ids, err)
 		}
 		for _, m := range []string{"grok-4.3", "grok-4.3-latest"} {
@@ -146,7 +147,7 @@ func TestPlanCatalogsReportCapabilities(t *testing.T) {
 		// A plan sign-in that cannot read the second list still lists models.
 		withList = false
 		ids, _, caps, err = FetchModels(ctx, x, nil, "t")
-		if err != nil || len(ids) != 3 || len(caps) != 0 {
+		if err != nil || len(ids) != 4 || len(caps) != 0 {
 			t.Fatalf("without language-models: ids=%v caps=%v err=%v", ids, caps, err)
 		}
 	})

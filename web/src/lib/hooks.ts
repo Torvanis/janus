@@ -188,9 +188,10 @@ export function useUnsavedGuard(dirty: boolean): void {
  * a plain BrowserRouter (no data router, so no useBlocker): this catches
  * clicks on links anywhere on the page (sidebar, section tabs, back links)
  * in the capture phase, before the router handles them. Pair it with
- * useUnsavedGuard, which covers closing or reloading the tab.
+ * useUnsavedGuard, which covers closing or reloading the tab. Links to
+ * `keeps` and below stay on a page that keeps the edits: they do not ask.
  */
-export function useUnsavedLinkGuard(dirty: boolean, message: string): void {
+export function useUnsavedLinkGuard(dirty: boolean, message: string, keeps?: string): void {
   useEffect(() => {
     if (!dirty) return undefined;
     const handler = (event: MouseEvent) => {
@@ -203,6 +204,7 @@ export function useUnsavedLinkGuard(dirty: boolean, message: string): void {
       const to = new URL(anchor.href, window.location.href);
       if (to.origin !== window.location.origin) return;
       if (to.pathname === window.location.pathname && to.search === window.location.search) return;
+      if (keeps && `${to.pathname}/`.startsWith(`${keeps}/`)) return;
       if (!window.confirm(message)) {
         event.preventDefault();
         event.stopPropagation();
@@ -210,7 +212,7 @@ export function useUnsavedLinkGuard(dirty: boolean, message: string): void {
     };
     document.addEventListener('click', handler, true);
     return () => document.removeEventListener('click', handler, true);
-  }, [dirty, message]);
+  }, [dirty, message, keeps]);
 }
 
 /** Tracks whether the document is visible, so polling can pause in the background. */

@@ -1,0 +1,23 @@
+.chat-gaps {
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+.chat-gaps li {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: 4px 16px;
+  padding: 10px 0;
+  border-top: 1px solid var(--janus-color-border-subtle);
+}
+.chat-gaps-text {
+  flex: 1 1 260px;
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+.chat-gaps-why {
+  display: block;
+  margin-top: 2px;
+}

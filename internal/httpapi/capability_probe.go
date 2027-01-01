@@ -193,11 +193,7 @@ func (s *Server) capabilityProbeCall(ctx context.Context, m *store.Model, up ada
 		return reply, nil
 	}
 	u, _ := provider.ExtractUsage(answer)
-	rates := usage.Rates{InNano: m.RateInNano, OutNano: m.RateOutNano, CachedNano: m.RateCachedNano}
-	if card := s.cachedRateCard(ctx, m.ID); card.OK {
-		rates = usage.Rates{InNano: card.In, OutNano: card.Out, CachedNano: card.Cached}
-	}
-	s.applyUsage(event, u, rates, -1)
+	s.applyUsage(event, u, s.modelRates(ctx, m), -1)
 	if s.Config != nil && s.Config.LocalOnly {
 		event.CostNano = 0
 	}

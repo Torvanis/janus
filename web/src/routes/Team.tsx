@@ -9,7 +9,7 @@ import { AsyncSection, Badge, EmptyState, Field, useToast } from '../components/
 import { useUrlState } from '../lib/hooks';
 import { t } from '../lib/i18n';
 import { useDefaultMetric, useLocalOnly } from '../app/session';
-import { QuotaMetricOptionList, RangePicker, type RangeKey } from './shared';
+import { QuotaMetricOptionList, RangePicker, classifierRunsMeta, type RangeKey } from './shared';
 import './team-dashboard.css';
 import { Money } from '../components/Money';
 
@@ -133,7 +133,13 @@ export function TeamPage({
                 value={formatNumber(data.totals.tokens_in + data.totals.tokens_out, { compact: true })}
                 sub={`${formatNumber(data.totals.tokens_in, { compact: true })} in · ${formatNumber(data.totals.tokens_out, { compact: true })} out`}
               />
-              {localOnly ? null : <Stat label={t('dashboard.spend')} value={<Money nano={data.totals.cost_nanousd} summary />} />}
+              {localOnly ? null : (
+                <Stat
+                  label={t('dashboard.spend')}
+                  value={<Money nano={data.totals.cost_nanousd} summary />}
+                  sub={classifierRunsMeta(data.totals)}
+                />
+              )}
               <Stat
                 label="Errors"
                 value={formatNumber(data.totals.error_count)}

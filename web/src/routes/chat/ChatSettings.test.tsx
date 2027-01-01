@@ -105,6 +105,36 @@ describe('Chat settings', () => {
     await waitFor(() => expect((screen.getByLabelText('Model', { selector: 'select' }) as HTMLSelectElement).value).toBe('beta'));
   });
 
+  it('keeps the instructions being typed when Memory is switched in the same panel', async () => {
+    let settings = { instructions: 'Old.', default_model: 'alpha', tools_off: [] as string[] };
+    mockGets();
+    const read = mocked.get.getMockImplementation()!;
+    mocked.get.mockImplementation(async (path: string) =>
+      path === '/api/v1/chat/settings' ? (settings as never) : (read(path) as never),
+    );
+    mocked.put.mockImplementation(async (path: string, body?: unknown) => {
+      if (path === '/api/v1/chat/memory') {
+        settings = { ...settings, tools_off: ['memory'] };
+        return { enabled: false, available: true, limit: 50, memories: [] } as never;
+      }
+      return (settings = { ...settings, ...(body as object) }) as never;
+    });
+    const user = userEvent.setup();
+    renderAt('/chat');
+    await user.click(await screen.findByRole('button', { name: 'Chat settings' }));
+    const mine = (await screen.findByLabelText('Your instructions for every chat')) as HTMLTextAreaElement;
+    await waitFor(() => expect(mine.value).toBe('Old.'));
+    await user.type(mine, ' Call me Sam.');
+    const reads = () => mocked.get.mock.calls.filter(([path]) => path === '/api/v1/chat/settings').length;
+    const before = reads();
+    await user.click(screen.getByRole('switch', { name: 'Memory' }));
+    await waitFor(() => expect(reads()).toBeGreaterThan(before));
+    await waitFor(() => expect((screen.getByRole('switch', { name: 'Memory' }) as HTMLInputElement).checked).toBe(false));
+    expect(mine.value).toBe('Old. Call me Sam.');
+    await user.click(screen.getByRole('button', { name: 'Save' }));
+    await waitFor(() => expect(mocked.put).toHaveBeenCalledWith('/api/v1/chat/settings', { instructions: 'Old. Call me Sam.' }));
+  });
+
   it('applies instructions and temporary chosen before the first message; thinking is saved for every chat', async () => {
     mockGets();
     vi.stubGlobal(

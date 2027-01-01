@@ -61,6 +61,16 @@ type ChatUserSetting struct {
 	// ReasoningEffort is the thinking effort sent with every chat
 	// (ChatReasoningEfforts; "" = the model's default).
 	ReasoningEffort string
+	// ProviderSearchOff: the person's chats use Janus's web search, not the
+	// one the model's provider runs.
+	ProviderSearchOff bool
+	// VoiceModel and VoiceName are who the person talks to in a voice call
+	// ("" = the organization's default).
+	VoiceModel string
+	VoiceName  string
+	// VoicePause is how long they may pause in a call before they get an
+	// answer (ChatVoicePauses).
+	VoicePause string
 	// MemoryOff is the person's memory switch (read only here; set with
 	// SetChatMemoryOff).
 	MemoryOff bool
@@ -77,6 +87,14 @@ var chatUserPrefsMigration = migration{name: "0108_chat_user_prefs", stmt: []str
 }, down: []string{
 	`ALTER TABLE chat_user_setting DROP COLUMN reasoning_effort`,
 	`ALTER TABLE chat_user_setting DROP COLUMN tools_off`,
+}}
+
+// chatProviderSearchMigration adds the person's switch for the web search a
+// model's provider runs (on unless turned off).
+var chatProviderSearchMigration = migration{name: "0130_chat_provider_search", stmt: []string{
+	`ALTER TABLE chat_user_setting ADD COLUMN provider_search_off INTEGER NOT NULL DEFAULT 0`,
+}, down: []string{
+	`ALTER TABLE chat_user_setting DROP COLUMN provider_search_off`,
 }}
 
 // chatModelDefaultsMigration adds the person's own image / video / music
@@ -96,12 +114,12 @@ var chatModelDefaultsMigration = migration{name: "0066_chat_user_models", stmt: 
 func (s *Store) ChatUserSettings(ctx context.Context, userID string) (*ChatUserSetting, error) {
 	st := &ChatUserSetting{UserID: userID}
 	var updated, toolsOff string
-	var memoryOff int
+	var memoryOff, providerSearchOff int
 	st.ToolsOff = []string{}
 	err := s.queryRow(ctx, `SELECT instructions_enc, default_model, image_model, video_model, music_model, tools_off, reasoning_effort,
-		memory_off, updated_at FROM chat_user_setting WHERE user_id = ?`, userID).
-		Scan(&st.InstructionsEnc, &st.DefaultModel, &st.ImageModel, &st.VideoModel, &st.MusicModel, &toolsOff, &st.ReasoningEffort,
-			&memoryOff, &updated)
+		provider_search_off, voice_model, voice_name, voice_pause, memory_off, updated_at FROM chat_user_setting WHERE user_id = ?`, userID).
+		Scan(&st.InstructionsEnc, &st.DefaultModel, &st.ImageModel, &st.VideoModel, &st.MusicModel, &toolsOff, &st.ReasoningEffort, &providerSearchOff,
+			&st.VoiceModel, &st.VoiceName, &st.VoicePause, &memoryOff, &updated)
 	if errors.Is(err, sql.ErrNoRows) {
 		return st, nil
 	}
@@ -109,7 +127,7 @@ func (s *Store) ChatUserSettings(ctx context.Context, userID string) (*ChatUserS
 		return nil, err
 	}
 	st.ToolsOff = splitToolList(toolsOff)
-	st.MemoryOff = memoryOff != 0
+	st.MemoryOff, st.ProviderSearchOff = memoryOff != 0, providerSearchOff != 0
 	st.UpdatedAt = ParseTime(updated)
 	return st, nil
 }
@@ -120,21 +138,24 @@ func (s *Store) SaveChatUserSettings(ctx context.Context, st *ChatUserSetting) e
 	// Memory has its own column (memory_off), never a tools_off entry.
 	off := slices.DeleteFunc(CleanChatTools(st.ToolsOff), func(id string) bool { return id == ChatToolMemory })
 	return s.exec(ctx, `INSERT INTO chat_user_setting (user_id, instructions_enc, default_model, image_model, video_model, music_model,
-		tools_off, reasoning_effort, updated_at)
-		VALUES (?,?,?,?,?,?,?,?,?)
+		tools_off, reasoning_effort, provider_search_off, voice_model, voice_name, voice_pause, updated_at)
+		VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?)
 		ON CONFLICT (user_id) DO UPDATE SET instructions_enc = excluded.instructions_enc,
 		default_model = excluded.default_model, image_model = excluded.image_model, video_model = excluded.video_model,
 		music_model = excluded.music_model, tools_off = excluded.tools_off, reasoning_effort = excluded.reasoning_effort,
+		provider_search_off = excluded.provider_search_off,
+		voice_model = excluded.voice_model, voice_name = excluded.voice_name, voice_pause = excluded.voice_pause,
 		updated_at = excluded.updated_at`,
 		st.UserID, st.InstructionsEnc, st.DefaultModel, st.ImageModel, st.VideoModel, st.MusicModel,
-		strings.Join(off, ","), st.ReasoningEffort, FormatTime(st.UpdatedAt))
+		strings.Join(off, ","), st.ReasoningEffort, boolInt(st.ProviderSearchOff), st.VoiceModel, st.VoiceName, st.VoicePause, FormatTime(st.UpdatedAt))
 }
 
 // StaleTemporaryChats lists temporary conversations idle since before
-// `before`, for the reaper to purge (with their files).
+// `before`, and those their owner deleted (whenever that was), for the
+// reaper to purge (with their files).
 func (s *Store) StaleTemporaryChats(ctx context.Context, before time.Time, limit int) ([]*ChatConversation, error) {
 	rows, err := s.query(ctx, `SELECT `+chatConversationColumns+` FROM chat_conversation
-		WHERE temporary = 1 AND deleted_at = '' AND updated_at < ? ORDER BY updated_at LIMIT ?`, FormatTime(before), limit)
+		WHERE temporary = 1 AND (deleted_at <> '' OR updated_at < ?) ORDER BY updated_at LIMIT ?`, FormatTime(before), limit)
 	if err != nil {
 		return nil, err
 	}
@@ -158,6 +179,8 @@ func (s *Store) PurgeChatConversation(ctx context.Context, userID, id string) er
 		ts := &Store{db: s.db, tx: tx, dialect: s.dialect, log: s.log}
 		for _, q := range []string{
 			`DELETE FROM chat_search_term WHERE conversation_id = ? AND user_id = ?`,
+			// (A file storage still holds is no longer listed under the
+			// conversation: see DetachChatAttachments.)
 			`DELETE FROM chat_attachment WHERE conversation_id = ? AND user_id = ?`,
 			`DELETE FROM chat_run WHERE conversation_id = ? AND user_id = ?`,
 			`DELETE FROM chat_share WHERE conversation_id = ? AND user_id = ?`,

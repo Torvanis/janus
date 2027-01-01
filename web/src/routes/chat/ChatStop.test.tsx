@@ -1,4 +1,4 @@
-import { afterEach, expect, it, vi } from 'vitest';
+import { afterEach, describe, expect, it, vi } from 'vitest';
 import { act, cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react';
 import { MemoryRouter, Route, Routes } from 'react-router-dom';
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
@@ -70,6 +70,11 @@ function renderChat(messages: unknown[], runIds: Record<string, string> = {}, le
         runs: runIds,
       } as never;
     }
+    if (path === '/api/v1/chat/conversations')
+      return {
+        conversations: [{ id: 'c1', title: 'Hi', model: 'm1', current_leaf_id: leaf, created_at: '', updated_at: '' }],
+      } as never;
+    if (path === '/api/v1/chat/memory') return { enabled: true, available: true, limit: 50, memories: [] } as never;
     return { conversations: [], results: [] } as never;
   });
   const me = {
@@ -170,4 +175,87 @@ it('flips a streaming reply to Stopped at once, then reconciles; Escape stops to
   });
   await waitFor(() => expect(screen.getByText('Once upon a time there')).toBeTruthy());
   expect(screen.getByText('Stopped')).toBeTruthy();
+});
+
+describe('Escape while a reply is written', () => {
+  const streaming = [
+    { ...base, id: 'u1', parent_id: '', role: 'user', content: 'Tell me a story', status: 'complete' },
+    { ...base, id: 'a1', parent_id: 'u1', role: 'assistant', model: 'm1', content: 'Once', status: 'streaming' },
+  ];
+  const stops = () => mocked.post.mock.calls.filter(([path]) => String(path).endsWith('/stop'));
+  /** Presses Escape where the keyboard is, as a browser does, and lets everything that follows happen. */
+  const escape = () =>
+    act(async () => {
+      fireEvent.keyDown(document.activeElement ?? document.body, { key: 'Escape' });
+      await new Promise((done) => setTimeout(done, 5));
+    });
+
+  async function writing() {
+    const r = runs();
+    mocked.post.mockResolvedValue({} as never);
+    renderChat(streaming, { a1: 'r1' }, 'a1');
+    await waitFor(() => expect(r.ready('r1')).toBe(true));
+    await screen.findByText('Once');
+  }
+
+  const row = () => screen.getByRole('button', { name: 'Options for Hi' });
+  const panels: [name: string, open: () => void, there: () => Element | null][] = [
+    ['the Tools panel', () => screen.getByRole('button', { name: /^Tools/ }).click(), () => screen.queryByRole('dialog')],
+    [
+      'the model picker',
+      () => screen.getByRole('button', { name: /^Model:/ }).click(),
+      () => screen.queryByRole('listbox', { name: 'Models' }),
+    ],
+    ['the menu of a chat', () => row().click(), () => screen.queryByRole('menu')],
+    [
+      'the title of a chat being changed',
+      () => {
+        row().click();
+        setTimeout(() => screen.getByRole('menuitem', { name: 'Rename' }).click());
+      },
+      () => screen.queryByLabelText('Chat title'),
+    ],
+  ];
+  it.each(panels)('closes %s and does not stop the reply; the next one does', async (_name, open, there) => {
+    await writing();
+    await act(async () => open());
+    await waitFor(() => expect(there()).toBeTruthy());
+    await escape();
+    expect(there()).toBeNull();
+    expect(stops()).toEqual([]);
+    await escape();
+    expect(stops()).toHaveLength(1);
+  });
+});
+
+it('reads the saved chat when a reply cannot be followed any longer, and again once there is a way back', async () => {
+  vi.useFakeTimers({ shouldAdvanceTime: true });
+  try {
+    const events = vi.fn(async () => Promise.reject(new TypeError('no connection')));
+    vi.stubGlobal('fetch', events);
+    const question = { ...base, id: 'u1', parent_id: '', role: 'user', content: 'Tell me a story', status: 'complete' };
+    const reply = { ...base, id: 'a1', parent_id: 'u1', role: 'assistant', model: 'm1', content: '', status: 'streaming' };
+    renderChat([question, reply], { a1: 'r1' }, 'a1');
+    await waitFor(() => expect(events).toHaveBeenCalled());
+    expect(await screen.findByRole('button', { name: 'Stop' })).toBeTruthy();
+    // Janus cannot be reached at all, for longer than the page keeps trying.
+    const read = mocked.get.getMockImplementation()!;
+    let reachable = false;
+    mocked.get.mockImplementation(async (path: string) => {
+      if (path !== '/api/v1/chat/conversations/c1') return read(path) as never;
+      if (!reachable) throw new TypeError('no connection');
+      const res = (await read(path)) as unknown as { messages: object[] };
+      return { ...res, runs: {}, messages: [question, { ...reply, content: 'The end.', status: 'complete' }] } as never;
+    });
+    await act(async () => vi.advanceTimersByTimeAsync(150_000));
+    expect(screen.getByRole('alert').textContent).toContain('Could not load this chat');
+    // It no longer claims that the reply is being written.
+    expect(screen.queryByRole('button', { name: 'Stop' })).toBeNull();
+    reachable = true;
+    await act(async () => void window.dispatchEvent(new Event('online')));
+    expect(await screen.findByText('The end.')).toBeTruthy();
+    expect(screen.queryByRole('alert')).toBeNull();
+  } finally {
+    vi.useRealTimers();
+  }
 });

@@ -74,6 +74,10 @@ func TestToolsNeedResponses(t *testing.T) {
 	if !ToolsNeedResponses([]byte(openaiToolsNoEffort)) {
 		t.Fatal("the OpenAI tools refusal was not recognized")
 	}
+	// The wording since December 2026.
+	if !ToolsNeedResponses([]byte(`{"error":{"message":"On this model, function tools conflict with the default 'reasoning_effort' in Chat Completions. To disable reasoning in Chat, set 'reasoning_effort' to 'none'. For reasoning across tool turns, check whether /v1/responses supports your model and settings.","type":"invalid_request_error","param":"reasoning_effort"}}`)) {
+		t.Error("the new wording is not recognized")
+	}
 	if ToolsNeedResponses([]byte(openaiNoneRefused)) {
 		t.Fatal("an ordinary effort refusal was taken for the tools refusal")
 	}

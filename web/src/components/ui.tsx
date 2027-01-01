@@ -1,5 +1,7 @@
 import { createContext, useCallback, useContext, useEffect, useId, useMemo, useRef, useState, type ReactNode } from 'react';
 import { ApiError } from '../lib/api';
+import { copyText } from '../lib/clipboard';
+import { formatNumber } from '../lib/format';
 import { t } from '../lib/i18n';
 
 /* --- Loading, empty, and error states ------------------------------------- */
@@ -186,14 +188,36 @@ export function Badge({
 
 /* --- Modal & drawer ------------------------------------------------------- */
 
-function useEscape(onClose: () => void): void {
+/** The panels that are open, the last one on top. */
+const openPanels: symbol[] = [];
+
+/**
+ * Closes the topmost open panel on Escape, and marks the key as used
+ * (defaultPrevented) so that nothing below acts on it too. The listener stays
+ * for as long as the panel is open: callers pass a new onClose at every
+ * render, and a listener that is taken off while the key is being handled is
+ * never called.
+ */
+function useEscape(open: boolean, onClose: () => void): void {
+  const close = useRef(onClose);
   useEffect(() => {
+    close.current = onClose;
+  });
+  useEffect(() => {
+    if (!open) return undefined;
+    const me = Symbol('panel');
+    openPanels.push(me);
     const handler = (event: KeyboardEvent) => {
-      if (event.key === 'Escape') onClose();
+      if (event.key !== 'Escape' || event.defaultPrevented || openPanels[openPanels.length - 1] !== me) return;
+      event.preventDefault();
+      close.current();
     };
     window.addEventListener('keydown', handler);
-    return () => window.removeEventListener('keydown', handler);
-  }, [onClose]);
+    return () => {
+      window.removeEventListener('keydown', handler);
+      openPanels.splice(openPanels.indexOf(me), 1);
+    };
+  }, [open]);
 }
 
 /** Keeps keyboard focus inside an overlay while it is open. */
@@ -250,7 +274,7 @@ export function Modal({
   children: ReactNode;
   footer?: ReactNode;
 }): ReactNode {
-  useEscape(onClose);
+  useEscape(open, onClose);
   const ref = useFocusTrap(open);
   const titleId = useId();
   if (!open) return null;
@@ -297,7 +321,7 @@ export function Drawer({
   wide?: boolean;
   children: ReactNode;
 }): ReactNode {
-  useEscape(onClose);
+  useEscape(open, onClose);
   const ref = useFocusTrap(open);
   const titleId = useId();
   if (!open) return null;
@@ -447,23 +471,17 @@ export function BreakAfterSlash({ text }: { text: string }): ReactNode {
 
 export function CopyButton({ value, label }: { value: string; label?: string }): ReactNode {
   label ??= t('common.copy');
+  const toast = useToast();
   const [copied, setCopied] = useState(false);
 
   const copy = useCallback(async () => {
-    try {
-      await navigator.clipboard.writeText(value);
-    } catch {
-      // Clipboard access can be blocked; fall back to a selection the user can copy.
-      const area = document.createElement('textarea');
-      area.value = value;
-      document.body.appendChild(area);
-      area.select();
-      document.execCommand('copy');
-      document.body.removeChild(area);
+    if (!(await copyText(value))) {
+      toast(t('common.copyFailed'), 'danger');
+      return;
     }
     setCopied(true);
     window.setTimeout(() => setCopied(false), 1800);
-  }, [value]);
+  }, [value, toast]);
 
   return (
     <button type="button" className="btn btn-ghost btn-sm" onClick={copy} aria-live="polite">
@@ -615,16 +633,20 @@ export function Pagination({
   offset,
   limit,
   total,
+  more = false,
   onChange,
 }: {
   offset: number;
   limit: number;
   total: number;
+  /** There are more than total: it was only counted that far. */
+  more?: boolean;
   onChange: (offset: number) => void;
 }): ReactNode {
   if (total <= limit) return null;
   const page = Math.floor(offset / limit) + 1;
   const pages = Math.max(1, Math.ceil(total / limit));
+  const plus = more ? '+' : '';
 
   return (
     <nav
@@ -633,14 +655,21 @@ export function Pagination({
       aria-label={t('pagination.label')}
     >
       <span className="small muted">
-        {t('pagination.range', { from: offset + 1, to: Math.min(offset + limit, total), total })}
+        {more
+          ? t('pagination.range', { from: offset + 1, to: offset + limit, total: `${formatNumber(total)}+` })
+          : t('pagination.range', { from: offset + 1, to: Math.min(offset + limit, total), total })}
       </span>
       <div className="row">
         <button type="button" className="btn btn-sm" onClick={() => onChange(Math.max(0, offset - limit))} disabled={page <= 1}>
           {t('pagination.previous')}
         </button>
-        <span className="small muted num">{t('pagination.page', { page, pages })}</span>
-        <button type="button" className="btn btn-sm" onClick={() => onChange(offset + limit)} disabled={offset + limit >= total}>
+        <span className="small muted num">{t('pagination.page', { page, pages: `${pages}${plus}` })}</span>
+        <button
+          type="button"
+          className="btn btn-sm"
+          onClick={() => onChange(offset + limit)}
+          disabled={!more && offset + limit >= total}
+        >
           {t('pagination.next')}
         </button>
       </div>

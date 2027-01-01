@@ -268,11 +268,12 @@ func (s *Server) claimAlert(ctx context.Context, key string, window time.Duratio
 
 // meterClassifierCall writes a usage event for every classifier call on the
 // platform-overhead subject: no user, no service token. Finance sees what
-// the security feature costs; the caller's quota does not move. A call that
+// the security feature costs; the caller's quota does not move, unless the
+// administrator put the cost of runs on the request (writeRun). A call that
 // reported token usage (a generative guard on a chat API) is priced like a
 // decision-classifier call, from the model's rate card or the provider's
 // reported cost; an encoder (TEI /predict) reports none and stays free of
-// charge unless the model has a per-request fee.
+// charge unless the model has a price or fee per request.
 func (s *Server) meterClassifierCall(model *store.Model, upstream *store.Upstream) func(context.Context, time.Duration, int, dec.Usage, error) {
 	return func(ctx context.Context, elapsed time.Duration, inputChars int, u dec.Usage, callErr error) {
 		event := &store.UsageEvent{
@@ -293,19 +294,19 @@ func (s *Server) meterClassifierCall(model *store.Model, upstream *store.Upstrea
 			event.EstimatedCostNano = s.decisionEstimate(ctx, model, call, event.AccountingMode)
 			event.CostStatus = s.decisionCostStatus(ctx, model, call, event.CostNano)
 		}
-		s.writeUsage(ctx, event, "secgw: write classifier usage event", nil)
+		s.writeRun(ctx, event, "secgw: write classifier usage event")
 	}
 }
 
 // classifierCallPriced reports whether a guard call has anything to price:
-// reported token usage or cost, or a per-request fee on the model. A call
+// reported token usage or cost, or a price or fee per request on the model. A call
 // with none (an encoder on TEI) stays an unbilled observability row.
 func (s *Server) classifierCallPriced(ctx context.Context, model *store.Model, u dec.Usage) bool {
 	if u.TokensIn > 0 || u.TokensOut > 0 || u.CostReported {
 		return true
 	}
 	set, _ := s.cachedDecisionSetting(ctx, model.ID)
-	return set.RequestFeeNano > 0
+	return set.RequestFeeNano > 0 || s.decisionCardRequests(ctx, model, set, decisionCall{}) > 0
 }
 
 // secgwSubject builds the resolver subject from the already-resolved
@@ -327,6 +328,24 @@ func secgwSubject(event *store.UsageEvent, groupIDs []string, resolved store.Res
 	return sub
 }
 
+// secgwCapture returns what may be kept of a violation: what the policy that
+// found it says, not the most specific policy on the request (policy, whose
+// settings are at hand). A policy that is gone keeps nothing.
+func (s *Server) secgwCapture(ctx context.Context, policy *store.SecgwPolicy) func(secgw.Violation) store.SecgwCaptureConfig {
+	return func(v secgw.Violation) store.SecgwCaptureConfig {
+		if policy != nil && policy.ID == v.PolicyID {
+			return policy.Capture
+		}
+		if eng, err := s.secgwEngine(ctx); err == nil && eng.Snapshot() != nil {
+			if p := eng.Snapshot().Policies[v.PolicyID]; p != nil {
+				return p.Capture
+			}
+		}
+		nothing := false
+		return store.SecgwCaptureConfig{PromptInjectionBodies: &nothing}
+	}
+}
+
 // recordSecgwViolations persists violation rows after the usage event has
 // been written (so usage_event_id is known). Failures are logged and never
 // affect the traffic they describe.
@@ -334,10 +353,7 @@ func (s *Server) recordSecgwViolations(ctx context.Context, event *store.UsageEv
 	if len(vs) == 0 {
 		return
 	}
-	var capture store.SecgwCaptureConfig
-	if policy != nil {
-		capture = policy.Capture
-	}
+	captureOf := s.secgwCapture(ctx, policy)
 	encrypt := func(text string) (string, error) { return s.Cipher.Encrypt(text) }
 	rows := make([]*store.SecgwViolation, 0, len(vs))
 	for _, v := range vs {
@@ -347,7 +363,7 @@ func (s *Server) recordSecgwViolations(ctx context.Context, event *store.UsageEv
 		if !v.Record {
 			continue
 		}
-		row := v.ToStore(capture, encrypt, s.matchHashKey())
+		row := v.ToStore(captureOf(v), encrypt, s.matchHashKey())
 		row.RequestID, row.UsageEventID = event.RequestID, event.ID
 		row.UserID, row.ServiceTokenID, row.ModelName = event.UserID, event.ServiceTokenID, event.ModelName
 		rows = append(rows, row)
@@ -364,18 +380,36 @@ func (s *Server) recordSecgwViolations(ctx context.Context, event *store.UsageEv
 	}
 }
 
+// errTokenNumbers refuses text sent as token numbers where a rule has to read
+// it. The caller can fix it, so it is a 400.
+func errTokenNumbers(rule string) *APIError {
+	return ErrInvalidRequest("This request sends its text as token numbers, which " + rule + " cannot check. " +
+		"Send the text itself. In LangChain's OpenAIEmbeddings, set check_embedding_ctx_length=False.")
+}
+
 // writeSecgwBlock answers a blocked request in one of exactly two shapes:
 // a 403 with an OpenAI error object (default), or — when the policy asks
 // for it — a 200 with a well-formed completion whose finish_reason is
 // content_filter, for clients that render errors badly. Streaming callers
-// on the synthetic path get the same as one chunk + [DONE].
+// on the synthetic path get the same as one chunk + [DONE]. It is a chat
+// completion, so every other endpoint gets the 403: its clients could not
+// read it, and would take the 200 for an answer.
 func (s *Server) writeSecgwBlock(w http.ResponseWriter, r *http.Request, event *store.UsageEvent, policy *store.SecgwPolicy, dec secgw.Decision, started time.Time) {
 	apiErr := ErrSecurityBlocked(dec.BlockKind, dec.ClassifierFailed)
-	if policy == nil || !policy.SyntheticRefusal {
+	if dec.RepeatedKey != "" {
+		apiErr.Message = "This request was declined by your organization's security policy: one of its objects has the key \"" + truncate(dec.RepeatedKey, 64) +
+			"\" twice, so it is not clear which one the model would read. Send each key once."
+	}
+	if dec.Tokens {
+		s.rejectProxyEvent(w, r, errTokenNumbers("your organization's security policy"), event, started)
+		return
+	}
+	if policy == nil || !policy.SyntheticRefusal || r.URL.Path != "/v1/chat/completions" {
 		s.rejectProxyEvent(w, r, apiErr, event, started)
 		return
 	}
 	event.HTTPStatus = http.StatusOK
+	event.Refused = true // not sent on, whatever the status says
 	event.ErrorCode = CodeSecurityBlocked
 	event.LatencyMs = int(time.Since(started).Milliseconds())
 	event.AccountingMode = usage.AccountingNone
@@ -417,45 +451,60 @@ func (s *Server) writeStreamSecurityError(w http.ResponseWriter, flusher http.Fl
 	if err != nil {
 		return
 	}
-	if _, err := w.Write(append(append([]byte("data: "), payload...), '\n', '\n')); err != nil {
+	if err := writeStreamError(w, payload); err != nil {
 		return
 	}
-	_, _ = w.Write([]byte("data: [DONE]\n\n"))
+	writeStreamDone(w)
 	if flusher != nil {
 		flusher.Flush()
 	}
 }
 
+// newSecgwHold is the hold-back buffer for a streamed reply under these
+// checks. The engine looks back as far as each check needs.
+func newSecgwHold(eng *secgw.Engine, eff *secgw.Effective) *stream.Holdback {
+	hold := stream.New(secgwHoldBytes(eff), eng.MaxSpan(), secgwStreamScanner(eng, eff))
+	hold.LooksBack = true
+	hold.ScanValue = func(value, before, after string) []stream.Match {
+		return secgwStreamMatches(eng.ScanEgressValue(eff, value, before, after))
+	}
+	return hold
+}
+
 // secgwStreamScanner adapts the engine's deterministic egress scan to the
-// hold-back buffer's Scanner contract, applying each check's mode.
+// hold-back buffer's Scanner contract.
 func secgwStreamScanner(eng *secgw.Engine, eff *secgw.Effective) stream.Scanner {
 	return func(channel string, full string, from int) []stream.Match {
-		vs := eng.ScanEgressText(eff, full, from)
-		if len(vs) == 0 {
-			return nil
-		}
-		out := make([]stream.Match, 0, len(vs))
-		for _, v := range vs {
-			c := eff.Checks[v.Kind]
-			m := stream.Match{Offset: v.Offset, Length: v.Length, Replacement: v.Replacement}
-			switch c.Mode {
-			case store.SecgwModeBlock:
-				m.Block = true
-				v.Action = store.SecgwActionStreamCut
-			case store.SecgwModeRedact:
-				v.Action = store.SecgwActionRedacted
-			default:
-				// Observe: report but neither cut nor rewrite. It still goes
-				// through the Holdback so overlap-window duplicates are
-				// dropped there like every other match.
-				m.Observe = true
-				v.Action = store.SecgwActionObserved
-			}
-			m.Tag = v
-			out = append(out, m)
-		}
-		return out
+		return secgwStreamMatches(eng.ScanEgressText(eff, full, from))
 	}
+}
+
+// secgwStreamMatches applies to each finding the mode of the policy it
+// belongs to.
+func secgwStreamMatches(vs []secgw.Violation) []stream.Match {
+	if len(vs) == 0 {
+		return nil
+	}
+	out := make([]stream.Match, 0, len(vs))
+	for _, v := range vs {
+		m := stream.Match{Offset: v.Offset, Length: v.Length, Until: v.Until, Replacement: v.Replacement}
+		switch v.Mode {
+		case store.SecgwModeBlock:
+			m.Block = true
+			v.Action = store.SecgwActionStreamCut
+		case store.SecgwModeRedact:
+			v.Action = store.SecgwActionRedacted
+		default:
+			// Observe: report but neither cut nor rewrite. It still goes
+			// through the Holdback so overlap-window duplicates are
+			// dropped there like every other match.
+			m.Observe = true
+			v.Action = store.SecgwActionObserved
+		}
+		m.Tag = v
+		out = append(out, m)
+	}
+	return out
 }
 
 // secgwCollectStreamViolations pulls the violations the Holdback accepted
@@ -463,6 +512,7 @@ func secgwStreamScanner(eng *secgw.Engine, eff *secgw.Effective) stream.Scanner 
 func secgwCollectStreamViolations(res stream.Result, sink *[]secgw.Violation) {
 	for _, m := range res.Matches {
 		if v, ok := m.Tag.(secgw.Violation); ok {
+			v.Offset, v.Length = m.Offset, m.Length // in the text as it was sent
 			*sink = append(*sink, v)
 		}
 	}
@@ -503,6 +553,8 @@ type secgwEgress struct {
 	// reqBody is the ingress request (post-redaction) so a content guard
 	// can judge the response in the context of the prompt it answers.
 	reqBody []byte
+	// unread is set when part of the reply was not text the checks can read.
+	unread *bool
 }
 
 // streamCutKind reports the kind of the first stream_cut violation in the
@@ -560,6 +612,11 @@ func (s *Server) handleRequestSecurity(w http.ResponseWriter, r *http.Request) {
 		WriteError(w, r, err)
 		return
 	}
+	cost, err := s.Store.ClassifierCostOfRequest(r.Context(), event.RequestID)
+	if err != nil {
+		WriteError(w, r, err)
+		return
+	}
 	// Non-model findings are a bounded metadata preview of the newest request
 	// violations, not a complete inventory. Probe one extra row before filtering
 	// out classifier findings so the completeness flag describes that exact scope.
@@ -585,6 +642,7 @@ func (s *Server) handleRequestSecurity(w http.ResponseWriter, r *http.Request) {
 	WriteJSON(w, http.StatusOK, map[string]any{
 		"request_id":                 event.RequestID,
 		"classifier_runs":            runs,
+		"classifier_cost":            cost,
 		"other_violations":           other,
 		"violations_has_more":        hasMore,
 		"violations_limit":           violationLimit,

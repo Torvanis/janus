@@ -2,6 +2,7 @@ package updates
 
 import (
 	"context"
+	"encoding/json"
 	"net/http"
 	"net/http/httptest"
 	"testing"
@@ -79,5 +80,18 @@ func TestNoReleasesYet(t *testing.T) {
 	r := c.Check(context.Background())
 	if r.Error != "" || r.Latest != "" || r.UpdateAvailable {
 		t.Fatalf("result: %+v", r)
+	}
+}
+
+func TestCheckDropsTheWordNoneAsAdvisory(t *testing.T) {
+	for sent, want := range map[string]string{"none": "", " None ": "", "": "", "Upgrade soon: a fix is out.": "Upgrade soon: a fix is out."} {
+		srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+			_ = json.NewEncoder(w).Encode(map[string]any{"latest": "1.4.0", "advisory": sent})
+		}))
+		r := New(Options{Endpoint: srv.URL, Version: "1.3.0", Enabled: true}).Check(context.Background())
+		srv.Close()
+		if r.Error != "" || r.Advisory != want {
+			t.Errorf("advisory %q read as %q (error %q), want %q", sent, r.Advisory, r.Error, want)
+		}
 	}
 }

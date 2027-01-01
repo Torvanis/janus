@@ -35,6 +35,7 @@ const (
 	openaiTokenURL        = openaiIssuer + "/oauth/token"
 	openaiRedirectURI     = openaiIssuer + "/deviceauth/callback"
 	openaiInferenceURL    = "https://chatgpt.com/backend-api/codex"
+	openaiVoiceURL        = "https://api.openai.com/v1/live/"
 	// The model catalog is gated by client version; the newest version
 	// sees every model, the 0.0.0 sentinel is the fallback for accounts
 	// the gate answers with an empty list.
@@ -51,6 +52,7 @@ type OpenAI struct {
 	DevicePoll   string
 	TokenURL     string
 	InferenceURL string
+	VoiceURL     string
 }
 
 func init() { Register(&OpenAI{}) }
@@ -78,11 +80,29 @@ func (o *OpenAI) AdapterType() string { return adapter.CodexAdapterType }
 // backend (models, usage and inference share its origin).
 func (o *OpenAI) OwnsURL(u *url.URL) bool {
 	return sameOrigin(u, pick(o.UserCodeURL, openaiUserCodeURL), pick(o.DevicePoll, openaiDevicePollURL), pick(o.TokenURL, openaiTokenURL),
-		o.InferenceBaseURL())
+		o.InferenceBaseURL()) || o.ownsVoice(u)
+}
+
+// ownsVoice reports whether u is a live voice call. The rest of that host is
+// the API that is paid with a key, which is not the plan's.
+func (o *OpenAI) ownsVoice(u *url.URL) bool {
+	base, err := url.Parse(pick(o.VoiceURL, openaiVoiceURL))
+	return err == nil && sameOrigin(u, base.String()) && strings.HasPrefix(u.Path, base.Path)
 }
 
 // InferenceBaseURL implements Provider.
 func (o *OpenAI) InferenceBaseURL() string { return pick(o.InferenceURL, openaiInferenceURL) }
+
+// LiveVoiceModels implements LiveVoice. EXPERIMENTAL: OpenAI does not document
+// this use of a plan (internal/voice/chatgpt). A call was made with the model
+// on 2026-12-29.
+func (o *OpenAI) LiveVoiceModels() []string { return []string{"gpt-live-1.1-codex"} }
+
+// LiveVoiceURLs are where a call is made, and where its events are, below
+// which comes the call's id.
+func (o *OpenAI) LiveVoiceURLs() (create, control string) {
+	return o.InferenceBaseURL() + "/realtime/calls?intent=quicksilver&architecture=avas", pick(o.VoiceURL, openaiVoiceURL)
+}
 
 func (o *OpenAI) clientID() string {
 	if o.ClientID != "" {

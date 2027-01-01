@@ -8,6 +8,7 @@ import (
 	"net/http"
 	"net/url"
 	"os"
+	"slices"
 	"sort"
 	"strings"
 	"time"
@@ -231,12 +232,21 @@ func (x *XAI) ListModels(ctx context.Context, client *http.Client, accessToken s
 		return nil, err
 	}
 	caps := x.languageModelCaps(ctx, client, accessToken)
+	for _, m := range x.LiveVoiceModels() {
+		if !slices.Contains(names, m) {
+			names = append(names, m)
+		}
+	}
 	out := make([]ModelInfo, 0, len(names))
 	for _, n := range names {
 		out = append(out, ModelInfo{ID: n, Capabilities: caps[n]})
 	}
 	return out, nil
 }
+
+// LiveVoiceModels implements LiveVoice: a SuperGrok sign-in opened
+// wss://api.x.ai/v1/realtime with this model on 2026-12-29 and was answered.
+func (x *XAI) LiveVoiceModels() []string { return []string{"grok-voice-latest"} }
 
 // languageModelCaps reads /language-models into capabilities per model id
 // and alias. Any failure is an empty answer.

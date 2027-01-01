@@ -59,8 +59,7 @@ func ExportArtifact(w io.Writer, r Result, rows RowSource, format string) error 
 	if ContentType(format) == "" {
 		return fmt.Errorf("unsupported export format %q", format)
 	}
-	xlsx := format == "xlsx"
-	if err := validText(reflect.ValueOf(r), xlsx); err != nil {
+	if err := validText(reflect.ValueOf(r)); err != nil {
 		return err
 	}
 	if _, err := json.Marshal(r); err != nil {
@@ -79,7 +78,7 @@ func ExportArtifact(w io.Writer, r Result, rows RowSource, format string) error 
 	}
 	checked := func(table string, fn func(Row) error) error {
 		return rows(table, func(row Row) error {
-			if err := validText(reflect.ValueOf(row), xlsx); err != nil {
+			if err := validText(reflect.ValueOf(row)); err != nil {
 				return err
 			}
 			for k, v := range row.Values {

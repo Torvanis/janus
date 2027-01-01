@@ -31,6 +31,11 @@ func TestPatchOperations(t *testing.T) {
 		}},
 		{"no path replace", []Operation{{Op: "replace", Value: map[string]any{"UserName": "Bob", "active": false}}}, func(r map[string]any) bool { return r["userName"] == "Bob" && r["active"] == false && r["id"] == "id1" }},
 		{"no path add", []Operation{{Op: "add", Value: map[string]any{"displayName": "Bob"}}}, func(r map[string]any) bool { return r["displayName"] == "Bob" }},
+		{"remove named member", []Operation{{Op: "Remove", Path: "members", Value: []any{map[string]any{"$ref": nil, "value": "a"}}}}, func(r map[string]any) bool {
+			m := r["members"].([]any)
+			return len(m) == 1 && m[0].(map[string]any)["value"] == "b"
+		}},
+		{"remove member that is not there", []Operation{{Op: "remove", Path: "members", Value: map[string]any{"value": "none"}}}, func(r map[string]any) bool { return len(r["members"].([]any)) == 2 }},
 		{"remove all", []Operation{{Op: "remove", Path: "members"}}, func(r map[string]any) bool { _, ok := r["members"]; return !ok }},
 		{"create subattribute", []Operation{{Op: "replace", Path: "name.middleName", Value: "M"}}, func(r map[string]any) bool { return r["name"].(map[string]any)["middleName"] == "M" }},
 		{"remove subattributes", []Operation{{Op: "remove", Path: "emails.value"}}, func(r map[string]any) bool {

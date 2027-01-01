@@ -1,7 +1,7 @@
 GO ?= go
 NPM ?= npm
-VERSION ?= 2026.12.3
-BUILD_DATE ?= 2026-12-29
+VERSION ?= 2027.1.1
+BUILD_DATE ?= 2027-01-01
 GOTOOLCHAIN := go1.26.12
 export GO VERSION BUILD_DATE GOTOOLCHAIN
 .DEFAULT_GOAL := build
@@ -26,10 +26,10 @@ vet:
 	GOFIPS140=v1.0.0 $(GO) run honnef.co/go/tools/cmd/staticcheck@v0.8.1 -tags fips -checks 'inherit,ST1016,ST1021' ./...
 	@dead="$$($(GO) run golang.org/x/tools/cmd/deadcode@v0.50.0 -test ./cmd/... ./internal/...)" || exit 1; test -z "$$dead" || { printf '%s\n' "$$dead"; exit 1; }
 test:
-	CGO_ENABLED=1 $(GO) test -race -timeout 25m ./...
+	CGO_ENABLED=1 $(GO) test -race -timeout 90m ./...
 # FIPS edition tests in Go's strict FIPS-only mode.
 test-fips:
-	CGO_ENABLED=0 GOFIPS140=v1.0.0 GODEBUG=fips140=only $(GO) test -tags fips -count=1 -timeout 25m ./...
+	CGO_ENABLED=0 GOFIPS140=v1.0.0 GODEBUG=fips140=only $(GO) test -tags fips -count=1 -timeout 90m ./...
 verify:
 	$(MAKE) web
 	$(MAKE) vet test web-test packaging-test

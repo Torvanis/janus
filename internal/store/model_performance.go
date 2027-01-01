@@ -39,8 +39,8 @@ const (
 	TrendNew = "new"
 )
 
-// speedSample returns the request's recorded tokens-per-second (the figure
-// shown in the request log) when it is a fair speed measurement. The model
+// speedSampleSQL is true for a request whose recorded tokens-per-second (the
+// figure shown in the request log) is a fair speed measurement. The model
 // figure is the plain average of these.
 //
 // A row is skipped when:
@@ -54,18 +54,10 @@ const (
 //     the total time is known, prompt processing included, so the rate is
 //     far below the real one. Provider-measured rates (llama.cpp timings,
 //     Ollama eval_duration) are fine either way.
-func speedSample(streaming bool, status int, errorCode, accounting string, tokensOut int64, source string, tps float64) (float64, bool) {
-	if status >= 300 || errorCode != "" || accounting == "byte_count_fallback" {
-		return 0, false
-	}
-	if tokensOut < PerfMinOutputTokens || tps <= 0 {
-		return 0, false
-	}
-	if source != "upstream" && !streaming {
-		return 0, false
-	}
-	return tps, true
-}
+var speedSampleSQL = perfOKSQL + ` AND token_accounting_method <> 'byte_count_fallback' AND tokens_out >= ` +
+	fmt.Sprint(PerfMinOutputTokens) + ` AND tokens_out_per_second > 0 AND (throughput_source = 'upstream' OR streaming <> 0)`
+
+const perfOKSQL = `(http_status < 300 AND error_code = '')`
 
 // ModelActivity is the per-model figure set shown on a user's model card.
 type ModelActivity struct {
@@ -82,7 +74,7 @@ type ModelActivity struct {
 	// traffic at all.
 	JobsChangePercent float64 `json:"jobs_change_percent"`
 	// TokensPerSecond7d is the generation speed over the last seven days (see
-	// speedSample); 0 when no request qualified.
+	// speedSampleSQL); 0 when no request qualified.
 	TokensPerSecond7d float64 `json:"tokens_per_second_7d"`
 	// SpeedSamples7d is how many requests the speed figure is based on.
 	SpeedSamples7d int64 `json:"speed_samples_7d"`
@@ -95,61 +87,34 @@ func (s *Store) ModelActivityStats(ctx context.Context, now time.Time) (map[stri
 	now = now.UTC()
 	weekAgo := now.Add(-7 * 24 * time.Hour)
 	twoWeeksAgo := now.Add(-14 * 24 * time.Hour)
-	rows, err := s.query(ctx, `SELECT model_id, created_at, streaming, http_status, error_code,
-		token_accounting_method, tokens_out, throughput_source, tokens_out_per_second
-		FROM usage_event
-		WHERE created_at >= ? AND created_at < ? AND model_id <> '' AND error_code NOT LIKE 'policy.%'`,
-		FormatTime(twoWeeksAgo), FormatTime(now))
-	if err != nil {
-		return nil, fmt.Errorf("model activity stats: %w", err)
-	}
-	defer func() { _ = rows.Close() }()
-
-	type acc struct {
-		cur, prev int64
-		tpsSum    float64
-		samples   int64
-	}
-	byModel := map[string]*acc{}
-	for rows.Next() {
-		var modelID, created, errorCode, accounting, source string
-		var streaming, status int
-		var tokensOut int64
-		var tps float64
-		if err := rows.Scan(&modelID, &created, &streaming, &status, &errorCode, &accounting, &tokensOut, &source, &tps); err != nil {
-			return nil, fmt.Errorf("scan model activity: %w", err)
+	week := FormatTime(weekAgo)
+	out := map[string]ModelActivity{}
+	err := s.scanAll(ctx, func(scan func(...any) error) error {
+		var id string
+		var cur, prev, samples int64
+		var tpsSum float64
+		if err := scan(&id, &cur, &prev, &tpsSum, &samples); err != nil {
+			return err
 		}
-		a := byModel[modelID]
-		if a == nil {
-			a = &acc{}
-			byModel[modelID] = a
-		}
-		if ParseTime(created).Before(weekAgo) {
-			a.prev++
-			continue
-		}
-		a.cur++
-		if v, ok := speedSample(streaming != 0, status, errorCode, accounting, tokensOut, source, tps); ok {
-			a.tpsSum += v
-			a.samples++
-		}
-	}
-	if err := rows.Err(); err != nil {
-		return nil, err
-	}
-
-	out := make(map[string]ModelActivity, len(byModel))
-	for id, a := range byModel {
 		m := ModelActivity{
-			JobsPerDay7d:     round1(float64(a.cur) / 7),
-			JobsPerDayPrev7d: round1(float64(a.prev) / 7),
-			SpeedSamples7d:   a.samples,
+			JobsPerDay7d:     round1(float64(cur) / 7),
+			JobsPerDayPrev7d: round1(float64(prev) / 7),
+			SpeedSamples7d:   samples,
 		}
-		m.JobsTrend, m.JobsChangePercent = activityTrend(a.cur, a.prev)
-		if a.samples > 0 {
-			m.TokensPerSecond7d = round1(a.tpsSum / float64(a.samples))
+		m.JobsTrend, m.JobsChangePercent = activityTrend(cur, prev)
+		if samples > 0 {
+			m.TokensPerSecond7d = round1(tpsSum / float64(samples))
 		}
 		out[id] = m
+		return nil
+	}, `SELECT ran_id, SUM(CASE WHEN created_at >= ? THEN 1 ELSE 0 END), SUM(CASE WHEN created_at < ? THEN 1 ELSE 0 END),
+		COALESCE(SUM(CASE WHEN created_at >= ? AND `+speedSampleSQL+` THEN CAST(tokens_out_per_second AS DOUBLE PRECISION) ELSE 0 END),0),
+		SUM(CASE WHEN created_at >= ? AND `+speedSampleSQL+` THEN 1 ELSE 0 END)
+		FROM (SELECT *, `+ranModelID+` AS ran_id FROM usage_event
+			WHERE created_at >= ? AND created_at < ? AND model_id <> '' AND error_code NOT LIKE 'policy.%') e
+		GROUP BY ran_id`, week, week, week, week, FormatTime(twoWeeksAgo), FormatTime(now))
+	if err != nil {
+		return nil, fmt.Errorf("model activity stats: %w", err)
 	}
 	return out, nil
 }
@@ -262,13 +227,14 @@ type ModelPerformanceSeries struct {
 // success, called by someone (not the gateway's own classifier, auto-routing
 // or capability-probe calls) and not a job-status check, which runs no
 // inference. Gateway refusals are excluded by the outer query already.
-const responseQualifies = `(http_status < 300 AND error_code = '' AND token_accounting_method <> 'not_billable' AND client_app NOT IN ('` +
-	InternalClientApp + `','` + InternalRoutingClientApp + `','` + InternalProbeClientApp + `'))`
+const responseQualifies = `(http_status < 300 AND error_code = '' AND token_accounting_method <> 'not_billable' AND client_app NOT IN ` + internalAppsSQL + `)`
 
 // tokensQualify narrows responseQualifies to requests whose tokens the
 // provider reported: byte estimates and unmetered media have no real token
-// counts and no cache figures.
-const tokensQualify = responseQualifies + ` AND token_accounting_method NOT IN ('byte_count_fallback','unmetered_modality')`
+// counts and no cache figures, and a request billed by a measured unit (an
+// image, a second of video) usually reports no output tokens at all.
+const tokensQualify = responseQualifies + ` AND token_accounting_method NOT IN ('byte_count_fallback','unmetered_modality')
+	AND NOT (tokens_out = 0 AND token_accounting_method IN ('request_measured','measured_unpriced'))`
 
 // ModelPerformanceSeriesFor buckets the scope's traffic for the `top` models
 // with the most requests. Bucket alignment matches UsageSeries so the charts
@@ -277,7 +243,7 @@ const tokensQualify = responseQualifies + ` AND token_accounting_method NOT IN (
 //   - Concurrency is time-in-flight ÷ bucket length (Little's law): the sum of
 //     the bucket's request latencies divided by the bucket's duration. A
 //     request is attributed to the bucket it finished in.
-//   - Speed uses the same qualifying rule as the model catalog (speedSample).
+//   - Speed uses the same qualifying rule as the model catalog (speedSampleSQL).
 //   - Input context is the mean tokens_in (the whole prompt: cached prefix
 //     and cache writes included, as providers bill them)
 //     of the bucket's successful requests.
@@ -324,7 +290,7 @@ func (s *Store) ModelPerformanceSeriesFor(ctx context.Context, scope UsageScope,
 	// took ~5 s to stream). The bucket index is computed from the
 	// edge timestamps (fixed-width text, so string order is time order) with
 	// the same rule as before: bucket k (0 = newest) holds edge(k+1) < t <=
-	// edge(k). The other expressions mirror speedSample exactly.
+	// edge(k).
 	var idxExpr strings.Builder
 	idxArgs := make([]any, 0, buckets)
 	idxExpr.WriteString("CASE")
@@ -333,19 +299,22 @@ func (s *Store) ModelPerformanceSeriesFor(ctx context.Context, scope UsageScope,
 		idxArgs = append(idxArgs, FormatTime(grid.Add(-bucket*time.Duration(k+1))))
 	}
 	idxExpr.WriteString(" ELSE -1 END")
-	ok := `(http_status < 300 AND error_code = '')`
-	speed := ok + ` AND token_accounting_method <> 'byte_count_fallback' AND tokens_out >= ` +
-		fmt.Sprint(PerfMinOutputTokens) + ` AND tokens_out_per_second > 0 AND (throughput_source = 'upstream' OR streaming <> 0)`
+	ok, speed := perfOKSQL, speedSampleSQL
 	ttft := responseQualifies + ` AND streaming <> 0 AND ttfb_ms > 0`
 	modelClause := ""
 	if pick.OnlyChosen {
 		if len(pick.ModelIDs) == 0 {
 			return ModelPerformanceSeries{Buckets: []string{}, Models: []ModelPerformance{}, Available: []ModelPerformanceChoice{}}, nil
 		}
-		modelClause = " AND model_id IN (" + placeholders(len(pick.ModelIDs)) + ")"
+		modelClause = " AND " + ranModelID + " IN (" + placeholders(len(pick.ModelIDs)) + ")"
 		args = append(args, toArgs(pick.ModelIDs)...)
 	}
-	rows, err := s.query(ctx, `SELECT model_id, MIN(model_name), MIN(upstream_id), b, COUNT(*),
+	if len(scope.TeamIDs) > 0 || len(scope.UserIDs) > 0 || scope.UserID != "" || scope.TokenID != "" || scope.ServiceTokenID != "" || scope.Principal != PrincipalAny {
+		// The figures of a caller are about their requests: a classifier
+		// run whose cost is theirs is not one.
+		modelClause += " AND run_model_id = ''"
+	}
+	rows, err := s.query(ctx, `SELECT ran_id, MIN(ran_name), MIN(upstream_id), b, COUNT(*),
 		COALESCE(SUM(CASE WHEN latency_ms > 0 THEN latency_ms ELSE 0 END),0),
 		COALESCE(SUM(CASE WHEN `+ok+` THEN tokens_in ELSE 0 END),0),
 		COALESCE(SUM(CASE WHEN `+ok+` THEN 1 ELSE 0 END),0),
@@ -358,8 +327,8 @@ func (s *Store) ModelPerformanceSeriesFor(ctx context.Context, scope UsageScope,
 		COALESCE(SUM(CASE WHEN `+tokensQualify+` THEN tokens_in ELSE 0 END),0),
 		COALESCE(SUM(CASE WHEN `+tokensQualify+` THEN tokens_cached ELSE 0 END),0),
 		COALESCE(SUM(CASE WHEN `+tokensQualify+` AND (tokens_cached > 0 OR tokens_cache_write_5m > 0 OR tokens_cache_write_1h > 0) THEN 1 ELSE 0 END),0)
-		FROM (SELECT *, `+idxExpr.String()+` AS b FROM usage_event WHERE `+clause+modelClause+` AND model_id <> '' AND error_code NOT LIKE 'policy.%') e
-		WHERE b >= 0 GROUP BY model_id, b`, append(idxArgs, args...)...)
+		FROM (SELECT *, `+ranModelID+` AS ran_id, `+ranModelName+` AS ran_name, `+idxExpr.String()+` AS b FROM usage_event WHERE `+clause+modelClause+` AND model_id <> '' AND error_code NOT LIKE 'policy.%') e
+		WHERE b >= 0 GROUP BY ran_id, b`, append(idxArgs, args...)...)
 	if err != nil {
 		return ModelPerformanceSeries{}, fmt.Errorf("model performance: %w", err)
 	}

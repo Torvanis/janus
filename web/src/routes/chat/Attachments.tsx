@@ -13,7 +13,8 @@ import { uploadChatAttachment, type ChatAttachment } from './upload';
 export type { ChatAttachment } from './upload';
 
 /** File types the picker offers (the server checks contents regardless). */
-export const ATTACH_ACCEPT = [
+const SOUND_ACCEPT = ['audio/*', '.mp3', '.wav', '.m4a', '.ogg', '.flac', '.aac', '.opus'];
+const ACCEPT = [
   'image/png',
   'image/jpeg',
   'image/gif',
@@ -64,12 +65,21 @@ export const ATTACH_ACCEPT = [
   '.sh',
   '.toml',
   '.ini',
-].join(',');
+];
+export const ATTACH_ACCEPT = ACCEPT.join(',');
+/** The same without sound, while nothing can hear it or turn it into text. */
+export const ATTACH_ACCEPT_NO_SOUND = ACCEPT.filter((a) => !SOUND_ACCEPT.includes(a)).join(',');
+
+export function isSound(f: File): boolean {
+  return f.type.startsWith('audio/') || (f.type === '' && /\.(mp3|wav|m4a|ogg|flac|aac|opus)$/i.test(f.name));
+}
 
 export const MAX_ATTACHMENTS = 10;
 
 export interface PendingAttachment {
   key: string;
+  /** The chat whose message box the file was added to. */
+  scope: string;
   name: string;
   size: number;
   isImage: boolean;
@@ -96,11 +106,18 @@ function revoke(url: string | undefined): void {
 
 let seq = 0;
 
-/** Composer attachment state: add files (upload immediately), remove, clear. */
-export function useComposerAttachments() {
-  const [items, setItems] = useState<PendingAttachment[]>([]);
-  const itemsRef = useRef(items);
-  itemsRef.current = items;
+/**
+ * Composer attachment state: add files (upload immediately), remove, clear.
+ * Files belong to the chat they were added in (`chat`), like its draft text:
+ * opening another chat never carries them along.
+ */
+export function useComposerAttachments(chat: string) {
+  const [all, setItems] = useState<PendingAttachment[]>([]);
+  const itemsRef = useRef(all);
+  itemsRef.current = all;
+  const chatRef = useRef(chat);
+  chatRef.current = chat;
+  const items = all.filter((it) => it.scope === chat);
 
   useEffect(
     () => () => {
@@ -111,10 +128,12 @@ export function useComposerAttachments() {
 
   const addFiles = useCallback((files: Iterable<File>) => {
     const list = Array.from(files);
-    const room = MAX_ATTACHMENTS - itemsRef.current.length;
+    const scope = chatRef.current;
+    const room = MAX_ATTACHMENTS - itemsRef.current.filter((it) => it.scope === scope).length;
     const accepted = list.slice(0, Math.max(0, room));
     const fresh: PendingAttachment[] = accepted.map((f) => ({
       key: `att-${++seq}`,
+      scope,
       name: f.name || 'pasted image',
       size: f.size,
       isImage: f.type.startsWith('image/'),
@@ -123,6 +142,7 @@ export function useComposerAttachments() {
     }));
     const over: PendingAttachment[] = list.slice(accepted.length).map((f) => ({
       key: `att-${++seq}`,
+      scope,
       name: f.name || 'file',
       size: f.size,
       isImage: false,
@@ -163,10 +183,12 @@ export function useComposerAttachments() {
     if (it.attachment) void api.del(`/api/v1/chat/attachments/${it.attachment.id}`).catch(() => undefined);
   }, []);
 
-  /** Forget the chips after a send (the files now belong to the message). */
-  const clear = useCallback(() => {
-    for (const it of itemsRef.current) revoke(it.previewUrl);
-    setItems([]);
+  /** Forget the chips of the files that were sent: they belong to the message now. A file added
+   * since, for the next message, stays. */
+  const clear = useCallback((chat: string, sent: string[]) => {
+    const goes = (it: PendingAttachment) => it.scope === chat && !!it.attachment && sent.includes(it.attachment.id);
+    for (const it of itemsRef.current) if (goes(it)) revoke(it.previewUrl);
+    setItems((prev) => prev.filter((it) => !goes(it)));
   }, []);
 
   const ready = items.filter((it) => it.status === 'ready' && it.attachment);

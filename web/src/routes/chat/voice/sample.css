@@ -1,0 +1,96 @@
+/* The play button next to a choice of voice (SampleButton.tsx). */
+.voice-sample {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  min-width: 0;
+}
+.voice-sample-row {
+  display: flex;
+  align-items: flex-start;
+  gap: 8px;
+}
+.voice-sample-field {
+  flex: 1;
+  min-width: 0;
+}
+.voice-sample-field > .input,
+.voice-sample-field > .select {
+  width: 100%;
+}
+/* As tall as the field it belongs to. */
+.voice-sample-button.icon-btn {
+  flex: none;
+  width: 40px;
+  height: 40px;
+  border-color: var(--janus-color-border-default);
+}
+.chat-tray .voice-sample-button {
+  margin-top: 4px;
+}
+.voice-sample-button[data-state='playing'] {
+  color: var(--janus-color-text-primary);
+  background: var(--janus-state-hover);
+}
+.voice-sample-button[data-state='loading']::after {
+  content: '';
+  position: absolute;
+  inset: 5px;
+  border: 2px solid var(--janus-color-border-default);
+  border-top-color: currentColor;
+  border-radius: 50%;
+  animation: voice-sample-wait 0.9s linear infinite;
+}
+.voice-sample-error {
+  margin: 0;
+  font-size: var(--janus-text-xs);
+  color: var(--janus-color-danger-fg);
+}
+/* The speaker button under a reply (ReadAloud.tsx). */
+.chat-read {
+  position: relative;
+}
+.chat-read[data-state='loading'],
+.chat-read[data-state='playing'] {
+  color: var(--janus-color-text-primary);
+}
+.chat-read[data-state='playing'] {
+  background: var(--janus-state-hover);
+}
+.chat-read[data-state='loading']::after {
+  content: '';
+  position: absolute;
+  top: 50%;
+  left: 50%;
+  width: 24px;
+  height: 24px;
+  margin: -12px 0 0 -12px;
+  box-sizing: border-box;
+  border: 2px solid var(--janus-color-border-default);
+  border-top-color: currentColor;
+  border-radius: 50%;
+  animation: voice-sample-wait 0.9s linear infinite;
+}
+/* A row of its own under the buttons, whatever is beside them. */
+.chat-read-error {
+  order: 1;
+  flex-basis: 100%;
+  margin: 2px 0 0 6px;
+  font-size: var(--janus-text-xs);
+  color: var(--janus-color-danger-fg);
+}
+/* The buttons of a reply that is read stay in sight: one of them stops it. */
+.chat-msg .chat-msg-footer:has(.chat-read:not([data-state='idle'])) {
+  opacity: 1;
+}
+@keyframes voice-sample-wait {
+  to {
+    transform: rotate(360deg);
+  }
+}
+@media (prefers-reduced-motion: reduce) {
+  .chat-read[data-state='loading']::after,
+  .voice-sample-button[data-state='loading']::after {
+    animation-duration: 4s;
+  }
+}

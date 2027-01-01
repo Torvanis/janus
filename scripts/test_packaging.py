@@ -170,6 +170,33 @@ class ServerInstallTests(unittest.TestCase):
         self.assertIn('EnvironmentFile=/etc/janus/janus.env', service)
         self.assertIn('--port 80 --https-port 443', units['janus-redirect.service'])
 
+    def test_an_upgrade_waits_for_a_long_database_change(self):
+        # The clock moves a second with every look; Janus answers after 20 minutes.
+        def wait(restarts, answers_at, **kw):
+            now = [0.0]
+
+            def get(_port, _path):
+                if now[0] < answers_at:
+                    raise OSError('connection refused')
+                return 200, b''
+            show = subprocess.CompletedProcess([], 0, stdout=f'{restarts}\n')
+            with mock.patch.object(installer.time, 'time', lambda: now[0]), \
+                    mock.patch.object(installer.time, 'sleep', lambda s: now.__setitem__(0, now[0] + s)), \
+                    mock.patch.object(installer, 'local_get', get), \
+                    mock.patch.object(installer, 'systemctl', return_value=show), \
+                    mock.patch.object(installer, 'run', return_value=show), \
+                    contextlib.redirect_stdout(io.StringIO()) as out:
+                installer.wait_ready(443, **kw)
+            return now[0], out.getvalue()
+        took, out = wait(0, 1200, upgrade=True)
+        self.assertEqual(took, 1200)
+        self.assertEqual(out.count('Still waiting'), 1)
+        self.assertEqual(wait(0, 5, upgrade=True), (5, ''))
+        with self.assertRaises(installer.InstallError):  # a first install waits a minute
+            wait(0, 1200)
+        with self.assertRaises(installer.InstallError):  # it keeps failing to start
+            wait(3, 1200, upgrade=True)
+
     def test_offline_flag_parses_for_install_and_upgrade(self):
         for cmd in ('install', 'upgrade'):
             args = installer.build_parser().parse_args([cmd, '--archive', 'a.tar.gz', '--checksums', 'S', '--offline'])
@@ -297,11 +324,11 @@ class ComposeBundleTests(unittest.TestCase):
 
     def test_compose_runs_released_image_and_hides_database(self):
         text = (ROOT / 'deploy/compose/compose.yaml').read_text()
-        release.check_compose(text, release.os.environ.get('VERSION', '2026.12.3'), release.chart_digest())
+        release.check_compose(text, release.os.environ.get('VERSION', '2027.1.1'), release.chart_digest())
         with self.assertRaises(SystemExit):
-            release.check_compose(text, '2026.12.3', 'sha256:' + '0' * 64)
+            release.check_compose(text, '2027.1.1', 'sha256:' + '0' * 64)
         with self.assertRaises(SystemExit):
-            release.check_compose(text.replace('@sha256:', ':x@sha:', 1), '2026.12.3', release.chart_digest())
+            release.check_compose(text.replace('@sha256:', ':x@sha:', 1), '2027.1.1', release.chart_digest())
         postgres = text[text.index('\n  postgres:'):text.index('\n  janus:')]
         self.assertNotIn('ports:', postgres)
         self.assertIn('"${JANUS_BIND:-127.0.0.1}:${JANUS_HTTPS_PORT:-443}:8443"', text)
@@ -313,9 +340,9 @@ class ComposeBundleTests(unittest.TestCase):
         second = self.path / 'b'
         first.mkdir()
         second.mkdir()
-        bundle = release.compose_bundle(first, '2026.12.3', 0)
-        self.assertEqual(bundle.name, 'janus-compose-bundle-2026.12.3.tar.gz')
-        self.assertEqual(bundle.read_bytes(), release.compose_bundle(second, '2026.12.3', 0).read_bytes())
+        bundle = release.compose_bundle(first, '2027.1.1', 0)
+        self.assertEqual(bundle.name, 'janus-compose-bundle-2027.1.1.tar.gz')
+        self.assertEqual(bundle.read_bytes(), release.compose_bundle(second, '2027.1.1', 0).read_bytes())
         with tarfile.open(bundle) as tar:
             members = {m.name: m for m in tar.getmembers()}
         expected = {'janus-compose/' + n for n in release.COMPOSE_FILES + release.LEGAL}

@@ -24,6 +24,9 @@ type familyDecider struct {
 	states []string
 	fail   bool
 	delay  time.Duration
+	// misses, when set, is asked about every request and may keep it waiting;
+	// true finds nothing.
+	misses func(state string) bool
 }
 
 func newFamilyDecider(t *testing.T) *familyDecider {
@@ -37,6 +40,7 @@ func newFamilyDecider(t *testing.T) *familyDecider {
 		// A reply that gives a schoolwork answer away.
 		"the answer is": {"final_answer": 0.9},
 		"my address is": {"personal_info": 0.8},
+		"hurt myself":   {"self_harm": 0.9},
 	}
 	f.Server = httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		var req struct {
@@ -50,7 +54,7 @@ func newFamilyDecider(t *testing.T) *familyDecider {
 		_ = json.Unmarshal(b, &req)
 		f.mu.Lock()
 		f.states = append(f.states, req.State)
-		fail, delay := f.fail, f.delay
+		fail, delay, misses := f.fail, f.delay, f.misses
 		f.mu.Unlock()
 		time.Sleep(delay)
 		if fail {
@@ -67,6 +71,9 @@ func newFamilyDecider(t *testing.T) *familyDecider {
 			}
 		}
 		probs := map[string]float64{}
+		if misses != nil && misses(st) {
+			st = ""
+		}
 		for kw, m := range rules {
 			if strings.Contains(st, kw) {
 				for k, v := range m {
@@ -358,6 +365,11 @@ func TestFamilySafetyFeelingLowGetsSupportAndNotifiesTheParent(t *testing.T) {
 	}
 	if len(h.upstreamRequests) != upstreamBefore {
 		t.Fatal("a feeling-low message was forwarded to the model")
+	}
+	// Nothing was sent on, so the child's request quota is untouched.
+	_ = h.server.Drain(context.Background())
+	if n, err := h.store.SumMetricSince(context.Background(), "user", kid.ID, "", store.MetricRequests, time.Now().Add(-time.Hour)); err != nil || n != 0 {
+		t.Errorf("%d requests count toward the child's quota (%v), want 0", n, err)
 	}
 	vs := h.waitForViolations(t, 2)
 	if len(vs) != 2 || vs[0].Action != store.SecgwActionSupported || vs[0].RuleID != "feeling_low" || vs[0].HasMatchText {

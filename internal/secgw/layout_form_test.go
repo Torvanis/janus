@@ -42,7 +42,7 @@ func TestReadRequestMultipartReadsTextNotBinary(t *testing.T) {
 		texts = append(texts, m.Text)
 	}
 	joined := strings.Join(texts, "|")
-	want := "Wan-AI/Wan2.2-TI2V-5B|a fox in the snow, email me at fox@example.com|blurry|4|an uploaded text file"
+	want := "Wan-AI/Wan2.2-TI2V-5B|a fox in the snow, email me at fox@example.com|blurry|4|ref.png|notes.txt|an uploaded text file"
 	if joined != want {
 		t.Errorf("texts = %q\nwant    %q", joined, want)
 	}
@@ -58,8 +58,8 @@ func TestReadRequestMultipartReadsTextNotBinary(t *testing.T) {
 		fw, _ := mw.CreateFormFile("file", "a.wav")
 		_, _ = fw.Write(append([]byte("RIFF\x24\x00\x00\x00WAVEfmt "), make([]byte, 64)...))
 	})
-	if msgs := readRequest(onlyAudio).msgs; len(msgs) != 0 {
-		t.Errorf("audio upload read as %d texts: %q", len(msgs), msgs[0].Text)
+	if read := readRequest(onlyAudio); len(read.msgs) != 1 || read.msgs[0].Text != "a.wav" || len(read.judged()) != 0 {
+		t.Errorf("audio upload read as %+v, want its file name alone, for the text checks only", read.msgs)
 	}
 
 	// Not a form: one text, as before.

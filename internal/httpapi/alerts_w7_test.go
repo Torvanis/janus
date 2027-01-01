@@ -27,7 +27,7 @@ func TestPoolMemberEjectionAlertsAdminsOnce(t *testing.T) {
 			t.Fatalf("request %d: %d", i, rec.Code)
 		}
 	}
-	h.server.pending.Wait()
+	h.server.pending.Wait(context.Background())
 	// Another replica ejecting the same member must not alert again.
 	other := h.replica()
 	m, _ := h.store.ModelByID(context.Background(), mm.Pool.Members[0].ModelID)

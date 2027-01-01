@@ -3,6 +3,7 @@ package httpapi
 import (
 	"context"
 	"net/http"
+	"slices"
 	"strings"
 	"sync/atomic"
 	"time"
@@ -120,13 +121,20 @@ func (s *Server) chatPlanNaming(ctx context.Context, c *store.ChatConversation, 
 			if firstA == "" {
 				firstA = text
 			}
-			lastModel = m.ModelName
+			if v := s.chatDecodeSpoken(m.SpokenEnc); v == nil || !v.Voice {
+				lastModel = m.ModelName // a voice model writes no titles
+			}
 		}
 	}
 	if firstQ == "" || lastModel == "" {
 		return chatNamingPlan{}, false
 	}
-	if c.Title != chatTitle(firstQ) {
+	// The title is a first message's wording (any first message: editing it
+	// starts another branch and keeps the title), or somebody chose it.
+	untouched := slices.ContainsFunc(msgs, func(m *store.ChatMessage) bool {
+		return m.Role == store.ChatRoleUser && m.ParentID == "" && c.Title == chatTitle(s.chatDecrypt(m.ContentEnc))
+	})
+	if !untouched && c.Title != chatTitle(firstQ) {
 		return chatNamingPlan{}, false // a person (or an older Janus) named it
 	}
 	if mode == store.ChatNamingSameModel || chosen == lastModel {

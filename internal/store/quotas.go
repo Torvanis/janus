@@ -298,6 +298,154 @@ func (s *Store) SetLedger(ctx context.Context, quotaID string, windowStart time.
 			updated_at = excluded.updated_at`, quotaID, ws, value, now)
 }
 
+// LedgerAdd is what one usage event adds to one quota counter. Set on
+// UsageEvent.Ledger, it is written in the event's own transaction: the
+// counter and the log then never disagree in any snapshot, which is what lets
+// ReconcileLedger correct a counter while requests are being recorded.
+type LedgerAdd struct {
+	QuotaID     string
+	WindowStart time.Time
+	Amount      int64
+	// Value is the counter after the write; valid only when Written, which
+	// is set once the transaction committed.
+	Value   int64
+	Written bool
+	// Counted marks a quota that has no counter row: its sum is read from the
+	// log, and the quota engine added this event to the sum it keeps when the
+	// write began. Nothing is written for it.
+	Counted bool
+}
+
+// addLedgers adds what events contribute to their quota counters, one row per
+// counter, in a fixed order so that concurrent writers cannot deadlock. It
+// returns a function that hands the new values back to the events; call it
+// after the transaction committed.
+func (s *Store) addLedgers(ctx context.Context, events ...*UsageEvent) (func(), error) {
+	type key struct{ quotaID, window string }
+	sums := map[key]int64{}
+	for _, e := range events {
+		for _, a := range e.Ledger {
+			if a.Counted {
+				continue
+			}
+			sums[key{a.QuotaID, FormatTime(a.WindowStart)}] += a.Amount
+		}
+	}
+	if len(sums) == 0 {
+		return func() {}, nil
+	}
+	keys := make([]key, 0, len(sums))
+	for k := range sums {
+		keys = append(keys, k)
+	}
+	sort.Slice(keys, func(i, j int) bool {
+		if keys[i].quotaID != keys[j].quotaID {
+			return keys[i].quotaID < keys[j].quotaID
+		}
+		return keys[i].window < keys[j].window
+	})
+	values := make(map[key]int64, len(keys))
+	now := FormatTime(nowUTC())
+	const chunk = 500
+	for start := 0; start < len(keys); start += chunk {
+		part := keys[start:min(start+chunk, len(keys))]
+		rows := make([]string, len(part))
+		args := make([]any, 0, 4*len(part))
+		for i, k := range part {
+			rows[i] = "(?,?,?,?)"
+			args = append(args, k.quotaID, k.window, sums[k], now)
+		}
+		res, err := s.query(ctx, `INSERT INTO quota_ledger (quota_id, window_start, current_value, updated_at) VALUES `+strings.Join(rows, ",")+`
+			ON CONFLICT (quota_id, window_start) DO UPDATE SET
+				current_value = quota_ledger.current_value + excluded.current_value,
+				updated_at = excluded.updated_at
+			RETURNING quota_id, window_start, current_value`, args...)
+		if err != nil {
+			return nil, fmt.Errorf("upsert quota ledger: %w", err)
+		}
+		for res.Next() {
+			var k key
+			var v int64
+			if err := res.Scan(&k.quotaID, &k.window, &v); err != nil {
+				_ = res.Close()
+				return nil, fmt.Errorf("upsert quota ledger: %w", err)
+			}
+			values[k] = v
+		}
+		err = res.Err()
+		_ = res.Close()
+		if err != nil {
+			return nil, fmt.Errorf("upsert quota ledger: %w", err)
+		}
+	}
+	return func() {
+		for _, e := range events {
+			for i := range e.Ledger {
+				a := &e.Ledger[i]
+				if a.Counted {
+					continue
+				}
+				a.Value, a.Written = values[key{a.QuotaID, FormatTime(a.WindowStart)}], true
+			}
+		}
+	}, nil
+}
+
+// ReconcileLedger brings a user's or service token's calendar counter in line
+// with the usage log and returns its value. It adds the difference instead of
+// writing a total: a request recorded meanwhile is in the log and in the
+// counter alike, so it changes neither the difference nor the result, and no
+// lock is held on the counter while the log is summed. Replicas correcting
+// the same counter take turns.
+//
+// Once the retention job has deleted part of the window the log is no longer
+// the truth, and the counter is never lowered to match it.
+func (s *Store) ReconcileLedger(ctx context.Context, q *Quota, windowStart time.Time) (int64, error) {
+	value, drift, err := s.ledgerDrift(ctx, q, windowStart)
+	if err != nil || drift == 0 {
+		return value, err
+	}
+	err = s.writeTx(ctx, func(tx *Store) error {
+		if tx.dialect == DialectPostgres {
+			if err := tx.exec(ctx, `SELECT pg_advisory_xact_lock(hashtext(?))`, "janus.quota_ledger|"+q.ID); err != nil {
+				return err
+			}
+		}
+		// Another replica may have corrected it while this one waited.
+		var err error
+		if value, drift, err = tx.ledgerDrift(ctx, q, windowStart); err != nil || drift == 0 {
+			return err
+		}
+		value, err = tx.AddLedger(ctx, q.ID, windowStart, drift)
+		return err
+	})
+	if err != nil {
+		return 0, fmt.Errorf("reconcile quota %s: %w", q.ID, err)
+	}
+	return value, nil
+}
+
+// ledgerDrift reads a counter and how far the usage log is ahead of it. One
+// statement reads both, so they come from the same snapshot.
+func (s *Store) ledgerDrift(ctx context.Context, q *Quota, windowStart time.Time) (value, drift int64, err error) {
+	sum, sumArgs, err := s.metricSumSQL(ctx, q.SubjectType, q.SubjectID, q.ModelID, q.Metric, windowStart)
+	if err != nil {
+		return 0, 0, err
+	}
+	args := append([]any{q.ID, FormatTime(windowStart)}, sumArgs...)
+	var logged int64
+	var retentionBefore string
+	if err := s.queryRow(ctx, `SELECT COALESCE((SELECT current_value FROM quota_ledger WHERE quota_id = ? AND window_start = ?), 0),
+		(`+sum+`), COALESCE((SELECT started_at FROM reporting_coverage WHERE key = 'retention_before'), '')`, args...).Scan(&value, &logged, &retentionBefore); err != nil {
+		return 0, 0, fmt.Errorf("compare quota ledger with the usage log: %w", err)
+	}
+	drift = logged - value
+	if drift < 0 && retentionBefore != "" && windowStart.Before(ParseTime(retentionBefore)) {
+		drift = 0
+	}
+	return value, drift, nil
+}
+
 // MarkThresholdNotified records that an alert fired, returning false when it had
 // already fired for this window so alerts are never duplicated.
 func (s *Store) MarkThresholdNotified(ctx context.Context, quotaID string, windowStart time.Time, threshold int) (bool, error) {

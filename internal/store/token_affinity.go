@@ -12,12 +12,41 @@ import (
 // History reassignment is therefore visible on every replica immediately after
 // commit. CSV delimiters prevent partial-ID matches and count each event once.
 func (s *Store) SumTeamMetricSince(ctx context.Context, teamID, modelID, metric string, since time.Time) (int64, error) {
+	query, args, err := teamMetricSumSQL(teamID, modelID, metric, since)
+	if err != nil || query == "" {
+		return 0, err
+	}
+	// Read coverage and usage in one statement so a concurrent purge cannot
+	// pair a pre-purge watermark with a post-purge (incomplete) aggregate.
+	query = `SELECT (` + query + `), COALESCE((SELECT started_at FROM reporting_coverage WHERE key='retention_before'), '')`
+	var total int64
+	var retentionBefore string
+	if err := s.queryRow(ctx, query, args...).Scan(&total, &retentionBefore); err != nil {
+		return 0, fmt.Errorf("sum team quota metric: %w", err)
+	}
+	if err := teamUsageCovered(teamID, since, retentionBefore); err != nil {
+		return 0, err
+	}
+	return total, nil
+}
+
+// teamUsageCovered refuses a team's sum over a window that the retention job
+// has deleted a part of.
+func teamUsageCovered(teamID string, since time.Time, retentionBefore string) error {
+	if retentionBefore != "" && since.Before(ParseTime(retentionBefore)) {
+		return fmt.Errorf("missing quota usage coverage: team %q window starts at %s before retention_before %s; purged usage cannot be restored by raising retention", teamID, FormatTime(since), retentionBefore)
+	}
+	return nil
+}
+
+// teamMetricSumSQL is SumTeamMetricSince's statement; "" without a team.
+func teamMetricSumSQL(teamID, modelID, metric string, since time.Time) (string, []any, error) {
 	expr, mediaKind, ok := quotaMetricSQL(metric)
 	if !ok {
-		return 0, fmt.Errorf("unsupported quota metric %q", metric)
+		return "", nil, fmt.Errorf("unsupported quota metric %q", metric)
 	}
 	if teamID == "" {
-		return 0, nil
+		return "", nil, nil
 	}
 	query := `SELECT ` + expr + ` FROM usage_event WHERE created_at>=? AND (',' || team_ids || ',') LIKE ? ESCAPE '!'`
 	pattern := strings.NewReplacer("!", "!!", "%", "!%", "_", "!_").Replace(teamID)
@@ -30,18 +59,7 @@ func (s *Store) SumTeamMetricSince(ctx context.Context, teamID, modelID, metric 
 		query += ` AND (model_id=? OR managed_model_id=? OR served_managed_model_id=?)`
 		args = append(args, modelID, modelID, modelID)
 	}
-	// Read coverage and usage in one statement so a concurrent purge cannot
-	// pair a pre-purge watermark with a post-purge (incomplete) aggregate.
-	query = `SELECT (` + query + `), COALESCE((SELECT started_at FROM reporting_coverage WHERE key='retention_before'), '')`
-	var total int64
-	var retentionBefore string
-	if err := s.queryRow(ctx, query, args...).Scan(&total, &retentionBefore); err != nil {
-		return 0, fmt.Errorf("sum team quota metric: %w", err)
-	}
-	if retentionBefore != "" && since.Before(ParseTime(retentionBefore)) {
-		return 0, fmt.Errorf("missing quota usage coverage: team %q window starts at %s before retention_before %s; purged usage cannot be restored by raising retention", teamID, FormatTime(since), retentionBefore)
-	}
-	return total, nil
+	return query, args, nil
 }
 
 // ChangeTokenTeam changes an existing credential without rotating its secret.
@@ -102,9 +120,14 @@ func (s *Store) ChangeTokenTeam(ctx context.Context, tokenID, ownerID, teamID st
 				if err := tx.rebuildRollupToken(ctx, tokenID); err != nil {
 					return err
 				}
-				if err := tx.retagCubeToken(ctx, tokenID, teamID); err != nil {
+				if err := tx.markUsageRewritten(ctx); err != nil {
 					return err
 				}
+			}
+			// Report summaries outlive the request rows: they move even when
+			// no request row did.
+			if err := tx.retagCubeToken(ctx, tokenID, teamID); err != nil {
+				return err
 			}
 		}
 		oldValue, _ := json.Marshal(map[string]any{"team_id": oldTeam})

@@ -359,24 +359,29 @@ export function ManagedModelsPage(): ReactNode {
         </AsyncSection>
       </section>
 
-      <ManagedModelDialog
-        open={createOpen}
-        model={null}
-        onClose={() => setCreateOpen(false)}
-        onSaved={() => {
-          setCreateOpen(false);
-          void queryClient.invalidateQueries({ queryKey: ['admin', 'managed-models'] });
-        }}
-      />
-      <ManagedModelDialog
-        open={Boolean(editing)}
-        model={editing}
-        onClose={() => setEditing(null)}
-        onSaved={() => {
-          setEditing(null);
-          void queryClient.invalidateQueries({ queryKey: ['admin', 'managed-models'] });
-        }}
-      />
+      {/* Mounted only while open, one per alias: what was typed for one and
+          canceled must never be saved onto the next. */}
+      {createOpen ? (
+        <ManagedModelDialog
+          model={null}
+          onClose={() => setCreateOpen(false)}
+          onSaved={() => {
+            setCreateOpen(false);
+            void queryClient.invalidateQueries({ queryKey: ['admin', 'managed-models'] });
+          }}
+        />
+      ) : null}
+      {editing ? (
+        <ManagedModelDialog
+          key={editing.id}
+          model={editing}
+          onClose={() => setEditing(null)}
+          onSaved={() => {
+            setEditing(null);
+            void queryClient.invalidateQueries({ queryKey: ['admin', 'managed-models'] });
+          }}
+        />
+      ) : null}
 
       <ConfirmDialog
         open={Boolean(toggling)}
@@ -415,12 +420,10 @@ export function ManagedModelsPage(): ReactNode {
 }
 
 function ManagedModelDialog({
-  open,
   model,
   onClose,
   onSaved,
 }: {
-  open: boolean;
   model: ManagedModelRow | null;
   onClose: () => void;
   onSaved: () => void;
@@ -429,8 +432,8 @@ function ManagedModelDialog({
   const poolsLicensed = useLicensed('load_balancing');
   const toast = useToast();
   const editing = Boolean(model);
-  const [name, setName] = useState('');
-  const [description, setDescription] = useState('');
+  const [name, setName] = useState(model?.name ?? '');
+  const [description, setDescription] = useState(model?.description ?? '');
   const [targetId, setTargetId] = useState('');
   const [fallbackId, setFallbackId] = useState<string | null>(null);
   const [triggers, setTriggers] = useState<FallbackTrigger[] | null>(null);
@@ -442,7 +445,6 @@ function ManagedModelDialog({
   const models = useQuery({
     queryKey: ['admin', 'models', 'for-managed'],
     queryFn: () => api.get<{ models: Model[] }>('/api/v1/admin/models'),
-    enabled: open,
   });
   // Only enabled models can be a target — pointing an alias at a disabled
   // model would create a broken alias on purpose.
@@ -457,7 +459,6 @@ function ManagedModelDialog({
     [models.data],
   );
 
-  const effectiveName = editing ? ((name || model?.name) ?? '') : name;
   const storedPool = model?.pool;
   const wasBalanced = Boolean(
     storedPool && (storedPool.members.filter((m) => m.enabled).length > 1 || storedPool.policy !== 'failover'),
@@ -507,8 +508,8 @@ function ManagedModelDialog({
     mutationFn: () =>
       editing
         ? api.patch(`/api/v1/admin/managed-models/${model?.id}`, {
-            name: effectiveName,
-            description: description || model?.description || '',
+            name,
+            description,
             // A pool edit carries the whole member list; a classic alias
             // still repoints through target_model_id.
             ...(poolDraft && (pooled || wasBalanced) ? { pool: poolDraft } : { target_model_id: effectiveTarget }),
@@ -525,12 +526,6 @@ function ManagedModelDialog({
           }),
     onSuccess: () => {
       toast(editing ? t('adminManagedModels.updatedToast') : t('adminManagedModels.createdToast'));
-      setName('');
-      setDescription('');
-      setTargetId('');
-      setFallbackId(null);
-      setTriggers(null);
-      setPoolDraft(null);
       onSaved();
     },
     onError: (error: Error) => toast(error.message, 'danger'),
@@ -538,7 +533,7 @@ function ManagedModelDialog({
 
   const triggersMissing = Boolean(effectiveFallback) && effectiveTriggers.length === 0;
   const poolNeedsLicense = pooled && isLoadBalanced(pool) && !poolsLicensed && !wasBalanced;
-  const valid = Boolean(effectiveName.trim()) && Boolean(effectiveTarget) && !triggersMissing && !poolNeedsLicense;
+  const valid = Boolean(name.trim()) && Boolean(effectiveTarget) && !triggersMissing && !poolNeedsLicense;
 
   const submit = () => {
     if (!valid) return;
@@ -551,12 +546,10 @@ function ManagedModelDialog({
     save.mutate();
   };
 
-  if (!open) return null;
-
   return (
     <>
       <Drawer
-        open={open}
+        open
         wide
         onClose={onClose}
         title={editing ? t('adminManagedModels.editTitle', { name: model?.name ?? '' }) : t('adminManagedModels.createTitle')}
@@ -577,14 +570,10 @@ function ManagedModelDialog({
         }
       >
         <Field label={t('adminManagedModels.nameLabel')} required hint={t('adminManagedModels.nameHint')}>
-          <input className="input" defaultValue={model?.name ?? ''} onChange={(event) => setName(event.target.value)} />
+          <input className="input" value={name} onChange={(event) => setName(event.target.value)} />
         </Field>
         <Field label={t('adminManagedModels.descriptionLabel')} hint={t('adminManagedModels.descriptionHint')}>
-          <input
-            className="input"
-            defaultValue={model?.description ?? ''}
-            onChange={(event) => setDescription(event.target.value)}
-          />
+          <input className="input" value={description} onChange={(event) => setDescription(event.target.value)} />
         </Field>
         {pooled ? null : (
           <Field label={t('adminManagedModels.targetLabel')} required hint={t('adminManagedModels.targetHint')}>

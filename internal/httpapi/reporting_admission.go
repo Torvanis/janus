@@ -34,6 +34,25 @@ func stampReportingAdmission(e *store.UsageEvent, r *http.Request, localOnly boo
 		e.CostStatus = "disabled"
 	}
 }
+
+// settleReportingCost corrects the status stampReportingCost took from the
+// token rates, once the request is priced: images, seconds, characters and
+// songs have prices of their own. (A fee for hosted searches alone does not
+// make an unpriced model priced.)
+func settleReportingCost(e *store.UsageEvent, localOnly bool) {
+	if localOnly || e.SubscriptionID != "" {
+		return
+	}
+	switch {
+	case e.AccountingMode == usage.AccountingMeasuredUnpriced, e.AccountingMode == usage.AccountingUnmetered:
+		e.CostStatus = "unpriced"
+	case e.CostNano > 0 && (e.BilledLine != "" || e.CostStatus == "known_free"):
+		e.CostStatus = "priced"
+	}
+}
+
+// stampReportingCost sets the status from the model's token rates, before the
+// request is priced (settleReportingCost has the last word).
 func stampReportingCost(e *store.UsageEvent, rates usage.Rates, hasCard, localOnly bool) {
 	switch {
 	case localOnly:

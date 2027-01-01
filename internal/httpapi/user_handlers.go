@@ -7,7 +7,7 @@ import (
 	"errors"
 	"fmt"
 	"net/http"
-	"sort"
+	"slices"
 	"strconv"
 	"strings"
 	"time"
@@ -91,6 +91,7 @@ func (s *Server) handleMe(w http.ResponseWriter, r *http.Request) {
 		// Whether the Subscriptions page (personal vendor plans) is offered:
 		// the administrator's switch, and never in offline mode.
 		"personal_subscriptions": personalSubs,
+		"content_capture":        s.contentCaptureNotice(r.Context(), user),
 		// Whether the inspecting proxy is on, so the SPA offers the
 		// "Connect a subscription tool" page.
 		"inspect_proxy": s.inspectProxyOn(),
@@ -103,6 +104,9 @@ func (s *Server) handleMe(w http.ResponseWriter, r *http.Request) {
 		// Session limits in force, so the app can warn before an idle
 		// sign-out and send the person to the sign-in page when it happens.
 		"session": s.sessionInfo(r),
+		// This session was opened with a temporary or expired password: the
+		// app shows only the change-password page.
+		"password_change_required": SessionFrom(r.Context()).PasswordChangeRequired(),
 		// The password rules local accounts must meet (forms show them).
 		"password_policy": s.Store.SecurityPolicy(r.Context()).Passwords,
 	})
@@ -115,6 +119,8 @@ func (s *Server) handleUpdatePreferences(w http.ResponseWriter, r *http.Request)
 		Timezone string `json:"timezone"`
 		Locale   string `json:"locale"`
 	}
+	// Start from the stored values: a field the caller leaves out is kept.
+	body.Timezone, body.Locale = user.Timezone, user.Locale
 	if err := decodeJSON(r, &body); err != nil {
 		WriteError(w, r, err)
 		return
@@ -137,6 +143,7 @@ func (s *Server) handleRevokeSessions(w http.ResponseWriter, r *http.Request) {
 		WriteError(w, r, err)
 		return
 	}
+	s.authAudit(r, "sign_out_everywhere", user, "", store.AuditSuccess, nil)
 	WriteJSON(w, http.StatusOK, map[string]any{"revoked": true})
 }
 
@@ -392,9 +399,12 @@ func (s *Server) handleListModels(w http.ResponseWriter, r *http.Request) {
 		WriteError(w, r, err)
 		return
 	}
-	if err := s.attachModelActivity(r.Context(), catalog); err != nil {
-		WriteError(w, r, err)
-		return
+	// Chat asks every minute and does not show them.
+	if r.URL.Query().Get("activity") != "false" {
+		if err := s.attachModelActivity(r.Context(), catalog); err != nil {
+			WriteError(w, r, err)
+			return
+		}
 	}
 	// The same answer the proxy acts on, so Chat offers "Off" exactly
 	// where it will be honored.
@@ -449,8 +459,13 @@ func (s *Server) attachModelHealth(ctx context.Context, models []*store.Model) e
 	return nil
 }
 
-// modelPerfCacheTTL bounds how stale the catalog's 7-day figures may be.
-const modelPerfCacheTTL = time.Minute
+const (
+	// modelPerfCacheTTL bounds how stale a model's response figures may be.
+	modelPerfCacheTTL = time.Minute
+	// modelActivityCacheTTL is the same for the catalog's 7-day averages,
+	// which take a read of the last 14 days of the request log.
+	modelActivityCacheTTL = 10 * time.Minute
+)
 
 // attachModelActivity fills each catalog entry's 7-day jobs/day trend and
 // generation speed. Aliases show their current target's figures, because
@@ -459,7 +474,7 @@ func (s *Server) attachModelActivity(ctx context.Context, catalog GrantedCatalog
 	if len(catalog.Models) == 0 && len(catalog.Managed) == 0 {
 		return nil
 	}
-	stats, err := cachedRead(&s.perfCache, "model_activity", func() (map[string]store.ModelActivity, error) {
+	stats, err := cachedRead(&s.activityCache, "model_activity", func() (map[string]store.ModelActivity, error) {
 		return s.Store.ModelActivityStats(ctx, time.Now())
 	})
 	if err != nil {
@@ -585,6 +600,23 @@ type GrantedCatalog struct {
 // the upstream brings everything back. A request that names a hidden model
 // still fails exactly as before (upstream unavailable).
 func (s *Server) grantedCatalog(ctx context.Context, user *store.User, serviceToken *store.ServiceToken) (GrantedCatalog, error) {
+	l := lookupsFrom(ctx)
+	if l == nil || user == nil || serviceToken != nil {
+		return s.readGrantedCatalog(ctx, user, serviceToken)
+	}
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	if c, ok := l.catalogs[user.ID]; ok {
+		return c, nil
+	}
+	c, err := s.readGrantedCatalog(ctx, user, nil)
+	if err == nil {
+		l.catalogs[user.ID] = c
+	}
+	return c, err
+}
+
+func (s *Server) readGrantedCatalog(ctx context.Context, user *store.User, serviceToken *store.ServiceToken) (GrantedCatalog, error) {
 	subject := store.GrantSubject{}
 	if serviceToken != nil {
 		subject.ServiceTokenID = serviceToken.ID
@@ -623,7 +655,7 @@ func (s *Server) grantedCatalog(ctx context.Context, user *store.User, serviceTo
 	if err != nil {
 		return GrantedCatalog{}, err
 	}
-	liveTarget := s.liveManagedRule(ctx, managed, live)
+	liveTarget := s.managedRule(ctx, managed, live, (*store.ManagedModel).ServesLive)
 	for _, mm := range managed {
 		source, ok := granted[mm.ID]
 		if !ok || !mm.Servable || !liveTarget(mm) {
@@ -635,12 +667,14 @@ func (s *Server) grantedCatalog(ctx context.Context, user *store.User, serviceTo
 	return out, nil
 }
 
-// liveManagedRule returns the test grantedCatalog applies to each enabled
+// managedRule returns the test grantedCatalog applies to each enabled
 // managed model: can any of its targets serve, given which catalog models
-// are live? Everything is read from the lists already loaded (routers' route
+// are live? (Or, for Chat, which respond: serves is the rule for one alias or
+// pool.) Everything is read from the lists already loaded (routers' route
 // tables come through the revision-tagged config cache), so the catalog stays
 // a fixed number of queries whatever its size.
-func (s *Server) liveManagedRule(ctx context.Context, managed []*store.ManagedModel, live map[string]bool) func(*store.ManagedModel) bool {
+func (s *Server) managedRule(ctx context.Context, managed []*store.ManagedModel, live map[string]bool,
+	serves func(*store.ManagedModel, func(string) bool) bool) func(*store.ManagedModel) bool {
 	byID := make(map[string]*store.ManagedModel, len(managed))
 	for _, mm := range managed {
 		byID[mm.ID] = mm
@@ -648,7 +682,7 @@ func (s *Server) liveManagedRule(ctx context.Context, managed []*store.ManagedMo
 	isLive := func(id string) bool { return live[id] }
 	// aliasLive judges a non-router managed model (alias or pool).
 	aliasLive := func(mm *store.ManagedModel) bool {
-		return mm.Kind != store.ManagedKindRouter && mm.ServesLive(isLive)
+		return mm.Kind != store.ManagedKindRouter && serves(mm, isLive)
 	}
 	return func(mm *store.ManagedModel) bool {
 		if mm.Kind != store.ManagedKindRouter {
@@ -708,6 +742,7 @@ func (s *Server) requestFilter(r *http.Request, user *store.User) store.RequestF
 	// Security link to it). A request id names one request whenever it ran,
 	// so the time range does not apply.
 	f.RequestID = r.URL.Query().Get("request_id")
+	f.VoiceCallID = r.URL.Query().Get("voice_call_id")
 	if r.URL.Query().Get("range") != "" && f.RequestID == "" {
 		f.Start, f.End = start, end
 	}
@@ -874,17 +909,55 @@ func (s *Server) attachClassificationTags(ctx context.Context, events []*store.U
 // event is enriched with the owning user's identity for the admin log viewer.
 func (s *Server) handleListRequests(w http.ResponseWriter, r *http.Request) {
 	user := UserFrom(r.Context())
-	events, total, err := s.Store.ListRequests(r.Context(), s.requestFilter(r, user))
+	filter := s.requestFilter(r, user)
+	if v := r.URL.Query().Get("count_up_to"); v != "" {
+		n, err := strconv.Atoi(v)
+		if err != nil || n < 1 || n > 1_000_000 {
+			WriteError(w, r, ErrInvalidRequest("count_up_to must be a whole number from 1 to 1000000.").WithParam("count_up_to"))
+			return
+		}
+		filter.CountUpTo = n
+	}
+	events, total, err := s.Store.ListRequests(r.Context(), filter)
 	if err != nil {
 		WriteError(w, r, err)
 		return
+	}
+	more := filter.CountUpTo > 0 && total > filter.CountUpTo
+	if more {
+		total = filter.CountUpTo
 	}
 	if isAdminCrossUserRequestQuery(r, user) {
 		s.attachRequestOwners(r.Context(), events)
 		s.attachCaptureMarkers(r.Context(), events)
 		s.attachClassificationTags(r.Context(), events)
 	}
-	WriteJSON(w, http.StatusOK, map[string]any{"requests": events, "total_count": total})
+	out := map[string]any{"requests": events, "total_count": total, "total_is_more": more}
+	runs, err := s.ownClassifierCost(r, user, filter, events)
+	if err != nil {
+		WriteError(w, r, err)
+		return
+	}
+	if runs.Runs > 0 {
+		out["classifier_cost"] = runs
+	}
+	WriteJSON(w, http.StatusOK, out)
+}
+
+// ownClassifierCost puts on a page of a person's own request log what the
+// classifier runs of each request cost them, and returns the sum for the whole
+// log. All of it is empty unless the administrator chose, now or earlier, to
+// add the runs to the request. Administrators who look at the log of others
+// have the runs themselves.
+func (s *Server) ownClassifierCost(r *http.Request, user *store.User, f store.RequestFilter, events []*store.UsageEvent) (store.ChargedRuns, error) {
+	if s.Config.LocalOnly || f.IncludeInternal || isAdminCrossUserRequestQuery(r, user) {
+		return store.ChargedRuns{}, nil
+	}
+	runs, err := s.Store.ChargedRuns(r.Context(), f)
+	if err != nil || runs.Runs == 0 {
+		return runs, err
+	}
+	return runs, s.Store.AttachClassifierCost(r.Context(), f, events)
 }
 
 // handleRequestFacets lists the (kind, model) pairs with request counts in
@@ -929,6 +1002,14 @@ func (s *Server) handleExportRequests(w http.ResponseWriter, r *http.Request) {
 	if len(events) > exportCap {
 		events = events[:exportCap]
 	}
+	runs, err := s.ownClassifierCost(r, user, filter, nil)
+	for start := 0; err == nil && runs.Runs > 0 && start < len(events); start += pageSize {
+		err = s.Store.AttachClassifierCost(r.Context(), filter, events[start:min(start+pageSize, len(events))])
+	}
+	if err != nil {
+		WriteError(w, r, err)
+		return
+	}
 	w.Header().Set("Content-Type", "text/csv; charset=utf-8")
 	w.Header().Set("Content-Disposition", `attachment; filename="janus-requests.csv"`)
 	truncated := total > len(events)
@@ -959,6 +1040,11 @@ func (s *Server) handleExportRequests(w http.ResponseWriter, r *http.Request) {
 	if crossUser {
 		header = append([]string{"timestamp", "user_email", "user_name", "service_token"}, header[1:]...)
 	}
+	// Only where runs were added to requests: the export of everyone else
+	// keeps its columns.
+	if runs.Runs > 0 {
+		header = append(header, "classifier_cost_usd")
+	}
 	_ = cw.Write(header)
 	for _, e := range events {
 		row := []string{
@@ -970,6 +1056,17 @@ func (s *Server) handleExportRequests(w http.ResponseWriter, r *http.Request) {
 		if crossUser {
 			row = append([]string{row[0], csvSafe(e.UserEmail), csvSafe(e.UserName), csvSafe(e.ServiceTokenName)}, row[1:]...)
 		}
+		if runs.Runs > 0 {
+			row = append(row, exactUSD(e.ClassifierCostNano))
+		}
+		_ = cw.Write(row)
+	}
+	if runs.UnlistedRuns > 0 {
+		// The runs of no request in this file, so that it adds up to the
+		// dashboard.
+		row := make([]string, len(header))
+		row[slices.Index(header, "model")] = "(classifier runs without a request)"
+		row[slices.Index(header, "cost_usd")], row[len(row)-1] = exactUSD(0), exactUSD(runs.UnlistedCostNano)
 		_ = cw.Write(row)
 	}
 	if truncated {
@@ -996,7 +1093,7 @@ func (s *Server) handlePersonalDashboard(w http.ResponseWriter, r *http.Request)
 		series                    []store.TimePoint
 		recent                    []*store.UsageEvent
 	)
-	bucket, buckets := seriesShape(label)
+	bucket, buckets := seriesShape(label, start, end)
 	// Independent reads over the same range: run together so the page waits
 	// for the slowest one, not their sum.
 	err := parallel(
@@ -1027,6 +1124,10 @@ func (s *Server) handlePersonalDashboard(w http.ResponseWriter, r *http.Request)
 		return
 	}
 	byToken := byTk
+	if err := s.countChargedRuns(ctx, &totals, store.RequestFilter{UserID: user.ID, Start: start, End: end, Principal: store.PrincipalUsers}); err != nil {
+		WriteError(w, r, err)
+		return
+	}
 	WriteJSON(w, http.StatusOK, map[string]any{
 		"range": label, "start": start, "end": end,
 		"totals": totals, "per_model": byModel, "per_modality": byModality,
@@ -1034,8 +1135,23 @@ func (s *Server) handlePersonalDashboard(w http.ResponseWriter, r *http.Request)
 	})
 }
 
-func seriesShape(label string) (time.Duration, int) {
+// countChargedRuns leaves only the classifier runs people pay for in a
+// dashboard's count.
+func (s *Server) countChargedRuns(ctx context.Context, totals *store.Totals, f store.RequestFilter) error {
+	if totals.ClassifierRuns == 0 {
+		return nil
+	}
+	probes, err := s.Store.PlanProbes(ctx, f)
+	totals.ClassifierRuns = max(0, totals.ClassifierRuns-probes)
+	return err
+}
+
+// seriesShape is the chart's bucket width and count for a range. Together
+// they cover the range the totals use.
+func seriesShape(label string, start, end time.Time) (time.Duration, int) {
 	switch label {
+	case "custom":
+		return customSeriesShape(start, end)
 	case "week":
 		return time.Hour * 4, 42
 	case "month":
@@ -1045,6 +1161,27 @@ func seriesShape(label string) (time.Duration, int) {
 	default:
 		return time.Minute * 30, 48
 	}
+}
+
+// customSeriesShape covers [start, end] with the bucket width of the named
+// range nearest in length, wider when that would take more than 366 buckets.
+func customSeriesShape(start, end time.Time) (time.Duration, int) {
+	length := end.Sub(start)
+	if length <= 24*time.Hour {
+		return 30 * time.Minute, max(1, int((length+30*time.Minute-1)/(30*time.Minute)))
+	}
+	bucket := 24 * time.Hour
+	if length <= 7*24*time.Hour {
+		bucket = 4 * time.Hour
+	}
+	// Buckets of whole hours end on the hour after end (UsageSeries).
+	if hour := end.Truncate(time.Hour); !hour.Equal(end) {
+		length = hour.Add(time.Hour).Sub(start)
+	}
+	for length > 366*bucket {
+		bucket *= 2
+	}
+	return bucket, int((length + bucket - 1) / bucket)
 }
 
 func (s *Server) handleQuotaDashboard(w http.ResponseWriter, r *http.Request) {
@@ -1155,14 +1292,15 @@ func (s *Server) handleTeamDashboard(w http.ResponseWriter, r *http.Request) {
 		WriteError(w, r, err)
 		return
 	}
-	perMember, err := s.Store.BreakdownUsage(r.Context(), scope, "user", store.BreakdownMetricCost)
+	// Every member with usage: the page shows anyone missing as inactive.
+	perMember, err := s.Store.BreakdownUsageAll(r.Context(), scope, "user", store.BreakdownMetricCost)
 	if err != nil {
 		WriteError(w, r, err)
 		return
 	}
 	// The team's usage over the selected range, bucketed like the personal
 	// dashboard, so the team page can show a trend instead of totals alone.
-	bucket, buckets := seriesShape(label)
+	bucket, buckets := seriesShape(label, start, end)
 	series, err := s.Store.UsageSeries(r.Context(), scope, bucket, buckets)
 	if err != nil {
 		WriteError(w, r, err)
@@ -1178,6 +1316,10 @@ func (s *Server) handleTeamDashboard(w http.ResponseWriter, r *http.Request) {
 			}
 			perMember[i].Key = ""
 		}
+	}
+	if err := s.countChargedRuns(r.Context(), &totals, store.RequestFilter{TeamIDs: scope.TeamIDs, Start: start, End: end, Principal: scope.Principal}); err != nil {
+		WriteError(w, r, err)
+		return
 	}
 	WriteJSON(w, http.StatusOK, map[string]any{
 		"team": team, "teams": teams, "range": label, "totals": totals,
@@ -1266,29 +1408,28 @@ func (s *Server) handleGlobalDashboard(w http.ResponseWriter, r *http.Request) {
 	WriteJSON(w, http.StatusOK, payload)
 }
 
+// teamLeaderboard is the five teams with the most output, by the team
+// recorded on each request (as on the Overview and the Team page). A team
+// that is not listed is shown only to its members and administrators.
 func (s *Server) teamLeaderboard(r *http.Request, scope store.UsageScope) []store.Breakdown {
-	teams, err := s.Store.ListTeams(r.Context())
+	user := UserFrom(r.Context())
+	show := func(t *store.Team) bool { return t.Listed }
+	if user != nil && user.IsAdmin() {
+		show = nil
+	} else if user != nil {
+		mine := map[string]bool{}
+		teams, err := s.Store.TeamsForUser(r.Context(), user.ID)
+		if err != nil {
+			return nil
+		}
+		for _, t := range teams {
+			mine[t.ID] = true
+		}
+		show = func(t *store.Team) bool { return t.Listed || mine[t.ID] }
+	}
+	out, err := s.topTeams(r.Context(), scope, 5, show)
 	if err != nil {
 		return nil
-	}
-	out := []store.Breakdown{}
-	for _, t := range teams {
-		members, err := s.Store.TeamMemberIDs(r.Context(), t.ID)
-		if err != nil || len(members) == 0 {
-			continue
-		}
-		teamScope := scope
-		teamScope.UserIDs = members
-		totals, err := s.Store.AggregateUsage(r.Context(), teamScope)
-		if err != nil {
-			continue
-		}
-		out = append(out, store.Breakdown{Key: t.ID, Label: t.Name, Totals: totals})
-	}
-	// Teams rank by output-token volume, matching the top-users leaderboard.
-	sort.Slice(out, func(i, j int) bool { return out[i].Totals.TokensOut > out[j].Totals.TokensOut })
-	if len(out) > 5 {
-		out = out[:5]
 	}
 	return out
 }

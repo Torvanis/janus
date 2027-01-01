@@ -14,6 +14,7 @@ import (
 	"crypto/tls"
 	"errors"
 	"fmt"
+	"io"
 	"log/slog"
 	"net"
 	"os"
@@ -39,13 +40,15 @@ type Forwarder struct {
 	version  string
 	q        chan store.AuditEntry
 
+	// unsettled counts records accepted and not yet sent, failed or skipped.
+	unsettled             atomic.Int64
 	sent, dropped, failed atomic.Int64
 	lastErr               atomic.Value // string
 	lastErrAt             atomic.Value // time.Time
 	lastSentAt            atomic.Value // time.Time
 
 	mu   sync.Mutex
-	conn net.Conn
+	conn *watchedConn
 	key  string // the configuration conn was opened for
 }
 
@@ -79,16 +82,20 @@ func (f *Forwarder) Enqueue(e store.AuditEntry) {
 	if f == nil {
 		return
 	}
+	f.unsettled.Add(1)
 	select {
 	case f.q <- e:
 	default:
+		f.unsettled.Add(-1)
 		if f.dropped.Add(1)%1000 == 1 {
 			f.logger.Error("audit forwarding queue is full; records dropped", "dropped", f.dropped.Load())
 		}
 	}
 }
 
-// Run sends queued records until ctx ends.
+// Run sends queued records until ctx ends. Requests are still served, and
+// audited, for a while after the process is told to stop: call Flush once they
+// have finished, and only then end ctx.
 func (f *Forwarder) Run(ctx context.Context) {
 	backoff := time.Second
 	for {
@@ -99,26 +106,52 @@ func (f *Forwarder) Run(ctx context.Context) {
 		case e := <-f.q:
 			cfg := f.policy(ctx)
 			if !cfg.Enabled {
+				f.unsettled.Add(-1)
 				continue // forwarding is off: records stay only in the database
 			}
 			for attempt := 0; ; attempt++ {
 				err := f.send(ctx, cfg, e)
 				if err == nil {
 					backoff = time.Second
+					f.unsettled.Add(-1)
 					break
 				}
 				f.noteError(err)
 				if attempt >= 2 || ctx.Err() != nil {
 					f.failed.Add(1)
+					f.unsettled.Add(-1)
 					break
 				}
 				select {
 				case <-ctx.Done():
+					f.failed.Add(1)
+					f.unsettled.Add(-1)
 					return
 				case <-time.After(backoff):
 				}
 				backoff = min(backoff*2, 30*time.Second)
 			}
+		}
+	}
+}
+
+// Flush waits until every record accepted so far has been sent, or given up
+// after its attempts. When ctx ends first, the records left behind are counted
+// as dropped and logged; they are still in the database.
+func (f *Forwarder) Flush(ctx context.Context) {
+	if f == nil {
+		return
+	}
+	t := time.NewTicker(10 * time.Millisecond)
+	defer t.Stop()
+	for f.unsettled.Load() > 0 {
+		select {
+		case <-ctx.Done():
+			left := f.unsettled.Load()
+			f.dropped.Add(left)
+			f.logger.Error("audit records were not forwarded before the process stopped; they are in the Janus audit log", "records", left)
+			return
+		case <-t.C:
 		}
 	}
 }
@@ -178,6 +211,25 @@ func (f *Forwarder) closeConn() {
 	}
 }
 
+// watchedConn is a syslog connection that notices when the server closes it.
+// A syslog server never sends anything, so only a pending read shows the
+// close; the first write after it succeeds locally and is lost.
+type watchedConn struct {
+	net.Conn
+	closed atomic.Bool
+}
+
+func watch(c net.Conn, protocol string) *watchedConn {
+	w := &watchedConn{Conn: c}
+	if protocol != "udp" { // UDP has no connection to lose
+		go func() {
+			_, _ = io.Copy(io.Discard, c)
+			w.closed.Store(true)
+		}()
+	}
+	return w
+}
+
 func configKey(c store.SyslogPolicy) string {
 	return strings.Join([]string{c.Protocol, c.Address, c.ServerName, c.ClientCertFile, c.ClientKeyFile, strconv.FormatUint(truststore.Generation(), 10)}, "|")
 }
@@ -186,7 +238,7 @@ func (f *Forwarder) send(ctx context.Context, cfg store.SyslogPolicy, e store.Au
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	key := configKey(cfg)
-	if f.conn != nil && f.key != key {
+	if f.conn != nil && (f.key != key || f.conn.closed.Load()) {
 		_ = f.conn.Close()
 		f.conn = nil
 	}
@@ -195,7 +247,7 @@ func (f *Forwarder) send(ctx context.Context, cfg store.SyslogPolicy, e store.Au
 		if err != nil {
 			return err
 		}
-		f.conn, f.key = c, key
+		f.conn, f.key = watch(c, cfg.Protocol), key
 	}
 	_ = f.conn.SetWriteDeadline(time.Now().Add(10 * time.Second))
 	if _, err := f.conn.Write(frame(cfg, Format(cfg, f.hostname, f.version, e))); err != nil {

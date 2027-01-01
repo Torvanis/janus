@@ -1,6 +1,6 @@
 import { useEffect, useRef, useState, type ReactNode } from 'react';
-import { NavLink, useLocation, useNavigate } from 'react-router-dom';
-import { useQuery, useQueryClient } from '@tanstack/react-query';
+import { NavLink, useLocation } from 'react-router-dom';
+import { useQuery } from '@tanstack/react-query';
 import { Breadcrumb } from './Breadcrumb';
 import { api } from '../lib/api';
 import { resolveTheme, useAppearance, useMediaQuery } from '../lib/hooks';
@@ -9,13 +9,14 @@ import { IdleWatcher } from './IdleWatcher';
 import { AmbientCanvas, type AmbientSignal } from '../components/AmbientCanvas';
 import { Badge, Chevron } from '../components/ui';
 import { PageErrorBoundary } from '../components/PageErrorBoundary';
+import { CaptureNotice } from './CaptureNotice';
 import { LicenseBanner } from './LicenseBanner';
 import type { GlobalDashboard, Notification } from '../lib/types';
 import { t } from '../lib/i18n';
 import './shell.css';
 import { ActiveTeamSelector } from './ActiveTeamSelector';
 import { AppUpdateNotice, InstallOffer } from './InstallOffer';
-import { clearAppCaches } from '../lib/pwa';
+import { useSignOut } from './useSignOut';
 import { useKeyboardInset } from '../lib/useKeyboardInset';
 
 interface NavItem {
@@ -154,8 +155,6 @@ export function Shell({ children }: { children: ReactNode }): ReactNode {
   const primaryNav = primarySections.flatMap((section) => section.items);
   const appearance = useAppearance();
   const location = useLocation();
-  const navigate = useNavigate();
-  const queryClient = useQueryClient();
   const isMobile = useMediaQuery('(max-width: 767px)');
   const isRail = useMediaQuery('(min-width: 768px) and (max-width: 1023px)');
   const [drawerOpen, setDrawerOpen] = useState(false);
@@ -179,7 +178,9 @@ export function Shell({ children }: { children: ReactNode }): ReactNode {
       }
     };
     const onKeyDown = (event: KeyboardEvent) => {
-      if (event.key === 'Escape') setMenuOpen(false);
+      if (event.key !== 'Escape') return;
+      event.preventDefault(); // used here: it does not stop a chat reply too
+      setMenuOpen(false);
     };
     document.addEventListener('mousedown', onPointerDown);
     document.addEventListener('keydown', onKeyDown);
@@ -207,15 +208,7 @@ export function Shell({ children }: { children: ReactNode }): ReactNode {
   const signal = deriveSignal(pulse.data);
   const unread = notifications.data?.unread_count ?? 0;
 
-  const signOut = async () => {
-    try {
-      await api.post('/auth/logout');
-    } finally {
-      queryClient.clear();
-      void clearAppCaches();
-      navigate('/auth/signed-out?reason=manual', { replace: true });
-    }
-  };
+  const signOut = useSignOut();
 
   const showAdmin = me?.role === 'admin';
 
@@ -332,7 +325,7 @@ export function Shell({ children }: { children: ReactNode }): ReactNode {
                   <NavLink to="/docs" className="menu-item" role="menuitem">
                     {t('shell.navDocumentation')}
                   </NavLink>
-                  <button type="button" className="menu-item" role="menuitem" onClick={signOut}>
+                  <button type="button" className="menu-item" role="menuitem" onClick={() => void signOut()}>
                     {t('shell.signOut')}
                   </button>
                 </div>
@@ -343,6 +336,7 @@ export function Shell({ children }: { children: ReactNode }): ReactNode {
 
         <main id="main" className="shell-content">
           <LicenseBanner />
+          <CaptureNotice />
           <InstallOffer />
           <PageErrorBoundary>{children}</PageErrorBoundary>
         </main>

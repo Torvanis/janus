@@ -137,6 +137,7 @@ func (s *Server) buildClassificationPlan(ctx context.Context, settings store.Cla
 		TextScope: settings.TextScope, IncludeSystem: settings.IncludeSystemPrompt, MaxChars: settings.MaxChars,
 		Subcategories: settings.Subcategories,
 		Classifier:    upstream.Name + " / " + settings.Model,
+		ModelName:     settings.Model, UpstreamID: upstream.ID,
 	}
 	switch settings.Protocol {
 	case store.ClassificationProtocolSystemOne:
@@ -171,6 +172,7 @@ func (s *Server) buildClassificationPlan(ctx context.Context, settings store.Cla
 		// Price calls through the catalog row of this classifier, when
 		// there is one (its rate card, cost source and per-call fee).
 		if m != nil {
+			plan.ModelID, plan.ModelName = m.ID, m.PublicName()
 			plan.PriceNano = func(u classify.Usage, calls int) int64 {
 				cost, _ := s.decisionCost(context.Background(), m, decisionCallFromUsage(u, calls))
 				return cost
@@ -193,12 +195,17 @@ func (s *Server) buildClassificationPlan(ctx context.Context, settings store.Cla
 		up := adapter.Upstream{ID: upstream.ID, Name: upstream.Name, BaseURL: upstream.BaseURL, APIKey: apiKey, AdapterType: upstream.AdapterType}
 		plan.Backend = &classify.Chat{Model: modelName, Send: s.classifierChatSender(provider, up, modelName)}
 		if model != nil {
-			plan.PriceNano = func(u classify.Usage, _ int) int64 {
+			plan.ModelID, plan.ModelName = model.ID, model.PublicName()
+			plan.PriceNano = func(u classify.Usage, calls int) int64 {
+				if u.CostReported {
+					return u.Nano() // a provider's quote is the call's cost
+				}
 				rates := usage.Rates{InNano: model.RateInNano, OutNano: model.RateOutNano, CachedNano: model.RateCachedNano}
 				if card := s.cachedRateCard(context.Background(), model.ID); card.OK {
 					rates = usage.Rates{InNano: card.In, OutNano: card.Out, CachedNano: card.Cached}
 				}
-				return usage.ComputeCost(u.TokensIn, u.TokensOut, 0, rates)
+				requests, _, _ := s.modelRates(context.Background(), model).RequestPrice(int64(calls), model.BillingConditions)
+				return usage.ComputeCost(u.TokensIn, u.TokensOut, u.TokensCached, rates) + requests
 			}
 		}
 	default:
@@ -271,7 +278,8 @@ func (s *Server) classifierChatCall(provider adapter.Adapter, up adapter.Upstrea
 		}
 		// TokensIn is the whole prompt (cache reads included, see
 		// adapter.Usage); the cached part is priced at its own rate.
-		return out, classify.Usage{TokensIn: u.TokensIn, TokensOut: u.TokensOut, TokensCached: u.TokensCached}, nil, nil
+		return out, classify.Usage{TokensIn: u.TokensIn, TokensOut: u.TokensOut, TokensCached: u.TokensCached,
+			CostNano: u.CostNano, CostReported: u.CostReported}, nil, nil
 	}
 }
 
@@ -328,7 +336,11 @@ func (s *Server) prepareClassification(ctx context.Context, event *store.UsageEv
 	}
 	base := store.ClassificationResult{RequestID: event.RequestID, UserID: event.UserID, ServiceTokenID: event.ServiceTokenID,
 		TeamIDs: event.TeamIDs, ModelName: classifiedModelName(event)}
-	job := &classify.Job{Plan: st.plan, Text: text, Done: func(o classify.Outcome) { s.persistClassification(base, o) }, Trace: classtrace.From(ctx)}
+	billCtx := withRunBill(context.Background(), ctx)
+	job := &classify.Job{Plan: st.plan, Text: text, Done: func(o classify.Outcome) {
+		s.persistClassification(base, o)
+		s.meterInsightsCall(billCtx, base.RequestID, st.plan, o)
+	}, Trace: classtrace.From(ctx)}
 	pc := &pendingClassification{st: st, text: text, job: job}
 	// A decision classifier that takes combined questions answers this
 	// question alongside the guards' at no extra wait, so offer it to

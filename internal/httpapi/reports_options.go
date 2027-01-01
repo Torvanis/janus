@@ -30,7 +30,7 @@ func (s *Server) reportCatalog(w http.ResponseWriter, r *http.Request) {
 	if s.Config != nil && s.Config.LocalOnly {
 		metrics := []reporting.CatalogItem{}
 		for _, m := range c.Metrics {
-			if m.ID != "cost_usd" {
+			if m.ID != "cost_usd" && m.ID != "classifier_cost_usd" {
 				metrics = append(metrics, m)
 			}
 		}

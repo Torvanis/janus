@@ -23,6 +23,15 @@ export interface ChatCatalogModel {
   tools?: string[];
   /** Janus-run tools it may call: create_file, create_video, create_music, memory. */
   assist?: string[];
+  /** Providers whose own web search it could use ("Grok"); none when the
+   * administrator does not allow it. */
+  search_by?: string[];
+  /** Its provider fails check after check: shown, not selectable. */
+  not_responding?: boolean;
+  /** Deep research works with it. */
+  research?: boolean;
+  /** It hears attached sound itself. */
+  sound?: boolean;
 }
 
 export interface ChatCatalog {
@@ -42,6 +51,10 @@ export interface ChatCatalog {
     compare?: boolean;
     instructions?: boolean;
     effort?: boolean;
+    /** Models may use their provider's own web search. */
+    provider_search?: boolean;
+    /** Janus's own web search is set up and answers. */
+    janus_search?: boolean;
   };
   /** Tools the administrator turned off for everyone. */
   admin_off?: string[];
@@ -56,6 +69,38 @@ export interface ChatCatalog {
   music_models?: string[];
   /** Media kinds Child Safety keeps from this person: image, video, music, transcription. */
   child_media_off?: string[];
+  /** What nothing can serve for this person right now, with the reason (no_model or
+   * not_responding): chat, image, image_edit, video, music, sound, compare, research. */
+  unavailable?: Record<string, string>;
+  /** Voice calls: whether this person can start one, and with what. */
+  voice?: ChatVoiceCatalog;
+  /** Read aloud: whether replies have the button, and which voice reads. */
+  read_aloud?: ChatReaderCatalog;
+}
+
+export interface ChatReaderCatalog {
+  available: boolean;
+  /** Why not, as for `voice`. */
+  reason?: string;
+  /** The voice as people know it, and how it sounds ('' = its own default). */
+  name?: string;
+  voice?: string;
+  /** It is the voice the person picked for calls. */
+  chosen?: boolean;
+  /** How many parts of a reply the page asks for at once. */
+  ahead?: number;
+}
+
+interface ChatVoiceCatalog {
+  available: boolean;
+  /** Why not: off (the administrator), child (Child Safety), no_model, not_responding. */
+  reason?: string;
+  /** `voices`: the model's own, its default first; else those of its kind. `plan`: the person's own plan pays. */
+  models: { name: string; label: string; kind: string; plan?: boolean; voices?: { id: string; label: string }[] }[];
+  default_model: string;
+  default_voice: string;
+  /** The voices of each kind of model, its own default first. */
+  voices: Record<string, { id: string; label: string }[]>;
 }
 
 export const CATEGORY_TITLES: Record<string, string> = {
@@ -68,11 +113,23 @@ export const CATEGORY_TITLES: Record<string, string> = {
   creative: 'Creative',
 };
 
+/** How often an open chat asks again which models and features there are. */
+export const CATALOG_EVERY = 60_000;
+
+export const NOT_RESPONDING = 'Not responding';
+
+/** The models that are listed and cannot be used right now. */
+export function modelsDown(catalog: ChatCatalog | undefined): Set<string> {
+  return new Set((Array.isArray(catalog?.models) ? catalog.models : []).filter((m) => m.not_responding).map((m) => m.name));
+}
+
 export function useChatCatalog(teamId: string) {
   return useQuery({
     queryKey: ['chat', 'catalog', teamId],
     queryFn: () => api.get<ChatCatalog>('/api/v1/chat/catalog'),
     staleTime: 60_000,
+    // An open page follows what stops responding and what is back.
+    refetchInterval: CATALOG_EVERY,
     // An older gateway without the endpoint: the picker works without it.
     retry: false,
   });
@@ -228,20 +285,31 @@ export function ModelPicker({
     .filter((g) => g.options.length > 0);
   const visibleFlat = visible.flatMap((g) => g.options);
 
-  const choose = (v: string) => {
-    onChange(v);
+  const choose = (o: Group['options'][number]) => {
+    if (o.meta?.not_responding) return;
+    onChange(o.value);
     setOpen(false);
   };
   const title = current?.meta?.chat_name || current?.label || 'Pick a model';
+  const down = !!current?.meta?.not_responding;
 
   return (
-    <div className="chat-picker" ref={ref}>
+    <div
+      className="chat-picker"
+      ref={ref}
+      onKeyDown={(e) => {
+        if (!open || e.key !== 'Escape') return;
+        e.preventDefault();
+        setOpen(false);
+      }}
+    >
       <select className="sr-only" aria-label="Model" tabIndex={-1} value={value} onChange={(e) => onChange(e.target.value)}>
         {groups.map((g) => (
           <optgroup key={g.key} label={g.title}>
             {g.options.map((o) => (
-              <option key={o.value} value={o.value}>
+              <option key={o.value} value={o.value} disabled={o.meta?.not_responding}>
                 {o.label}
+                {o.meta?.not_responding ? ` (${NOT_RESPONDING.toLowerCase()})` : ''}
               </option>
             ))}
           </optgroup>
@@ -252,7 +320,8 @@ export function ModelPicker({
         className="chat-picker-button"
         aria-haspopup="listbox"
         aria-expanded={open}
-        aria-label={`Model: ${title}`}
+        aria-label={`Model: ${title}${down ? ` (${NOT_RESPONDING.toLowerCase()})` : ''}`}
+        data-down={down || undefined}
         title={current ? (current.meta?.chat_name ? `${current.meta.chat_name} (${current.label})` : current.label) : undefined}
         onClick={() => (open ? setOpen(false) : openMenu())}
       >
@@ -266,10 +335,7 @@ export function ModelPicker({
           className="chat-picker-menu"
           style={place}
           onKeyDown={(e) => {
-            if (e.key === 'Escape') {
-              e.preventDefault();
-              setOpen(false);
-            } else if (e.key === 'ArrowDown') {
+            if (e.key === 'ArrowDown') {
               e.preventDefault();
               setActive((i) => Math.min(visibleFlat.length - 1, i + 1));
             } else if (e.key === 'ArrowUp') {
@@ -278,7 +344,7 @@ export function ModelPicker({
             } else if (e.key === 'Enter') {
               e.preventDefault();
               const o = visibleFlat[active];
-              if (o) choose(o.value);
+              if (o) choose(o);
             }
           }}
         >
@@ -316,13 +382,15 @@ export function ModelPicker({
                       key={o.value}
                       role="option"
                       aria-selected={o.value === value}
+                      aria-disabled={o.meta?.not_responding || undefined}
                       data-active={idx === active}
                       className="chat-picker-option"
                       onMouseEnter={() => setActive(idx)}
-                      onClick={() => choose(o.value)}
+                      onClick={() => choose(o)}
                     >
                       <div className="chat-picker-option-main">
                         <span className="chat-picker-option-name">{named || o.label}</span>
+                        {o.meta?.not_responding ? <span className="chat-picker-down">{NOT_RESPONDING}</span> : null}
                         {o.meta?.recommended ? <span className="chat-picker-badge">Recommended</span> : null}
                         {o.value === value ? (
                           <span className="chat-picker-check" aria-hidden="true">

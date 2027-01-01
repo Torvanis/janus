@@ -20,6 +20,9 @@ import ReactMarkdown, { type Components, type Options } from 'react-markdown';
 import remarkGfm from 'remark-gfm';
 import remarkMath from 'remark-math';
 import { Icon } from '../../components/IconButton';
+import { useToast } from '../../components/ui';
+import { copyText } from '../../lib/clipboard';
+import { t } from '../../lib/i18n';
 import { highlight, type HighlightToken } from './highlight';
 import { closeOpenFences, hasOpenFence, isSafeDataImage, normalizeMathDelimiters, safeUrl, splitBlocks } from './markdown-text';
 import {
@@ -118,31 +121,23 @@ function fenceLang(code: HastLike | undefined): string {
   return lang ? lang.slice('language-'.length) : '';
 }
 
-function useCopied(): [boolean, () => void] {
+function useCopied(): [boolean, (ok: boolean) => void] {
   const [copied, setCopied] = useState(false);
   const timer = useRef<number | undefined>(undefined);
+  const toast = useToast();
   useEffect(() => () => window.clearTimeout(timer.current), []);
   return [
     copied,
-    () => {
+    (ok) => {
+      if (!ok) {
+        toast(t('common.copyFailed'), 'danger');
+        return;
+      }
       setCopied(true);
       window.clearTimeout(timer.current);
       timer.current = window.setTimeout(() => setCopied(false), 1500);
     },
   ];
-}
-
-async function copyText(text: string): Promise<void> {
-  try {
-    await navigator.clipboard.writeText(text);
-  } catch {
-    const area = document.createElement('textarea');
-    area.value = text;
-    document.body.appendChild(area);
-    area.select();
-    document.execCommand('copy');
-    document.body.removeChild(area);
-  }
 }
 
 const LINE_NUMBERS_OVER = 15;
@@ -512,12 +507,34 @@ function RemoteImage({ src, alt }: { src: string; alt: string }): ReactNode {
   return <img src={src} alt={alt} referrerPolicy="no-referrer" className="chat-image" />;
 }
 
+/** The text of a link whose content is only text. */
+function plainText(children: ReactNode): string {
+  if (typeof children === 'string') return children;
+  return Array.isArray(children) && children.every((c) => typeof c === 'string') ? children.join('') : '';
+}
+
 const COMPONENTS: Components = {
   a({ href, children, node: _node, ...rest }) {
     if (!href) return <span className="chat-link-blocked">{children}</span>;
     if (href.startsWith('#')) {
       return (
         <a href={href} {...rest}>
+          {children}
+        </a>
+      );
+    }
+    // A numbered source ([[1]](https://…)): a small number beside the text.
+    const cite = href.startsWith('https://') ? /^\[(\d{1,3})\]$/.exec(plainText(children)) : null;
+    if (cite) {
+      return (
+        <a
+          href={href}
+          target="_blank"
+          rel="noopener noreferrer nofollow"
+          className="chat-cite"
+          title={href}
+          aria-label={`Source ${cite[1]}`}
+        >
           {children}
         </a>
       );

@@ -3,9 +3,11 @@ package adapter
 import (
 	"context"
 	"encoding/json"
+	"io"
 	"net/http"
 	"net/http/httptest"
 	"reflect"
+	"strings"
 	"testing"
 )
 
@@ -221,6 +223,32 @@ func TestDiscoveryReadsCapabilities(t *testing.T) {
 			t.Fatalf("discover: %v %+v", err, models)
 		}
 	})
+}
+
+type answerWith func(r *http.Request) string
+
+func (f answerWith) RoundTrip(r *http.Request) (*http.Response, error) {
+	return &http.Response{StatusCode: http.StatusOK, Header: http.Header{}, Body: io.NopCloser(strings.NewReader(f(r))), Request: r}, nil
+}
+
+// xAI's lists leave its live voice models out. Discovery adds them on xAI's
+// own host only, once.
+func TestDiscoveryAddsXAIVoiceModels(t *testing.T) {
+	for base, want := range map[string]string{
+		"https://api.x.ai/v1":        "grok-4.3:chat grok-voice-latest:realtime grok-voice-3.0:realtime",
+		"https://api.grok.com/v1":    "grok-4.3:chat grok-voice-latest:realtime grok-voice-3.0:realtime",
+		"https://llm.example.com/v1": "grok-4.3:chat grok-voice-latest:realtime",
+	} {
+		client := &http.Client{Transport: answerWith(func(*http.Request) string { return `{"data":[{"id":"grok-4.3"},{"id":"grok-voice-latest"}]}` })}
+		models, err := (&OpenAICompatible{name: "openai_compatible"}).Discover(context.Background(), Upstream{Name: "x", BaseURL: base}, client)
+		var got []string
+		for _, m := range models {
+			got = append(got, m.Name+":"+strings.Join(m.Modalities, "+"))
+		}
+		if err != nil || strings.Join(got, " ") != want {
+			t.Errorf("%s: %v %v", base, got, err)
+		}
+	}
 }
 
 // OpenAI documents image editing per model family; its model list says

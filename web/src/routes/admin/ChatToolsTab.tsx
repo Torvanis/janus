@@ -15,13 +15,14 @@ import { api } from '../../lib/api';
 import { Badge, Field } from '../../components/ui';
 import {
   SaveBar,
+  StoredOption,
   ToggleRow,
   toggleOff,
   useChatModelNames,
-  useSaveChat,
-  type ChatAdminDoc,
   type ChatSearchSettings,
+  type ChatTabProps,
 } from './ChatAdmin';
+import { useEdits, useReportDirty, useSaveChat, type ChatAdminPatch } from './chatEdits';
 
 type Provider = ChatSearchSettings['provider'];
 
@@ -91,23 +92,31 @@ interface TestResult {
   results?: { title: string; url: string; snippet: string }[];
 }
 
-export function ToolsTab({ doc }: { doc: ChatAdminDoc }): ReactNode {
-  const save = useSaveChat();
-  const { rows } = useChatModelNames();
-  const [draft, setDraft] = useState(doc);
+export function ToolsTab({ doc, onDirty }: ChatTabProps): ReactNode {
+  const { rows, known } = useChatModelNames();
+  const edits = useEdits(doc, doc);
+  const { draft, set } = edits;
   const [key, setKey] = useState('');
-  useEffect(() => {
-    setDraft(doc);
-    setKey('');
-  }, [doc]);
+  const save = useSaveChat({
+    saved: (sent) => {
+      edits.settle(sent);
+      if (sent.search_key) setKey((k) => (k === sent.search_key ? '' : k));
+    },
+    conflict: edits.rebase,
+  });
   const search = { ...DEFAULT_SEARCH, ...(draft.search ?? {}) };
-  const setSearch = (patch: Partial<ChatSearchSettings>) => setDraft((d) => ({ ...d, search: { ...search, ...patch } }));
+  const setSearch = (patch: Partial<ChatSearchSettings>) => set('search', { ...search, ...patch });
+  // A key belongs to the service that is chosen, so that is sent (and compared) with it.
+  const searchBase = { search: 'search' in edits.base ? edits.base.search : (doc.search ?? null) };
   const off = draft.tools_off ?? [];
+  // Off: nothing is searched or opened at a model's provider, for everyone.
+  const atProvider = draft.provider_search !== false;
   const namingMode = draft.naming || 'same_model';
-  const setOff = (id: string, on: boolean) => setDraft((d) => ({ ...d, tools_off: toggleOff(d.tools_off, id, on) }));
+  const setOff = (id: string, on: boolean) => set('tools_off', toggleOff(draft.tools_off, id, on));
   const service = SERVICES.find((s) => s.id === search.provider);
   const keySet = !!(search.provider && doc.search_keys_set?.[search.provider]);
-  const dirty = JSON.stringify(draft) !== JSON.stringify(doc) || key !== '';
+  const dirty = edits.dirty || key !== '';
+  useReportDirty(dirty, onDirty);
   const test = useMutation({
     mutationFn: () =>
       api.post<TestResult>('/api/v1/admin/chat/search-test', {
@@ -134,8 +143,8 @@ export function ToolsTab({ doc }: { doc: ChatAdminDoc }): ReactNode {
       style={{ gap: 'var(--janus-space-5)' }}
       onSubmit={(e) => {
         e.preventDefault();
-        const next: ChatAdminDoc = { ...draft, search };
-        if (key) next.search_key = key;
+        const next: ChatAdminPatch = { ...edits.changes, base: edits.base };
+        if (key) Object.assign(next, { search, search_key: key, base: { ...edits.base, ...searchBase } });
         save.mutate(next);
       }}
     >
@@ -157,14 +166,26 @@ export function ToolsTab({ doc }: { doc: ChatAdminDoc }): ReactNode {
           onChange={(v) => setOff('web_search', v)}
         />
         <ToggleRow
+          label="Let a model's provider search the web and X, and open pages"
+          hint="On: Grok, OpenAI, Claude and Gemini models search the web with their provider, Grok searches X, and Claude and Gemini open pages with their provider's reader, also behind routers, pools and managed models. Each person can turn off the provider's web search for their own chats. Off, for everyone: Janus searches the web (below; none if it is not set up) and opens pages itself, and there is no X search, because only Grok's provider can do that. Janus does not see what a provider's web search, X search or page reader finds. If you rely on a security policy that blocks prompt injection or unsafe content to check what models read, turn this off. For children, all three are off unless their age range in Child Safety allows them."
+          checked={atProvider}
+          disabled={['web_search', 'x_search', 'web_fetch'].every((t) => off.includes(t))}
+          onChange={(v) => set('provider_search', v)}
+        />
+        <ToggleRow
           label="X search"
-          hint="xAI (Grok) models search posts on X for news and what people are saying."
-          checked={!off.includes('x_search')}
+          hint={
+            atProvider
+              ? 'xAI (Grok) models search posts on X for news and what people are saying.'
+              : "Off, because models' providers may not search X (the switch above). Only Grok's provider can search X."
+          }
+          checked={atProvider && !off.includes('x_search')}
+          disabled={!atProvider}
           onChange={(v) => setOff('x_search', v)}
         />
         <ToggleRow
           label="Read web pages"
-          hint="Models open a link the person gives them and read the page or PDF: Claude and Gemini with their provider's reader, every other model with Janus's (the Web pages tab says which pages it may open)."
+          hint="Models open a link the person gives them and read the page or PDF: Claude and Gemini with their provider's reader if the switch above allows it, every other model with Janus's (the Web pages tab says which pages it may open)."
           checked={!off.includes('web_fetch')}
           onChange={(v) => setOff('web_fetch', v)}
         />
@@ -201,7 +222,7 @@ export function ToolsTab({ doc }: { doc: ChatAdminDoc }): ReactNode {
             aria-label="Image model for Create images"
             value={draft.image_model ?? ''}
             disabled={off.includes('create_image')}
-            onChange={(e) => setDraft((d) => ({ ...d, image_model: e.target.value }))}
+            onChange={(e) => set('image_model', e.target.value)}
           >
             <option value="">First image model a person may use</option>
             {rows
@@ -212,6 +233,11 @@ export function ToolsTab({ doc }: { doc: ChatAdminDoc }): ReactNode {
                   {m.upstream ? ` · ${m.upstream}` : ''}
                 </option>
               ))}
+            <StoredOption
+              value={draft.image_model}
+              names={rows.filter((m) => !m.chat && !m.media).map((m) => m.name)}
+              known={known}
+            />
           </select>
         </Field>
       </section>
@@ -262,7 +288,7 @@ export function ToolsTab({ doc }: { doc: ChatAdminDoc }): ReactNode {
             aria-label="Video model"
             value={draft.video_model ?? ''}
             disabled={off.includes('create_video')}
-            onChange={(e) => setDraft((d) => ({ ...d, video_model: e.target.value }))}
+            onChange={(e) => set('video_model', e.target.value)}
           >
             <option value="">First video model a person may use</option>
             {rows
@@ -273,6 +299,11 @@ export function ToolsTab({ doc }: { doc: ChatAdminDoc }): ReactNode {
                   {m.upstream ? ` · ${m.upstream}` : ''}
                 </option>
               ))}
+            <StoredOption
+              value={draft.video_model}
+              names={rows.filter((m) => m.media === 'video').map((m) => m.name)}
+              known={known}
+            />
           </select>
         </Field>
         <ToggleRow
@@ -287,7 +318,7 @@ export function ToolsTab({ doc }: { doc: ChatAdminDoc }): ReactNode {
             aria-label="Music model"
             value={draft.music_model ?? ''}
             disabled={off.includes('create_music')}
-            onChange={(e) => setDraft((d) => ({ ...d, music_model: e.target.value }))}
+            onChange={(e) => set('music_model', e.target.value)}
           >
             <option value="">First music model a person may use</option>
             {rows
@@ -298,6 +329,11 @@ export function ToolsTab({ doc }: { doc: ChatAdminDoc }): ReactNode {
                   {m.upstream ? ` · ${m.upstream}` : ''}
                 </option>
               ))}
+            <StoredOption
+              value={draft.music_model}
+              names={rows.filter((m) => m.media === 'music').map((m) => m.name)}
+              known={known}
+            />
           </select>
         </Field>
         <Field
@@ -308,7 +344,7 @@ export function ToolsTab({ doc }: { doc: ChatAdminDoc }): ReactNode {
             className="select"
             aria-label="Transcribe sound with"
             value={draft.transcribe_model ?? ''}
-            onChange={(e) => setDraft((d) => ({ ...d, transcribe_model: e.target.value }))}
+            onChange={(e) => set('transcribe_model', e.target.value)}
           >
             <option value="">First speech-to-text model a person may use</option>
             {rows
@@ -319,6 +355,11 @@ export function ToolsTab({ doc }: { doc: ChatAdminDoc }): ReactNode {
                   {m.upstream ? ` · ${m.upstream}` : ''}
                 </option>
               ))}
+            <StoredOption
+              value={draft.transcribe_model}
+              names={rows.filter((m) => m.media === 'stt').map((m) => m.name)}
+              known={known}
+            />
           </select>
         </Field>
         <Field
@@ -329,7 +370,7 @@ export function ToolsTab({ doc }: { doc: ChatAdminDoc }): ReactNode {
             className="select"
             aria-label="Describe videos with"
             value={draft.describe_model ?? ''}
-            onChange={(e) => setDraft((d) => ({ ...d, describe_model: e.target.value }))}
+            onChange={(e) => set('describe_model', e.target.value)}
           >
             <option value="">First model that watches video a person may use</option>
             {rows
@@ -340,6 +381,7 @@ export function ToolsTab({ doc }: { doc: ChatAdminDoc }): ReactNode {
                   {m.upstream ? ` · ${m.upstream}` : ''}
                 </option>
               ))}
+            <StoredOption value={draft.describe_model} names={rows.filter((m) => m.chat).map((m) => m.name)} known={known} />
           </select>
         </Field>
         {rows.every((m) => !m.media) ? (
@@ -366,7 +408,8 @@ export function ToolsTab({ doc }: { doc: ChatAdminDoc }): ReactNode {
             value={namingMode}
             onChange={(e) => {
               const v = e.target.value as 'same_model' | 'model' | 'off';
-              setDraft((d) => ({ ...d, naming: v, naming_model: v === 'model' ? d.naming_model : '' }));
+              set('naming', v);
+              if (v !== 'model') set('naming_model', '');
             }}
           >
             <option value="same_model">Each chat&apos;s own model</option>
@@ -387,7 +430,7 @@ export function ToolsTab({ doc }: { doc: ChatAdminDoc }): ReactNode {
                 className="select"
                 aria-label="Naming model"
                 value={draft.naming_model ?? ''}
-                onChange={(e) => setDraft((d) => ({ ...d, naming_model: e.target.value }))}
+                onChange={(e) => set('naming_model', e.target.value)}
               >
                 <option value="">Choose a model</option>
                 {rows
@@ -398,6 +441,7 @@ export function ToolsTab({ doc }: { doc: ChatAdminDoc }): ReactNode {
                       {m.upstream ? ` · ${m.upstream}` : ''}
                     </option>
                   ))}
+                <StoredOption value={draft.naming_model} names={rows.filter((m) => m.chat).map((m) => m.name)} known={known} />
               </select>
             </Field>
             <p className="small secondary" style={{ margin: 0, maxWidth: '62ch' }}>
@@ -417,7 +461,7 @@ export function ToolsTab({ doc }: { doc: ChatAdminDoc }): ReactNode {
             </h2>
             <p className="small secondary" style={{ margin: '4px 0 0', maxWidth: '62ch' }}>
               Self-hosted and other models (vLLM, llama.cpp, Ollama…) have no search of their own. Set up a search service and
-              Janus searches for them when they ask. Providers with their own search keep using it.
+              Janus searches for them when they ask. It also searches for models that may not use their provider's own search.
             </p>
           </div>
           <span className={`search-status${doc.search?.enabled ? ' search-status-on' : ''}`} role="status">
@@ -511,7 +555,10 @@ export function ToolsTab({ doc }: { doc: ChatAdminDoc }): ReactNode {
                       <button
                         type="button"
                         className="btn btn-ghost btn-sm"
-                        onClick={() => save.mutate({ ...draft, search: { ...search, enabled: false }, search_key_clear: true })}
+                        onClick={() => {
+                          setSearch({ enabled: false });
+                          save.mutate({ search: { ...search, enabled: false }, search_key_clear: true, base: searchBase });
+                        }}
                       >
                         Remove key
                       </button>
@@ -604,8 +651,9 @@ export function ToolsTab({ doc }: { doc: ChatAdminDoc }): ReactNode {
         doc={doc}
         busy={save.isPending}
         dirty={dirty}
+        conflict={edits.conflict}
         onReset={() => {
-          setDraft(doc);
+          edits.discard();
           setKey('');
         }}
       />

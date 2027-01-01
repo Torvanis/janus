@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"slices"
 	"strings"
 	"time"
 )
@@ -357,6 +358,27 @@ func (f TroubleshootingFilter) CouldMatch(ev *UsageEvent) bool {
 		return len(inc.criteria(ev)) > len(upfront)
 	}
 	return allTrue(upfront)
+}
+
+// CouldMatchPerson reports whether requests of a person can match at all, going
+// by who they are only: the notice that a capture may include their prompts.
+func (f TroubleshootingFilter) CouldMatchPerson(userID string, groupIDs []string) bool {
+	who := func(c TroubleshootingCriteria) []bool {
+		return TroubleshootingCriteria{UserIDs: c.UserIDs, GroupIDs: c.GroupIDs}.upfront(&UsageEvent{UserID: userID, GroupIDs: groupIDs})
+	}
+	if f.Require != nil && !allTrue(who(*f.Require)) {
+		return false
+	}
+	if f.Exclude != nil && slices.Contains(who(*f.Exclude), true) {
+		return false
+	}
+	include := f.include()
+	named := who(include)
+	if f.Match != TroubleshootMatchAny || len(named) == 0 {
+		return allTrue(named)
+	}
+	include.UserIDs, include.GroupIDs = nil, nil
+	return slices.Contains(named, true) || !include.IsEmpty()
 }
 
 func containsFold(list []string, v string) bool {

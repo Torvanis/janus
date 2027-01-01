@@ -129,7 +129,13 @@ class ChartTest(unittest.TestCase):
         container = pod["containers"][0]
         self.assertEqual(container["readinessProbe"]["httpGet"]["path"], "/readyz")
         self.assertEqual(container["livenessProbe"]["httpGet"]["path"], "/healthz")
-        self.assertEqual(container["startupProbe"]["failureThreshold"], 60)
+        # A new version may change a large database for 30 minutes.
+        probe = container["startupProbe"]
+        self.assertEqual(probe["httpGet"]["path"], "/healthz")
+        self.assertGreaterEqual(probe["periodSeconds"] * probe["failureThreshold"], 30 * 60)
+        longer = self.render({"startupProbe": {"failureThreshold": 1440}})
+        probe = deployment(longer)["spec"]["template"]["spec"]["containers"][0]["startupProbe"]
+        self.assertEqual((probe["periodSeconds"], probe["failureThreshold"]), (5, 1440))
         for name in ["JANUS_DEV_AUTH", "JANUS_DEV_AUTH_ALLOW_UNSAFE", "JANUS_COOKIE_SECURE"]:
             self.assertEqual(env(text)[name]["value"], "false")
 
@@ -314,15 +320,15 @@ class ChartTest(unittest.TestCase):
         self.assertTrue(labelled)
         for doc in labelled:
             self.assertEqual(doc["metadata"]["labels"]["app.kubernetes.io/name"], "janus")
-            self.assertEqual(doc["metadata"]["labels"]["helm.sh/chart"], "janus-helm-chart-2026.12.3")
+            self.assertEqual(doc["metadata"]["labels"]["helm.sh/chart"], "janus-helm-chart-2027.1.1")
         for work in (d for d in docs if d["kind"] in ["Deployment", "StatefulSet"]):
             self.assertEqual(work["spec"]["selector"]["matchLabels"]["app.kubernetes.io/name"], "janus")
 
     def test_image_digest_and_tag(self):
         image = deployment(self.render())["spec"]["template"]["spec"]["containers"][0]["image"]
         self.assertEqual(image, "ghcr.io/torvanis/janus@sha256:3dba2169d7f3fef9ba657985f92c3be762be269aa1cadddd1c11fd107bb824b5")
-        image = deployment(self.render({"image": {"digest": "", "tag": "2026.12.3"}}))["spec"]["template"]["spec"]["containers"][0]["image"]
-        self.assertEqual(image, "ghcr.io/torvanis/janus:2026.12.3")
+        image = deployment(self.render({"image": {"digest": "", "tag": "2027.1.1"}}))["spec"]["template"]["spec"]["containers"][0]["image"]
+        self.assertEqual(image, "ghcr.io/torvanis/janus:2027.1.1")
 
     def test_lint_variants(self):
         for value in [{}, {"database": {"type": "sqlite"}, "postgresql": {"enabled": False}},
@@ -382,8 +388,8 @@ class ChartTest(unittest.TestCase):
         self.assertNotIn("lifecycle", old["containers"][0])
         self.assertEqual(old["terminationGracePeriodSeconds"], 50)
         self.reject({"lifecycle": {"preStopSleepSeconds": 45}}, "must exceed lifecycle.preStopSleepSeconds")
-        # 45 is not enough for a 10 s sleep plus the 30 s default drain plus 5 s.
-        self.reject({"lifecycle": {"preStopSleepSeconds": 10}}, "= 45")
+        # 45 is not enough for a 10 s sleep plus the 30 s default drain plus 8 s.
+        self.reject({"lifecycle": {"preStopSleepSeconds": 10}}, "= 48")
 
     def test_shutdown_and_connect_timeout_unset_by_default(self):
         for values in [{}, {"database": {"type": "sqlite"}, "postgresql": {"enabled": False}},
@@ -414,15 +420,15 @@ class ChartTest(unittest.TestCase):
         self.assertNotIn("JANUS_DB_CONNECT_TIMEOUT", env(sqlite))
 
     def test_termination_grace_covers_shutdown(self):
-        # 45 > 0 + 0 + 30 + 5 (defaults) renders; each part counts.
-        self.render({"terminationGracePeriodSeconds": 36})
-        self.reject({"terminationGracePeriodSeconds": 35}, "= 35")
-        self.reject({"shutdown": {"delaySeconds": 10}}, "= 45")
-        self.render({"shutdown": {"delaySeconds": 10}, "terminationGracePeriodSeconds": 46})
-        self.reject({"shutdown": {"graceSeconds": 60}}, "= 65")
+        # 45 > 0 + 0 + 30 + 8 (defaults) renders; each part counts.
+        self.render({"terminationGracePeriodSeconds": 39})
+        self.reject({"terminationGracePeriodSeconds": 38}, "= 38")
+        self.reject({"shutdown": {"delaySeconds": 10}}, "= 48")
+        self.render({"shutdown": {"delaySeconds": 10}, "terminationGracePeriodSeconds": 49})
+        self.reject({"shutdown": {"graceSeconds": 60}}, "= 68")
         self.reject({"shutdown": {"delaySeconds": 10, "graceSeconds": 30},
-                     "lifecycle": {"preStopSleepSeconds": 5}, "terminationGracePeriodSeconds": 50}, "= 50")
-        self.render({"shutdown": {"graceSeconds": 10}, "terminationGracePeriodSeconds": 16})
+                     "lifecycle": {"preStopSleepSeconds": 5}, "terminationGracePeriodSeconds": 50}, "= 53")
+        self.render({"shutdown": {"graceSeconds": 10}, "terminationGracePeriodSeconds": 19})
 
     def test_shutdown_values_and_env_not_both(self):
         for value, env_name in [({"shutdown": {"delaySeconds": 5}}, "JANUS_SHUTDOWN_DELAY"),
@@ -449,7 +455,8 @@ class ChartTest(unittest.TestCase):
         for value in [{"podDisruptionBudget": {"enabled": "yes"}}, {"podDisruptionBudget": {"maxUnavailable": 0}},
                       {"podDisruptionBudget": {"minAvailable": 1}}, {"topologySpread": {"hostname": "Maybe"}},
                       {"topologySpreadConstraints": [{"maxSkew": 1}]}, {"lifecycle": {"preStopSleepSeconds": -1}},
-                      {"terminationGracePeriodSeconds": 0}, {"trustedProxies": ["0.0.0.0/0"]},
+                      {"terminationGracePeriodSeconds": 0}, {"startupProbe": {"failureThreshold": 0}},
+                      {"startupProbe": {"httpGet": {"path": "/"}}}, {"trustedProxies": ["0.0.0.0/0"]},
                       {"trustedProxies": ["proxy.example.com"]}, {"trustedProxies": "10.0.0.0/8"},
                       {"shutdown": {"delaySeconds": -1}}, {"shutdown": {"delaySeconds": 301}},
                       {"shutdown": {"graceSeconds": 0}}, {"shutdown": {"graceSeconds": 3601}},
@@ -485,7 +492,7 @@ class ChartTest(unittest.TestCase):
             result = subprocess.run([HELM, "package", str(CHART), "--destination", temp],
                                     capture_output=True, text=True, check=False)
             self.assertEqual(result.returncode, 0, result.stderr)
-            package = Path(temp) / "janus-helm-chart-2026.12.3.tgz"
+            package = Path(temp) / "janus-helm-chart-2027.1.1.tgz"
             self.assertTrue(package.exists())
             self.assertEqual(self.render(), self.render(chart=package))
             if ARTIFACTS:

@@ -43,7 +43,7 @@ func (a *OpenAIResponses) BuffersEventStream(req *Request) bool { return req != 
 // Prepare translates a chat completion into a Responses request.
 func (a *OpenAIResponses) Prepare(up Upstream, req *Request) (*Prepared, error) {
 	if !isChatCompletions(req) {
-		return nil, errors.New("the Responses fallback serves chat completions only")
+		return nil, callerError("", errors.New("the Responses fallback serves chat completions only"))
 	}
 	header := cloneHeader(req.Header)
 	if up.APIKey != "" {

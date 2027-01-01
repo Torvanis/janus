@@ -121,6 +121,7 @@ func (s *Server) adoptMediaJob(ctx context.Context, a mediajob.Adapter, t *objec
 	jd := jobDetailFor(event)
 	// The video check that applies now runs when the job finishes.
 	jd.VideoSafety = video
+	jd.RunsOnRequest = runBillFrom(ctx) != nil
 	detail, _ := json.Marshal(jd)
 	measured := ""
 	if event.Measured != nil {
@@ -632,8 +633,7 @@ func (s *Server) completeMediaJob(ctx context.Context, job *store.MediaJob, a me
 		case errors.Is(err, mediajob.ErrGone):
 			return s.failMediaJob(ctx, job, "engine_lost_job", "The engine finished the video but no longer has it. Start the video again.")
 		case err != nil:
-			log.WarnContext(ctx, "download a finished media job", "error", err.Error())
-			return false // the next round tries again
+			return s.mediaDownloadFailed(ctx, job, err)
 		}
 		limit := s.blobs().MaxObjectBytes()
 		readLimit := limit
@@ -645,8 +645,7 @@ func (s *Server) completeMediaJob(ctx context.Context, job *store.MediaJob, a me
 		data, rerr := io.ReadAll(io.LimitReader(res.Body, readLimit+1))
 		_ = res.Body.Close()
 		if rerr != nil {
-			log.WarnContext(ctx, "download a finished media job", "error", rerr.Error())
-			return false
+			return s.mediaDownloadFailed(ctx, job, rerr)
 		}
 		ct := res.ContentType
 		if sniffed := http.DetectContentType(data); strings.HasPrefix(sniffed, "video/") {
@@ -662,7 +661,7 @@ func (s *Server) completeMediaJob(ctx context.Context, job *store.MediaJob, a me
 		if video != nil {
 			var found []secgw.Violation
 			mime, _ := sniffVideo(ct, data)
-			verdict := s.judgeVideo(ctx, video, safety, data, mime, int64(len(data)) > readLimit, detail.RequestID, &found)
+			verdict := s.judgeVideo(s.jobRunBill(ctx, &detail, job, model), video, safety, data, mime, int64(len(data)) > readLimit, detail.RequestID, &found)
 			if verdict.blocked {
 				return s.blockMediaJob(ctx, job, a, model, st, verdict, safety, found)
 			}
@@ -706,6 +705,20 @@ func (s *Server) completeMediaJob(ctx context.Context, job *store.MediaJob, a me
 	}
 	log.InfoContext(ctx, "media job completed", "kept", file != nil)
 	return true
+}
+
+// mediaDownloadFailed handles a finished video that could not be fetched. The
+// next round tries again, until the job's time is up; a video over the
+// template's size limit fails at once, because it would every time.
+func (s *Server) mediaDownloadFailed(ctx context.Context, job *store.MediaJob, err error) bool {
+	s.Logger.WarnContext(ctx, "download a finished media job", "error", err.Error(), "job_id", job.ID, "upstream_id", job.UpstreamID)
+	switch {
+	case errors.Is(err, mediajob.ErrTooLarge):
+		return s.failMediaJob(ctx, job, "result_too_large", "The finished video is larger than the engine template's response limit. Ask for a shorter or smaller video, or have an administrator raise the limit.")
+	case ctx.Err() == nil && time.Since(job.CreatedAt) > mediaJobTimeout:
+		return s.failMediaJob(ctx, job, "download_failed", "The engine finished the video, but it could not be downloaded within a day of the request. Start the video again.")
+	}
+	return false
 }
 
 // jobMeasured is what a finished job is billed for: what was asked, with
@@ -779,6 +792,8 @@ func (s *Server) billMediaJob(ctx context.Context, job *store.MediaJob, model *s
 	}
 	stampReportingCost(event, rates, card.OK, s.Config.LocalOnly)
 	s.applyUsageMetered(event, adapter.Usage{}, rates, -1)
+	s.priceRequest(event, rates)
+	settleReportingCost(event, s.Config.LocalOnly)
 	subject := quota.UserSubject(detail.UserID, splitNonEmpty(detail.TeamIDs))
 	if detail.ServiceTokenID != "" {
 		subject = quota.ServiceTokenSubject(detail.ServiceTokenID)

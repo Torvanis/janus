@@ -250,6 +250,9 @@ func (s *Store) SetSecgwFamily(ctx context.Context, in SecgwFamilyInput, by stri
 				return err
 			}
 			profiles = kept
+			if err := keepChildrenOfDeletedRanges(ctx, ts, kept, assign); err != nil {
+				return err
+			}
 		}
 		for _, a := range assign {
 			if !profiles[a.ProfileID] {

@@ -108,7 +108,7 @@ func teiModelName(info teiInfo) string {
 // caller cannot interpret.
 func (a *TEI) Prepare(up Upstream, req *Request) (*Prepared, error) {
 	if req.Path != "/v1/embeddings" {
-		return nil, fmt.Errorf("TEI upstream %q serves /v1/embeddings only; %s is not supported", up.Name, req.Path)
+		return nil, callerError("", fmt.Errorf("TEI upstream %q serves /v1/embeddings only; %s is not supported", up.Name, req.Path))
 	}
 	header := cloneHeader(req.Header)
 	if up.APIKey != "" {

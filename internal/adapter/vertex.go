@@ -36,6 +36,9 @@ type Vertex struct {
 type cachedToken struct {
 	value     string
 	expiresAt time.Time
+	// madeWith is the hash of the service-account key it was made with: a
+	// replaced key must not go on with the old one's token.
+	madeWith [sha256.Size]byte
 }
 
 type serviceAccount struct {
@@ -120,8 +123,31 @@ func (a *Vertex) Prepare(up Upstream, req *Request) (*Prepared, error) {
 	if req.Streaming && isJSON(header) && streamUsagePath(req.Path) {
 		body = ensureStreamUsage(body)
 	}
-	target := strings.TrimRight(up.BaseURL, "/") + "/endpoints/openapi" + req.Path
+	if isJSON(header) {
+		body = vertexModelName(body)
+	}
+	// Google's OpenAI base_url is …/endpoints/openapi, to which a client adds
+	// /chat/completions: there is no /v1 after it.
+	target := strings.TrimRight(up.BaseURL, "/") + "/endpoints/openapi" + strings.TrimPrefix(req.Path, "/v1")
 	return &Prepared{URL: target, Header: header, Body: body}, nil
+}
+
+// vertexModelName names the publisher in the body's model, as Vertex requires
+// ("google/gemini-3.5-flash"). Discovery lists Google's own models without it;
+// a name that already has a publisher is left alone.
+func vertexModelName(body []byte) []byte {
+	var payload map[string]json.RawMessage
+	var name string
+	if json.Unmarshal(body, &payload) != nil || json.Unmarshal(payload["model"], &name) != nil ||
+		name == "" || strings.Contains(name, "/") {
+		return body
+	}
+	payload["model"], _ = json.Marshal("google/" + name)
+	out, err := json.Marshal(payload)
+	if err != nil {
+		return body
+	}
+	return out
 }
 
 // ExtractUsage understands both the OpenAI-compatible surface and the native
@@ -191,8 +217,9 @@ func (c *vertexStreamCollector) Usage() Usage { return c.usage }
 
 // accessToken returns a cached OAuth2 token, minting a new one when needed.
 func (a *Vertex) accessToken(ctx context.Context, up Upstream, client *http.Client) (string, error) {
+	madeWith := sha256.Sum256([]byte(up.APIKey))
 	a.mu.Lock()
-	if tok, ok := a.tokens[up.ID]; ok && time.Now().UTC().Before(tok.expiresAt) {
+	if tok, ok := a.tokens[up.ID]; ok && tok.madeWith == madeWith && time.Now().UTC().Before(tok.expiresAt) {
 		a.mu.Unlock()
 		return tok.value, nil
 	}
@@ -251,7 +278,7 @@ func (a *Vertex) accessToken(ctx context.Context, up Upstream, client *http.Clie
 		ttl = time.Hour
 	}
 	a.mu.Lock()
-	a.tokens[up.ID] = &cachedToken{value: payload.AccessToken, expiresAt: time.Now().UTC().Add(ttl - 60*time.Second)}
+	a.tokens[up.ID] = &cachedToken{value: payload.AccessToken, expiresAt: time.Now().UTC().Add(ttl - 60*time.Second), madeWith: madeWith}
 	a.mu.Unlock()
 	return payload.AccessToken, nil
 }

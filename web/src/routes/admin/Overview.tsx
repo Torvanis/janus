@@ -5,7 +5,7 @@ import { Link } from 'react-router-dom';
 import { keepPreviousData, useQuery } from '@tanstack/react-query';
 import { api, qs } from '../../lib/api';
 import type { Breakdown, ModelPerformanceChoice, ModelPerformanceSeries, QuotaStatus, TimePoint, Totals } from '../../lib/types';
-import { formatDuration, formatNumber } from '../../lib/format';
+import { formatDuration, formatNumber, formatUSDSummary } from '../../lib/format';
 import { cacheMeta } from '../../lib/cache';
 import { AreaChart, BarList, LineChart } from '../../components/charts';
 import { Badge } from '../../components/ui';
@@ -114,7 +114,12 @@ export function AdminOverview(): ReactNode {
               <Tile
                 label={t('dashboard.spend')}
                 value={<Money nano={data.totals.cost_nanousd} summary />}
-                meta={t('adminOverview.acrossAccounts', { count: data.user_count })}
+                meta={
+                  t('adminOverview.acrossAccounts', { count: data.user_count }) +
+                  (data.totals.classifier_runs
+                    ? ` · ${formatUSDSummary(data.totals.classifier_cost_nanousd ?? 0)} for ${formatNumber(data.totals.classifier_runs)} classifier runs`
+                    : '')
+                }
               />
             )}
             <Tile

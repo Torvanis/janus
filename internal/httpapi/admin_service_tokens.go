@@ -280,24 +280,32 @@ func (s *Server) handleUpdateServiceToken(w http.ResponseWriter, r *http.Request
 		WriteError(w, r, err)
 		return
 	}
+	// Pointers, so a field the caller leaves out keeps its stored value. Only
+	// an explicit "" removes the expiry: a rename must never turn a credential
+	// that ends on a date into one that never does.
 	var body struct {
-		Name        string `json:"name"`
-		Description string `json:"description"`
-		ExpiresAt   string `json:"expires_at"`
+		Name        *string `json:"name"`
+		Description *string `json:"description"`
+		ExpiresAt   *string `json:"expires_at"`
 	}
 	if err := decodeJSON(r, &body); err != nil {
 		WriteError(w, r, err)
 		return
 	}
-	if body.Name == "" {
-		body.Name = before.Name
+	name, description, expiresAt := before.Name, before.Description, before.ExpiresAt
+	if body.Name != nil && *body.Name != "" {
+		name = *body.Name
 	}
-	expiresAt, err := parseOptionalTime(body.ExpiresAt)
-	if err != nil {
-		WriteError(w, r, ErrInvalidRequest("expires_at must be an RFC 3339 timestamp, or empty to remove the expiry.").WithParam("expires_at"))
-		return
+	if body.Description != nil {
+		description = *body.Description
 	}
-	if err := s.Store.UpdateServiceToken(r.Context(), id, body.Name, body.Description, expiresAt); err != nil {
+	if body.ExpiresAt != nil {
+		if expiresAt, err = parseOptionalTime(*body.ExpiresAt); err != nil {
+			WriteError(w, r, ErrInvalidRequest("expires_at must be an RFC 3339 timestamp, or empty to remove the expiry.").WithParam("expires_at"))
+			return
+		}
+	}
+	if err := s.Store.UpdateServiceToken(r.Context(), id, name, description, expiresAt); err != nil {
 		WriteError(w, r, serviceTokenWriteError(err))
 		return
 	}
@@ -306,7 +314,7 @@ func (s *Server) handleUpdateServiceToken(w http.ResponseWriter, r *http.Request
 	s.InvalidateTokenCache()
 	s.audit(r, "service_token_updated", "service_token", id,
 		map[string]any{"name": before.Name, "expires_at": formatOptional(before.ExpiresAt)},
-		map[string]any{"name": body.Name, "expires_at": body.ExpiresAt})
+		map[string]any{"name": name, "expires_at": formatOptional(expiresAt)})
 	updated, err := s.Store.ServiceTokenByID(r.Context(), id)
 	if err != nil {
 		WriteError(w, r, err)
@@ -384,7 +392,7 @@ func (s *Server) handleServiceTokenUsage(w http.ResponseWriter, r *http.Request)
 		WriteError(w, r, err)
 		return
 	}
-	bucket, buckets := seriesShape(label)
+	bucket, buckets := seriesShape(label, start, end)
 	series, err := s.Store.UsageSeries(r.Context(), scope, bucket, buckets)
 	if err != nil {
 		WriteError(w, r, err)
@@ -749,6 +757,15 @@ func (s *Server) handlePatchManagedModel(w http.ResponseWriter, r *http.Request)
 		}
 		pool = &normalized
 	}
+	// The same for the fallback: adding one needs the license, an edit of a
+	// managed model that has one does not (the console always sends it).
+	// Checked before the first write, so a refused edit changes nothing.
+	if body.FallbackModelID != nil && strings.TrimSpace(*body.FallbackModelID) != "" && before.FallbackModelID == "" {
+		if err := s.requireFeature("model_fallbacks"); err != nil {
+			WriteError(w, r, err)
+			return
+		}
+	}
 
 	if body.Name != nil || body.Description != nil {
 		name := before.Name
@@ -802,12 +819,6 @@ func (s *Server) handlePatchManagedModel(w http.ResponseWriter, r *http.Request)
 		}
 		s.audit(r, "managed_model_pool_changed", "managed_model", id,
 			map[string]any{"pool": poolAuditView(before.Pool)}, map[string]any{"pool": poolAuditView(after.Pool)})
-	}
-	if body.FallbackModelID != nil && strings.TrimSpace(*body.FallbackModelID) != "" {
-		if err := s.requireFeature("model_fallbacks"); err != nil {
-			WriteError(w, r, err)
-			return
-		}
 	}
 	if body.FallbackModelID != nil || body.FallbackTriggers != nil {
 		fallbackID := before.FallbackModelID

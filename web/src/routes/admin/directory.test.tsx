@@ -186,4 +186,26 @@ describe('DirectoryCard', () => {
     await user.click(screen.getAllByRole('button', { name: 'Disconnect' }).at(-1)!);
     await waitFor(() => expect(mocked.del).toHaveBeenCalledWith('/api/v1/admin/directory'));
   });
+
+  it('shows the group name attribute and sends it back with any other change', async () => {
+    mocked.get.mockResolvedValue({ directory: { ...dir, group_name_attr: 'sAMAccountName' }, licensed: true });
+    mocked.put.mockResolvedValue(dir);
+    wrap(<DirectoryCard />);
+    const user = userEvent.setup();
+    await screen.findByDisplayValue('sAMAccountName');
+    await user.type(screen.getByLabelText('Base DN', { selector: 'input' }), ',dc=org');
+    await user.click(screen.getByRole('button', { name: 'Save changes' }));
+    await waitFor(() =>
+      expect(mocked.put).toHaveBeenCalledWith(
+        '/api/v1/admin/directory',
+        expect.objectContaining({ base_dn: 'dc=example,dc=com,dc=org', group_name_attr: 'sAMAccountName' }),
+      ),
+    );
+  });
+
+  it('can be disconnected without a license', async () => {
+    mocked.get.mockResolvedValue({ directory: dir, licensed: false });
+    wrap(<DirectoryCard />);
+    expect(await screen.findByRole('button', { name: 'Disconnect' })).toHaveProperty('disabled', false);
+  });
 });

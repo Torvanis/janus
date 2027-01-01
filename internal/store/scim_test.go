@@ -27,10 +27,10 @@ func TestSCIMUsersProvisionAndClaim(t *testing.T) {
 	if err != nil || u.AuthID != "scim:"+id || u.IsActive || u.Role != RoleUser {
 		t.Fatalf("user %+v %v", u, err)
 	}
-	if _, err = s.ClaimSCIMIdentity(ctx, "oidc:alice", "alice@example.com", "Alice", false); err == nil {
+	if _, err = s.ClaimSCIMIdentity(ctx, "", "oidc:alice", "alice@example.com", false); err == nil {
 		t.Fatal("unverified identity claimed")
 	}
-	u, err = s.ClaimSCIMIdentity(ctx, "oidc:alice", "alice@example.com", "Alice", true)
+	u, err = s.ClaimSCIMIdentity(ctx, "", "oidc:alice", "alice@example.com", true)
 	if err != nil || u.ID != id || u.IsActive {
 		t.Fatalf("claim %+v %v", u, err)
 	}
@@ -198,19 +198,25 @@ func TestSCIMValidationAndRollback(t *testing.T) {
 	}
 	// Within the 30-day hold the same externalId is the same person coming
 	// back (TestSCIMDeleteThenReprovisionRestores); once the hold has run
-	// out and the content is purged, the tombstone guards the identity.
+	// out and the content is purged, nobody signs in to the old account.
 	if err = s.PurgeUserContent(ctx, id); err != nil {
 		t.Fatal(err)
 	}
-	if _, err = s.SaveSCIMResource(ctx, "Users", "", map[string]any{"userName": "new@example.com", "externalId": "directory-key"}); err == nil {
-		t.Fatal("tombstone external ID reused")
-	}
-	claimed, err := s.ClaimSCIMIdentity(ctx, "oidc:tombstone", "tombstone@example.com", "Name", true)
+	claimed, err := s.ClaimSCIMIdentity(ctx, "", "oidc:tombstone", "tombstone@example.com", true)
 	if err != nil || claimed.IsActive {
 		t.Fatalf("deleted identity bypass %+v %v", claimed, err)
 	}
-	if _, err = s.ClaimSCIMIdentity(ctx, "oidc:attacker", "tombstone@example.com", "Name", true); err == nil {
+	if _, err = s.ClaimSCIMIdentity(ctx, "", "oidc:attacker", "tombstone@example.com", true); err == nil {
 		t.Fatal("bound identity stolen")
+	}
+	// Hired again under the same external ID after the purge: a new account,
+	// never the old one.
+	again, err := s.SaveSCIMResource(ctx, "Users", "", map[string]any{"userName": "new@example.com", "externalId": "directory-key"})
+	if err != nil || again["id"] == id {
+		t.Fatalf("hired again: %v %v, want a new account", again["id"], err)
+	}
+	if old, err := s.UserByID(ctx, id); err != nil || old.IsActive {
+		t.Fatalf("the old account after that: %+v %v", old, err)
 	}
 }
 func TestSCIMKnownAttributeTypes(t *testing.T) {
@@ -238,12 +244,12 @@ func TestSCIMClaimByTrustedExternalSubject(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	u, err := s.ClaimSCIMIdentity(ctx, "issuer|immutable-subject", "email@example.com", "Name", false)
+	u, err := s.ClaimSCIMIdentity(ctx, "", "issuer|immutable-subject", "email@example.com", false)
 	if err != nil || u.ID != r["id"] || u.IsActive {
 		t.Fatalf("external claim %+v %v", u, err)
 	}
 	// Subsequent immutable-subject lookup must not depend on an email claim.
-	u, err = s.ClaimSCIMIdentity(ctx, "issuer|immutable-subject", "directory-only-name", "Name", false)
+	u, err = s.ClaimSCIMIdentity(ctx, "", "issuer|immutable-subject", "directory-only-name", false)
 	if err != nil || u.IsActive {
 		t.Fatalf("bound subject %+v %v", u, err)
 	}
@@ -251,7 +257,7 @@ func TestSCIMClaimByTrustedExternalSubject(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if _, err = s.ClaimSCIMIdentity(ctx, "issuer|other", "directory-only-name", "Name", true); err == nil {
+	if _, err = s.ClaimSCIMIdentity(ctx, "", "issuer|other", "directory-only-name", true); err == nil {
 		t.Fatal("conflicting directory links accepted")
 	}
 	still, err := s.UserByID(ctx, r2["id"].(string))

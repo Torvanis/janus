@@ -47,6 +47,175 @@ function tray(over: Partial<Parameters<typeof ChatTray>[0]> = {}) {
   return { props, ...wrap(<ChatTray {...props} />) };
 }
 
+const voice = {
+  available: true,
+  models: [
+    { name: 'gpt-live', label: 'GPT-Live', kind: 'openai_live' },
+    { name: 'gpt-realtime', label: 'Realtime', kind: 'openai_realtime' },
+    { name: 'my/xai/grok-voice-latest', label: 'grok-voice-latest (your plan)', kind: 'xai_realtime', plan: true },
+  ],
+  default_model: 'gpt-live',
+  default_voice: 'halo',
+  voices: {
+    openai_live: [
+      { id: 'marin', label: 'Marin' },
+      { id: 'halo', label: 'Halo (English, British)' },
+    ],
+    openai_realtime: [{ id: 'cedar', label: 'Cedar' }],
+    xai_realtime: [{ id: 'eve', label: 'Eve' }],
+  },
+};
+
+describe('deep research in the tray', () => {
+  it.each([
+    ['search_off', /your administrator turned web search off/],
+    ['no_search', /Janus’s web search is not set up/],
+  ])('is switched off and says why when nothing may search (%s)', (reason, text) => {
+    mockSettings({});
+    const { props } = tray({ unavailable: { research: reason }, researchNeedsOther: true });
+    const box = screen.getByRole('switch', { name: 'Deep research' }) as HTMLInputElement;
+    expect(box.disabled).toBe(true);
+    expect(screen.getByText(text)).toBeTruthy();
+    fireEvent.click(box);
+    expect(props.onResearch).not.toHaveBeenCalled();
+  });
+
+  it('does not depend on the person’s own search switches', () => {
+    mockSettings({});
+    const { props } = tray({ off: ['web_search'], providerSearch: false });
+    fireEvent.click(screen.getByRole('switch', { name: 'Deep research' }));
+    expect(props.onResearch).toHaveBeenCalledWith(true);
+  });
+});
+
+describe('voice calls in the tray', () => {
+  it('offers the voice model and the voices of that model, and saves the choice', async () => {
+    const puts = mockSettings({ voice_model: '', voice_name: '' });
+    tray({ voice });
+    const model = (await screen.findByLabelText('Your voice call model')) as HTMLSelectElement;
+    await waitFor(() => expect(model.disabled).toBe(false));
+    const names = () => [...(screen.getByLabelText('Your voice') as HTMLSelectElement).options].map((o) => o.text);
+    expect(names()).toEqual(['Default (Halo (English, British))', 'Marin', 'Halo (English, British)']);
+    expect([...model.options].map((o) => o.text)).toEqual([
+      'Organization default',
+      'GPT-Live',
+      'Realtime',
+      'grok-voice-latest (your plan)',
+    ]);
+    fireEvent.change(model, { target: { value: 'gpt-realtime' } });
+    await waitFor(() => expect(names()).toEqual(['Default (Cedar)', 'Cedar']));
+    fireEvent.change(screen.getByLabelText('Your voice'), { target: { value: 'cedar' } });
+    await waitFor(() => expect(puts).toEqual([{ voice_model: 'gpt-realtime' }, { voice_name: 'cedar' }]));
+  });
+
+  it('says which voice reads replies aloud, and why it is not a live one', async () => {
+    mockSettings({ voice_model: '', voice_name: '' });
+    const { unmount } = tray({ voice, reader: { available: true, name: 'Kokoro', voice: 'Heart' } });
+    const note = await screen.findByTestId('reader');
+    expect(note.textContent).toContain('reads it with Kokoro (Heart).');
+    expect(note.textContent).toContain('GPT-Live, your voice for calls, is a live voice');
+    expect(note.textContent).not.toContain('To choose how it sounds');
+    unmount();
+    const own = {
+      ...voice,
+      models: [...voice.models, { name: 'steps:1', label: 'Ours', kind: 'steps' }],
+      default_model: 'steps:1',
+    };
+    const other = tray({ voice: { ...own, default_model: 'gpt-live' }, reader: { available: true, name: 'Ours' } });
+    expect((await screen.findByTestId('reader')).textContent).toContain(
+      'To choose how it sounds, pick Ours as your voice under Voice calls.',
+    );
+    other.unmount();
+    const second = tray({ voice: own, reader: { available: true, name: 'Ours', chosen: true } });
+    await waitFor(() =>
+      expect(screen.getByTestId('reader').textContent).toBe('The speaker button under a reply reads it with Ours.'),
+    );
+    second.unmount();
+    tray({ voice, reader: { available: false, reason: 'no_model' } });
+    expect(screen.queryByTestId('reader')).toBeNull();
+  });
+
+  it('keeps showing the voice of a plan that is not available', async () => {
+    mockSettings({ voice_model: 'my/xai/grok-voice-latest', voice_name: '' });
+    tray({ voice: { ...voice, models: voice.models.slice(0, 2) } });
+    const model = (await screen.findByLabelText('Your voice call model')) as HTMLSelectElement;
+    await waitFor(() => expect(model.selectedOptions[0]?.text).toBe('my/xai/grok-voice-latest (not available now)'));
+  });
+
+  it('plays the voice that is chosen, or the usual one', async () => {
+    mockSettings({ voice_model: '', voice_name: '' });
+    tray({ voice });
+    expect(await screen.findByRole('button', { name: 'Play a sample of Halo (English, British)' })).toBeTruthy();
+    const pick = screen.getByLabelText('Your voice') as HTMLSelectElement;
+    await waitFor(() => expect(pick.disabled).toBe(false));
+    fireEvent.change(pick, { target: { value: 'marin' } });
+    await screen.findByRole('button', { name: 'Play a sample of Marin' });
+    fireEvent.change(screen.getByLabelText('Your voice call model'), { target: { value: 'gpt-realtime' } });
+    await screen.findByRole('button', { name: 'Play a sample of Cedar' });
+  });
+
+  it('offers a voice made of two speech models with its own voices and the pause', async () => {
+    const puts = mockSettings({ voice_model: '', voice_name: '' });
+    const own = {
+      name: 'steps:1',
+      label: 'Our voice',
+      kind: 'steps',
+      voices: [
+        { id: 'anna', label: 'Anna' },
+        { id: 'ben', label: 'Ben' },
+      ],
+    };
+    tray({ voice: { ...voice, models: [...voice.models, own] } });
+    expect(await screen.findByRole('option', { name: 'Our voice' })).toBeTruthy();
+    expect(screen.queryByLabelText(/How long the voice waits/)).toBeNull();
+    fireEvent.change(screen.getByLabelText('Your voice call model'), { target: { value: 'steps:1' } });
+    const pause = await screen.findByLabelText(/How long the voice waits/);
+    expect([...(screen.getByLabelText('Your voice') as HTMLSelectElement).options].map((o) => o.text)).toEqual([
+      'Default (Anna)',
+      'Anna',
+      'Ben',
+    ]);
+    fireEvent.change(pause, { target: { value: 'long' } });
+    await waitFor(() => expect(puts).toEqual([{ voice_model: 'steps:1' }, { voice_pause: 'long' }]));
+  });
+
+  it('says that one’s own ChatGPT plan is an experiment once it is picked', async () => {
+    mockSettings({ voice_model: '', voice_name: '' });
+    const plan = {
+      name: 'my/openai/gpt-live-1.1-codex',
+      label: 'Your ChatGPT plan (experimental)',
+      kind: 'chatgpt_live',
+      plan: true,
+    };
+    tray({
+      voice: {
+        ...voice,
+        models: [...voice.models, plan],
+        voices: { ...voice.voices, chatgpt_live: [{ id: 'cove', label: 'Cove' }] },
+      },
+    });
+    const model = (await screen.findByLabelText('Your voice call model')) as HTMLSelectElement;
+    await waitFor(() => expect(model.disabled).toBe(false));
+    expect([...model.options].map((o) => o.text)).toContain('Your ChatGPT plan (experimental)');
+    expect(screen.queryByText(/can stop working at any time/)).toBeNull();
+    fireEvent.change(model, { target: { value: plan.name } });
+    expect(await screen.findByText(/can stop working at any time/)).toBeTruthy();
+    expect([...(screen.getByLabelText('Your voice') as HTMLSelectElement).options].map((o) => o.text)).toEqual([
+      'Default (Cove)',
+      'Cove',
+    ]);
+  });
+
+  it('says when an administrator turned it off, and says nothing where there is no voice', () => {
+    mockSettings({});
+    const { unmount } = tray({ voice: { ...voice, available: false, reason: 'off' } });
+    expect(screen.getByRole('region', { name: 'Voice calls' }).textContent).toContain('Turned off by your administrator');
+    unmount();
+    tray({ voice: { ...voice, available: false, reason: 'no_model' } });
+    expect(screen.queryByRole('region', { name: 'Voice calls' })).toBeNull();
+  });
+});
+
 function mockSettings(initial: Record<string, string>) {
   let doc = { instructions: '', default_model: '', image_model: '', video_model: '', music_model: '', ...initial };
   const puts: unknown[] = [];

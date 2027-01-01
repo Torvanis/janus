@@ -415,7 +415,11 @@ func TestChatImagesFollowTheModelsCapability(t *testing.T) {
 	conv := chatConversationFor(t, h, sess, "test-model")
 	attach := func(content, file string) map[string]any {
 		pic := chatUploadOK(t, h, sess, file, testPNG(t, 2, 2))
-		return chatSend(t, h, sess, conv, map[string]any{"content": content, "attachment_ids": []string{pic["id"].(string)}})
+		sent := chatSend(t, h, sess, conv, map[string]any{"content": content, "attachment_ids": []string{pic["id"].(string)}})
+		// The reply is waited for, so that the last request the model got
+		// belongs to the last message.
+		chatEvents(t, h, sess, sent["run_id"].(string), "")
+		return sent
 	}
 	if !strings.Contains(fmt.Sprint(attach("Unknown", "a.png")["warnings"]), "does not accept images") {
 		t.Fatal("unknown input.image: the image was sent as if the model saw it")
@@ -438,7 +442,6 @@ func TestChatImagesFollowTheModelsCapability(t *testing.T) {
 	if w, _ := sent["warnings"].([]any); len(w) != 0 {
 		t.Fatalf("warnings = %v", w)
 	}
-	chatEvents(t, h, sess, sent["run_id"].(string), "")
 	if body := string(h.upstreamRequests[len(h.upstreamRequests)-1].Body); !strings.Contains(body, "data:image/png;base64,") {
 		t.Fatalf("image not sent: %s", body)
 	}

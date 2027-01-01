@@ -53,6 +53,7 @@ func TestVertexPrepareUsesCachedToken(t *testing.T) {
 		BaseURL: "https://us-central1-aiplatform.googleapis.com/v1/projects/p/locations/us-central1",
 		APIKey:  `{"unused":"the cache makes credential parsing unnecessary"}`,
 	}
+	a.tokens["up-v"].madeWith = sha256.Sum256([]byte(up.APIKey))
 	hdr := http.Header{}
 	hdr.Set("Content-Type", "application/json")
 	req := &Request{
@@ -68,7 +69,10 @@ func TestVertexPrepareUsesCachedToken(t *testing.T) {
 	if err != nil {
 		t.Fatalf("Prepare: %v", err)
 	}
-	want := "https://us-central1-aiplatform.googleapis.com/v1/projects/p/locations/us-central1/endpoints/openapi/v1/chat/completions"
+	// Google documents base_url ".../v1/projects/{project_id}/locations/{location}/endpoints/openapi",
+	// to which the OpenAI client adds /chat/completions
+	// (docs.cloud.google.com/vertex-ai/generative-ai/docs/start/openai).
+	want := "https://us-central1-aiplatform.googleapis.com/v1/projects/p/locations/us-central1/endpoints/openapi/chat/completions"
 	if prep.URL != want {
 		t.Fatalf("URL = %q, want %q", prep.URL, want)
 	}
@@ -284,5 +288,30 @@ func TestSignServiceAccountJWT(t *testing.T) {
 	digest := sha256.Sum256([]byte(parts[0] + "." + parts[1]))
 	if err := rsa.VerifyPKCS1v15(&key.PublicKey, crypto.SHA256, digest[:], sig); err != nil {
 		t.Fatalf("assertion signature does not verify against the key: %v", err)
+	}
+}
+
+// A replaced service-account key is used from the next request on, also while
+// the old key's token is still good.
+func TestVertexSignsInAgainWhenItsKeyIsReplaced(t *testing.T) {
+	var signIns atomic.Int32
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		n := signIns.Add(1)
+		_ = json.NewEncoder(w).Encode(map[string]any{"access_token": strings.Repeat("k", int(n)), "expires_in": 3600})
+	}))
+	defer srv.Close()
+	a := &Vertex{tokens: map[string]*cachedToken{}}
+	first, _ := testServiceAccount(t, srv.URL)
+	second, _ := testServiceAccount(t, srv.URL)
+	for i, c := range []struct{ key, want string }{{first, "Bearer k"}, {first, "Bearer k"}, {second, "Bearer kk"}, {second, "Bearer kk"}} {
+		up := Upstream{ID: "up-swap", BaseURL: "https://example.com"}
+		up.APIKey = c.key
+		p, err := a.Prepare(up, &Request{Path: "/v1/chat/completions", Header: http.Header{}, Body: []byte(`{}`)})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if got := p.Header.Get("Authorization"); got != c.want {
+			t.Errorf("request %d signs in with %q, want %q", i+1, got, c.want)
+		}
 	}
 }

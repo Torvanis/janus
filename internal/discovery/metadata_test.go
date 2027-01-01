@@ -11,6 +11,7 @@ import (
 
 	"github.com/torvanis/janus/internal/alerting"
 	"github.com/torvanis/janus/internal/discovery"
+	"github.com/torvanis/janus/internal/pricecatalog"
 	"github.com/torvanis/janus/internal/store"
 	"github.com/torvanis/janus/internal/telemetry"
 )
@@ -46,8 +47,18 @@ func TestDiscoveryMetadataRefreshAndExactReference(t *testing.T) {
 	}
 	run()
 	// The price catalog prices both, long prompts included, and says so.
-	for name, in := range map[string]int64{"gpt-6-astra": 10_000_000_000, "gpt-5.6-sol": 4_000_000_000} {
-		m := get(name)
+	// The prices come from the bundled catalog, so a refresh of it does not
+	// break this test.
+	catalog, err := pricecatalog.Bundled()
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, name := range []string{"gpt-6-astra", "gpt-5.6-sol"} {
+		m, entry := get(name), catalog.Exact("openai", name)
+		if entry == nil || entry.Lines["rate_in_nanousd"] == 0 {
+			t.Fatalf("the bundled catalog has no price for %s", name)
+		}
+		in := entry.Lines["rate_in_nanousd"]
 		f := m.Metadata["rate_in_nanousd"]
 		if m.RateInNano != in || f.Source != "reference" || f.SourceDetail == nil || !strings.HasPrefix(f.SourceDetail.Label, "Janus price catalog ") ||
 			f.SourceDetail.Kind != "model" || f.SourceDetail.URL == "" || len(m.MetadataWarnings) != 0 {

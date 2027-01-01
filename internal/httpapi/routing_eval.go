@@ -401,11 +401,9 @@ func (s *Server) evalEstimate(ctx context.Context, def, judge *store.Model, repl
 		if m == nil {
 			return 0
 		}
-		rates := usage.Rates{InNano: m.RateInNano, OutNano: m.RateOutNano, CachedNano: m.RateCachedNano}
-		if card := s.cachedRateCard(ctx, m.ID); card.OK {
-			rates = usage.Rates{InNano: card.In, OutNano: card.Out, CachedNano: card.Cached}
-		}
-		return usage.ComputeCostAll(usage.TokenCounts{In: in, Out: out}, rates)
+		rates := s.modelRates(ctx, m)
+		request, _, _ := rates.RequestPrice(1, nil)
+		return usage.TokenPrice(usage.TokenCounts{In: in, Out: out}, rates) + request
 	}
 	// About 3 bytes per token errs high for prose and code.
 	tokens := func(n int) int64 { return int64(n/3 + 1) }
@@ -620,11 +618,7 @@ func (s *Server) internalChatTo(ctx context.Context, resolved store.ResolvedMode
 		return "", 0, fmt.Errorf("HTTP %d from %s", resp.StatusCode, upstream.Name)
 	}
 	u, _ := provider.ExtractUsage(raw)
-	rates := usage.Rates{InNano: model.RateInNano, OutNano: model.RateOutNano, CachedNano: model.RateCachedNano}
-	if card := s.cachedRateCard(ctx, model.ID); card.OK {
-		rates = usage.Rates{InNano: card.In, OutNano: card.Out, CachedNano: card.Cached}
-	}
-	s.applyUsage(event, u, rates, -1)
+	s.applyUsage(event, u, s.modelRates(ctx, model), -1)
 	if s.Config != nil && s.Config.LocalOnly {
 		event.CostNano = 0
 	}

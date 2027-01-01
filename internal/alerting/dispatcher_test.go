@@ -30,7 +30,7 @@ type fixture struct {
 func newFixture(t *testing.T) *fixture {
 	t.Helper()
 	ctx := context.Background()
-	db, err := store.Open(ctx, "sqlite://"+filepath.Join(t.TempDir(), "janus.db"))
+	db, err := store.OpenMigratedSQLite(ctx, filepath.Join(t.TempDir(), "janus.db"))
 	if err != nil {
 		t.Fatalf("open store: %v", err)
 	}
@@ -142,6 +142,7 @@ func TestDispatchRoutesWebhooksByTrigger(t *testing.T) {
 		Trigger: TriggerQuotaBreach, Severity: "critical",
 		Title: "Quota breached", Body: "hard stop", UserID: f.user.ID,
 	})
+	d.Drain(ctx)
 
 	if matched.Load() != 1 {
 		t.Errorf("matching rule delivered %d webhooks, want 1", matched.Load())
@@ -183,6 +184,7 @@ func TestDispatchTriggerAllMatchesEverything(t *testing.T) {
 	d := f.dispatcher(SMTPConfig{})
 	d.Dispatch(ctx, Event{Trigger: TriggerSystem, Title: "t", Body: "b", NotifyAdmins: true})
 	d.Dispatch(ctx, Event{Trigger: TriggerQuota95, Title: "t", Body: "b", UserID: f.user.ID})
+	d.Drain(ctx)
 	if hits.Load() != 2 {
 		t.Errorf("catch-all rule delivered %d webhooks, want 2", hits.Load())
 	}
@@ -217,6 +219,7 @@ func TestEmailDeliveryIsBoundedByDeadline(t *testing.T) {
 	}()
 	port := ln.Addr().(*net.TCPAddr).Port
 
+	fastRetries(t)
 	d := f.dispatcher(SMTPConfig{
 		Host: "127.0.0.1", Port: port, From: "janus@example.com",
 		Timeout: 250 * time.Millisecond,
@@ -224,14 +227,15 @@ func TestEmailDeliveryIsBoundedByDeadline(t *testing.T) {
 
 	done := make(chan struct{})
 	go func() {
-		d.sendEmail(ctx, map[string]bool{f.user.ID: true}, Event{Title: "t", Body: "b"})
+		d.queueEmail(ctx, map[string]bool{f.user.ID: true}, Event{Title: "t", Body: "b"})
+		d.Drain(ctx)
 		close(done)
 	}()
 	select {
 	case <-done:
 		// Returned — the deadline held.
 	case <-time.After(5 * time.Second):
-		t.Fatal("sendEmail still blocked after 5s against a black-holed SMTP server; the conversation deadline is not applied")
+		t.Fatal("email delivery still blocked after 5s against a black-holed SMTP server; the conversation deadline is not applied")
 	}
 	if got := testutil.ToFloat64(f.metrics.AlertDispatch.WithLabelValues("email", "error")); got != 1 {
 		t.Errorf("email error metric = %v, want 1 (the bounded failure must be recorded)", got)
@@ -253,7 +257,7 @@ func TestEmailChannelIsGatedOnSMTPConfig(t *testing.T) {
 	// SendTest must report the misconfiguration instead of silently dropping.
 	err := d.SendTest(ctx, &store.AlertRule{
 		Trigger: TriggerQuotaBreach, Severity: "critical", Channels: []string{"email"},
-	})
+	}, "admin@example.com")
 	if err == nil || !strings.Contains(err.Error(), "SMTP") {
 		t.Errorf("SendTest over email without SMTP = %v, want an explicit SMTP error", err)
 	}
@@ -266,6 +270,7 @@ func TestEmailChannelIsGatedOnSMTPConfig(t *testing.T) {
 		t.Fatalf("create rule: %v", err)
 	}
 	d.Dispatch(ctx, Event{Trigger: TriggerQuotaBreach, Title: "t", Body: "b", UserID: f.user.ID})
+	d.Drain(ctx)
 	for _, result := range []string{"ok", "error"} {
 		if got := testutil.ToFloat64(f.metrics.AlertDispatch.WithLabelValues("email", result)); got != 0 {
 			t.Errorf("janus_alert_dispatch_total{channel=email,result=%s} = %v, want 0 while SMTP is unconfigured", result, got)
@@ -286,7 +291,7 @@ func TestSendTestDeliversWebhook(t *testing.T) {
 	d := f.dispatcher(SMTPConfig{})
 	if err := d.SendTest(ctx, &store.AlertRule{
 		Trigger: TriggerSystem, Severity: "info", Channels: []string{"webhook", "in_app"}, WebhookURL: srv.URL,
-	}); err != nil {
+	}, "admin@example.com"); err != nil {
 		t.Fatalf("SendTest: %v", err)
 	}
 	if hits.Load() != 1 {
@@ -303,7 +308,7 @@ func TestSendTestDeliversWebhook(t *testing.T) {
 	// A webhook rule without a URL must fail loudly.
 	if err := d.SendTest(ctx, &store.AlertRule{
 		Trigger: TriggerSystem, Severity: "info", Channels: []string{"webhook"},
-	}); err == nil || !strings.Contains(err.Error(), "webhook") {
+	}, "admin@example.com"); err == nil || !strings.Contains(err.Error(), "webhook") {
 		t.Errorf("SendTest without a webhook URL = %v, want an explicit webhook error", err)
 	}
 }
@@ -330,11 +335,13 @@ func TestDispatchAppliesRuleSeverityAsMinimum(t *testing.T) {
 	d := f.dispatcher(SMTPConfig{})
 	d.Dispatch(ctx, Event{Trigger: TriggerSystem, Severity: "warning", Title: "w"})
 	d.Dispatch(ctx, Event{Trigger: TriggerSystem, Severity: "info", Title: "i"})
+	d.Drain(ctx)
 	if critical.Load() != 0 || info.Load() != 2 {
 		t.Fatalf("critical rule got %d, info rule got %d; want 0 and 2", critical.Load(), info.Load())
 	}
 	d.Dispatch(ctx, Event{Trigger: TriggerSystem, Severity: "critical", Title: "c"})
 	d.Dispatch(ctx, Event{Trigger: TriggerSystem, Severity: "info", Recovery: true, Title: "r"})
+	d.Drain(ctx)
 	if critical.Load() != 2 || info.Load() != 4 {
 		t.Fatalf("critical rule got %d, info rule got %d; want 2 and 4", critical.Load(), info.Load())
 	}

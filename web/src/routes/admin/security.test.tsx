@@ -514,6 +514,54 @@ describe('security — bindings', () => {
   });
 });
 
+describe('security — combined policies', () => {
+  it('shows a row for each policy with its own mode and what it looks for', async () => {
+    const part = { kind: 'pii' as const, enabled: true, direction: 'both' as const, binding_id: 'b', floor: false };
+    const org = {
+      ...part,
+      mode: 'observe' as const,
+      policy_id: 'org',
+      policy_name: 'Watch',
+      scope_type: 'org' as const,
+      floor: true,
+      options: { classes: ['email', 'ssn_us'] },
+    };
+    const team = {
+      ...part,
+      mode: 'block' as const,
+      policy_id: 'team',
+      policy_name: 'Finance',
+      scope_type: 'group' as const,
+      options: { classes: ['ssn_us'] },
+    };
+    const effective: SecgwEffective = {
+      subject: { user_id: 'u-alice' },
+      checks: [{ ...org, mode: 'block', policy_name: 'Finance', parts: [team, org] }],
+      trace: [],
+    };
+    routeGets({
+      '/api/v1/admin/secgw/effective': effective,
+      '/api/v1/admin/users': {
+        users: [{ id: 'u-alice', email: 'alice@example.com', name: 'Alice', role: 'user', is_active: true }],
+      },
+    });
+    renderPage('/admin/security/bindings');
+    const user = userEvent.setup();
+    await user.type(await screen.findByLabelText('Pick a person'), 'Alice');
+    await user.click(await screen.findByRole('option', { name: /Alice/ }));
+    await user.click(screen.getByRole('button', { name: 'Explain' }));
+    const items = await screen.findByRole('columnheader', { name: 'Looks for' });
+    const rows = within(items.closest('table')!).getAllByRole('row').slice(1);
+    expect(rows).toHaveLength(2);
+    expect(within(rows[0]!).getByText('block')).toBeTruthy();
+    expect(within(rows[0]!).getByText('ssn us')).toBeTruthy();
+    expect(within(rows[0]!).getByText('Finance')).toBeTruthy();
+    expect(within(rows[1]!).getByText('observe')).toBeTruthy();
+    expect(within(rows[1]!).getByText('email, ssn us (Finance decides: block)')).toBeTruthy();
+    expect(screen.getByText(/each has its own row/)).toBeTruthy();
+  });
+});
+
 describe('security — bindings (fresh install)', () => {
   it('explains an unbound subject without crashing, even when the API sends null lists', async () => {
     routeGets({

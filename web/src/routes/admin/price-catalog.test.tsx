@@ -158,3 +158,11 @@ it('words the count in plain English', () => {
   expect(newerJanusText(1)).toBe('1 price in this catalog needs a newer Janus. Update Janus to use it.');
   expect(newerJanusText(1200)).toBe('1,200 prices in this catalog need a newer Janus. Update Janus to use them.');
 });
+
+it('lets a long catalog address wrap instead of widening the page', async () => {
+  const url = `https://mirror.example.com/${'catalogs/'.repeat(12)}catalog.json`;
+  const downloaded = status();
+  vi.mocked(api.get).mockResolvedValue({ ...downloaded, catalog: { ...downloaded.catalog!, origin: 'downloaded', url } });
+  renderCard();
+  expect((await screen.findByText(url)).style.overflowWrap).toBe('anywhere');
+});

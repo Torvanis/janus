@@ -259,7 +259,8 @@ it('offers the units for the model type first; More units reveals the rest; adds
   await userEvent.click(within(add).getByRole('button', { name: 'More units' }));
   expect(options()).toContain('Per image');
   expect(options()).toContain('Per second of video');
-  expect(options()).toContain('Per 1,000 pages');
+  // Janus sends no request that is billed by the page.
+  expect(options()).not.toContain('Per 1,000 pages');
   // Duplicate of an existing line is refused.
   await userEvent.selectOptions(unit, 'rate_in_nanousd');
   fireEvent.change(within(add).getByLabelText('Only when the prompt is over (tokens)'), { target: { value: '272000' } });

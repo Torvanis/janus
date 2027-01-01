@@ -278,6 +278,39 @@ func TestVideoSafetyBlocksSelfHostedJob(t *testing.T) {
 	}
 }
 
+// With classifier runs charged to requests, the check of a finished video is
+// on whoever started it, under the setting of that moment.
+func TestVideoJobCheckIsChargedToTheCaller(t *testing.T) {
+	h, engine := videoHarness(t)
+	sess := adminSession(t, h)
+	j := newVideoJudge(t)
+	h.videoJudgeModel(t, sess, j, nil)
+	h.secgwPolicy(t, videoPolicy(store.SecgwModeObserve, ""))
+	ctx := context.Background()
+	setClassifierCost(t, h, store.ClassifierCostRequest)
+	startVideoJob(t, h)
+	setClassifierCost(t, h, store.ClassifierCostSeparate)
+	engine.set("completed")
+	if n := h.server.FollowMediaJobs(ctx); n != 1 {
+		t.Fatalf("finished %d", n)
+	}
+	_ = h.server.Drain(ctx)
+	evs, _, err := h.store.ListRequests(ctx, store.RequestFilter{Limit: 100, IncludeInternal: true})
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, ev := range evs {
+		if ev.EndpointPath != "/internal/secgw/video_safety" {
+			continue
+		}
+		if ev.UserID != h.user.ID || ev.TokenID == "" || ev.RunModelID == "" || ev.ModelID == ev.RunModelID {
+			t.Errorf("the check is on %q, token %q, model %q, classifier %q", ev.UserID, ev.TokenID, ev.ModelID, ev.RunModelID)
+		}
+		return
+	}
+	t.Error("no event for the video check")
+}
+
 // A safe video completes as before; observe mode records and passes.
 func TestVideoSafetySafeAndObserve(t *testing.T) {
 	h, engine := videoHarness(t)

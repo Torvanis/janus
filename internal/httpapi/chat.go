@@ -11,6 +11,8 @@ import (
 	"strings"
 	"sync"
 	"time"
+	"unicode"
+	"unicode/utf8"
 
 	"github.com/go-chi/chi/v5"
 
@@ -57,6 +59,40 @@ type chatRuntime struct {
 	host string
 	// watching: the stop watcher runs (only while there are live runs).
 	watching bool
+	// making: files whose transcript or description is being made (onlyOne).
+	making map[string]chan struct{}
+	// searchRefused: models whose provider refused to search the web for
+	// them, and when (chat_provider_search.go).
+	searchRefused sync.Map
+	// searchEffort: thinking efforts with which a provider refused to search
+	// for a model, and the one to send instead.
+	searchEffort sync.Map
+}
+
+// onlyOne waits until nobody else on this replica works on key, then holds
+// it until done is called; false when ctx ended first.
+func (rt *chatRuntime) onlyOne(ctx context.Context, key string) (done func(), ok bool) {
+	for {
+		rt.mu.Lock()
+		busy := rt.making[key]
+		if busy == nil {
+			ch := make(chan struct{})
+			rt.making[key] = ch
+			rt.mu.Unlock()
+			return func() {
+				rt.mu.Lock()
+				delete(rt.making, key)
+				rt.mu.Unlock()
+				close(ch)
+			}, true
+		}
+		rt.mu.Unlock()
+		select {
+		case <-busy:
+		case <-ctx.Done():
+			return nil, false
+		}
+	}
 }
 
 type chatLiveRun struct {
@@ -68,6 +104,37 @@ type chatLiveRun struct {
 	status string
 	cancel context.CancelFunc
 	msg    *store.ChatMessage
+	userID string
+	// shutdown: this replica is stopping and ended the reply.
+	shutdown bool
+	// withdrawn is set when the reply is removed from the chat: a voice call
+	// stopped it before anything of it was heard.
+	withdrawn bool
+}
+
+// stoppedStatus is the final status of a reply whose work was cancelled:
+// stopped by the person, or interrupted by this replica's shutdown.
+func (r *chatLiveRun) stoppedStatus() string {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	if !r.shutdown {
+		return store.ChatStatusStopped
+	}
+	r.msg.ErrorCode, r.msg.ErrorMessage = store.ChatInterruptedCode, store.ChatInterruptedMessage
+	return store.ChatStatusInterrupted
+}
+
+func (r *chatLiveRun) withdraw() {
+	r.mu.Lock()
+	r.withdrawn = true
+	r.mu.Unlock()
+	r.cancel()
+}
+
+func (r *chatLiveRun) isWithdrawn() bool {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	return r.withdrawn
 }
 
 func (r *chatLiveRun) snapshot() (content, reasoning, status string) {
@@ -76,12 +143,78 @@ func (r *chatLiveRun) snapshot() (content, reasoning, status string) {
 	return r.content.String(), r.reasoning.String(), r.status
 }
 
+// toolsUsed counts the tools the reply used so far, without those a provider
+// reports afterwards: they say nothing about where in the text they ran. last
+// is how much text there was when the last of them began, and ours the same
+// for the last one that Janus ran.
+func (r *chatLiveRun) toolsUsed() (n, last, ours int) {
+	r.extras.mu.Lock()
+	defer r.extras.mu.Unlock()
+	return len(r.extras.Activity) - r.extras.late, r.extras.lastAt, r.extras.oursAt
+}
+
+// wrote tells the tools how much text there is now. r.mu is held.
+func (r *chatLiveRun) wrote() {
+	r.extras.mu.Lock()
+	defer r.extras.mu.Unlock()
+	n := r.content.Len()
+	r.extras.written, r.extras.lastAt, r.extras.oursAt = n, min(n, r.extras.lastAt), min(n, r.extras.oursAt)
+}
+
 func (s *Server) chatRT() *chatRuntime {
 	s.chatOnce.Do(func() {
 		host, _ := os.Hostname()
-		s.chat = &chatRuntime{runs: map[string]*chatLiveRun{}, host: host}
+		s.chat = &chatRuntime{runs: map[string]*chatLiveRun{}, making: map[string]chan struct{}{}, host: host}
 	})
 	return s.chat
+}
+
+// chatRunsLeft counts the replies this replica is still writing.
+func (s *Server) chatRunsLeft() int {
+	rt := s.chatRT()
+	rt.mu.Lock()
+	defer rt.mu.Unlock()
+	return len(rt.runs)
+}
+
+// WaitChatReplies waits until this replica writes no Chat reply any more or
+// ctx ends, and returns how many are left. A reply is not a request: it goes on
+// when its page is closed or follows it through another replica, so
+// http.Server.Shutdown does not wait for it.
+func (s *Server) WaitChatReplies(ctx context.Context) int {
+	tick := time.NewTicker(50 * time.Millisecond)
+	defer tick.Stop()
+	for {
+		n := s.chatRunsLeft()
+		if n == 0 {
+			return 0
+		}
+		select {
+		case <-ctx.Done():
+			return n
+		case <-tick.C:
+		}
+	}
+}
+
+// FinishChatReplies lets the Chat replies being written finish until ctx ends
+// and then ends the rest. Each of those keeps its text and is marked
+// interrupted; WaitChatReplies waits for that.
+func (s *Server) FinishChatReplies(ctx context.Context) {
+	left := s.WaitChatReplies(ctx)
+	if left == 0 {
+		return
+	}
+	s.Logger.Warn("shutdown grace period ended with chat replies still being written; ending them", "replies", left)
+	rt := s.chatRT()
+	rt.mu.Lock()
+	defer rt.mu.Unlock()
+	for _, live := range rt.runs {
+		live.mu.Lock()
+		live.shutdown = true
+		live.mu.Unlock()
+		live.cancel()
+	}
 }
 
 func (s *Server) mountChatRoutes(pr chi.Router) {
@@ -126,7 +259,11 @@ func (s *Server) mountChatRoutes(pr chi.Router) {
 		cr.Delete("/conversations/{id}/shares/{share}", s.handleChatShareRevoke)
 		cr.Get("/shared/{share}", s.handleChatShareGet)
 		cr.Post("/conversations/{id}/messages", s.handleChatSend)
+		cr.Post("/conversations/{id}/messages/{message}/speech", s.handleChatReadAloud)
 		cr.Get("/runs/{id}/events", s.handleChatEvents)
+		cr.Post("/voice/tickets", s.handleChatVoiceTicket)
+		cr.Get("/voice/call", s.handleChatVoiceCall)
+		cr.Post("/voice/sample", s.handleChatVoiceSample)
 		cr.Post("/attachments", s.handleChatUpload)
 		cr.Get("/attachments/{id}/content", s.handleChatAttachmentContent)
 		cr.Delete("/attachments/{id}", s.handleChatAttachmentDelete)
@@ -138,7 +275,7 @@ func (s *Server) startChatReaper() {
 	rt := s.chatRT()
 	rt.once.Do(func() {
 		go func() {
-			t := time.NewTicker(chatReapEvery)
+			t, begun := time.NewTicker(chatReapEvery), time.Now()
 			defer t.Stop()
 			for range t.C {
 				ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
@@ -155,6 +292,10 @@ func (s *Server) startChatReaper() {
 				// Temporary chats go once idle for a day.
 				ctx, cancel = context.WithTimeout(context.Background(), time.Minute)
 				s.chatSweepTemporary(ctx, time.Now())
+				cancel()
+				// The search service is tried when that is due.
+				ctx, cancel = context.WithTimeout(context.Background(), time.Minute)
+				s.chatCheckSearch(ctx, time.Since(begun))
 				cancel()
 				// Chats that went quiet get their name.
 				s.chatSweepNaming(time.Now())
@@ -199,8 +340,12 @@ type chatMessageView struct {
 	Sources  []chatSource   `json:"sources,omitempty"`
 	// Question: the model asked the person this (ask_user).
 	Question *chatQuestion `json:"question,omitempty"`
+	// SearchSuggestions is Google's HTML for an answer it grounded.
+	SearchSuggestions string `json:"search_suggestions,omitempty"`
 	// CompareGroup is shared by replies made side by side (Compare).
 	CompareGroup string `json:"compare_group,omitempty"`
+	// Spoken marks a message of a voice call.
+	Spoken *chatSpoken `json:"spoken,omitempty"`
 }
 
 // chatReplyNotes is the request-log context shown under a reply.
@@ -219,7 +364,7 @@ func chatNotesFrom(n store.ChatRequestNote) *chatReplyNotes {
 		out.RequestedModel = n.RequestedModel
 	}
 	// "checked" (inspected, clean) is not news to the reader.
-	if n.SecgwAction != "" && n.SecgwAction != store.SecgwActionChecked {
+	if n.SecgwAction != "" && n.SecgwAction != store.SecgwActionChecked && n.SecgwAction != store.SecgwActionPartlyChecked {
 		out.SecgwAction, out.SecgwViolations = n.SecgwAction, n.SecgwViolations
 	}
 	if *out == (chatReplyNotes{}) {
@@ -262,8 +407,9 @@ func (s *Server) chatView(m *store.ChatMessage) chatMessageView {
 		LatencyMs: m.LatencyMs, TTFBMs: m.TTFBMs, CreatedAt: store.FormatTime(m.CreatedAt),
 	}
 	if e := s.chatDecodeExtras(m.ExtrasEnc); e != nil {
-		v.Activity, v.Sources, v.Question = e.Activity, e.Sources, e.Question
+		v.Activity, v.Sources, v.Question, v.SearchSuggestions = e.Activity, e.Sources, e.Question, e.SearchSuggestions
 	}
+	v.Spoken = s.chatDecodeSpoken(m.SpokenEnc)
 	return v
 }
 
@@ -350,7 +496,7 @@ func (s *Server) applyChatConversationBody(ctx context.Context, c *store.ChatCon
 	}
 	if body.Instructions != nil {
 		v := strings.TrimSpace(*body.Instructions)
-		if len(v) > chatMaxInstructionChars {
+		if utf8.RuneCountInString(v) > chatMaxInstructionChars {
 			return ErrInvalidRequest("Instructions can be at most 8,000 characters").WithParam("instructions")
 		}
 		if v != "" && v != strings.TrimSpace(s.chatDecrypt(c.InstructionsEnc)) && !s.chatAdmin(ctx).InstructionsEnabled {
@@ -482,24 +628,37 @@ func (s *Server) handleChatUpdate(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	oldTitle := c.Title
-	if body.Title != nil {
-		c.Title = strings.TrimSpace(*body.Title)
-	}
-	if body.Model != nil {
-		c.ModelName = strings.TrimSpace(*body.Model)
-	}
-	if body.LeafID != nil {
-		c.CurrentLeafID = *body.LeafID
-	}
 	if apiErr := s.applyChatConversationBody(r.Context(), c, body); apiErr != nil {
 		WriteError(w, r, apiErr)
 		return
 	}
-	if err := s.Store.UpdateChatConversation(r.Context(), c); err != nil {
-		WriteError(w, r, err)
+	// Only what was asked for is written: a message sent at the same moment
+	// has moved the chat on since c was read.
+	var patch store.ChatConversationPatch
+	if body.Title != nil {
+		title := strings.TrimSpace(*body.Title)
+		patch.Title = &title
+	}
+	if body.Model != nil {
+		model := strings.TrimSpace(*body.Model)
+		patch.ModelName = &model
+	}
+	patch.CurrentLeafID = body.LeafID
+	if body.Pinned != nil {
+		patch.Pinned = &c.Pinned
+	}
+	if body.Instructions != nil {
+		patch.InstructionsEnc = &c.InstructionsEnc
+	}
+	err = s.Store.PatchChatConversation(r.Context(), user.ID, c.ID, patch)
+	if err == nil {
+		c, err = s.Store.ChatConversation(r.Context(), user.ID, c.ID)
+	}
+	if err != nil {
+		WriteError(w, r, chatNotFound(err))
 		return
 	}
-	if c.Title != oldTitle {
+	if patch.Title != nil && *patch.Title != oldTitle && c.Title == *patch.Title {
 		s.chatIndexTitle(r.Context(), c)
 		// A person named it: automatic naming leaves it alone.
 		_ = s.Store.MarkChatNamed(r.Context(), user.ID, c.ID)
@@ -510,23 +669,40 @@ func (s *Server) handleChatUpdate(w http.ResponseWriter, r *http.Request) {
 func (s *Server) handleChatDelete(w http.ResponseWriter, r *http.Request) {
 	user := UserFrom(r.Context())
 	id := chi.URLParam(r, "id")
-	atts, err := s.Store.ChatAttachmentsForConversation(r.Context(), user.ID, id)
-	if err != nil {
-		WriteError(w, r, err)
-		return
-	}
 	if err := s.Store.DeleteChatConversation(r.Context(), user.ID, id); err != nil {
 		WriteError(w, r, err)
 		return
 	}
+	s.chatStopHere(user.ID, id)
 	// Its share links end with it.
 	if err := s.Store.RevokeChatSharesForConversation(r.Context(), user.ID, id); err != nil {
 		s.Logger.Warn("revoke chat shares", "error", err.Error(), "conversation_id", id)
 	}
-	// The conversation is gone for the user either way; its files are
-	// removed best effort (failures are logged).
-	s.chatDeleteAttachments(r.Context(), atts)
+	// The conversation is gone for the user either way. Its files are
+	// listed after the delete, so one a reply stored just before is among
+	// them; what cannot be removed now, a later sweep removes. (A temporary
+	// chat goes for good with the next sweep: chatSweepTemporary.)
+	atts, err := s.Store.ChatAttachmentsForConversation(r.Context(), user.ID, id)
+	if err == nil {
+		err = s.chatDeleteAttachments(r.Context(), atts)
+	}
+	if err != nil {
+		s.Logger.Warn("delete the files of a deleted chat", "error", err.Error(), "conversation_id", id)
+	}
 	w.WriteHeader(http.StatusNoContent)
+}
+
+// chatStopHere stops the replies this replica is writing in a conversation
+// that was deleted (other replicas see the stop asked for in the database).
+func (s *Server) chatStopHere(userID, conversationID string) {
+	rt := s.chatRT()
+	rt.mu.Lock()
+	defer rt.mu.Unlock()
+	for _, live := range rt.runs {
+		if live.msg.ConversationID == conversationID && live.userID == userID {
+			live.cancel()
+		}
+	}
 }
 
 // --- send --------------------------------------------------------------------
@@ -635,8 +811,18 @@ func (s *Server) handleChatSend(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 	}
+	for _, m := range append([]string{c.ModelName}, compare...) {
+		if err := s.chatModelAnswers(ctx, user, m, "the message was not sent"); err != nil {
+			WriteError(w, r, err)
+			return
+		}
+	}
 	if body.Research && s.chatImageModel(ctx, c.ModelName) {
 		WriteError(w, r, ErrInvalidRequest("Deep research needs a chat model.").WithParam("research"))
+		return
+	}
+	if body.Research && !s.chatCanSearch(ctx, user, c.ModelName) {
+		WriteError(w, r, errChatResearch(c.ModelName, s.chatNoSearch(ctx, []string{c.ModelName})))
 		return
 	}
 	team, err := s.chatBillingTeam(ctx, user)
@@ -709,7 +895,7 @@ func (s *Server) handleChatSend(w http.ResponseWriter, r *http.Request) {
 	if len(compare) > 0 {
 		group = store.NewID()
 	}
-	first, err := s.chatStartReply(r, user, token, c, c.ModelName, userMsgID, byID, branchAtts, body.Research, question, group)
+	first, err := s.chatStartReply(r, user, token, c, c.ModelName, userMsgID, byID, branchAtts, body.Research, question, group, nil)
 	if err != nil {
 		WriteError(w, r, err)
 		return
@@ -723,18 +909,33 @@ func (s *Server) handleChatSend(w http.ResponseWriter, r *http.Request) {
 		}
 		c.Title = chatTitle(t)
 	}
-	if err := s.Store.UpdateChatConversation(ctx, c); err != nil {
-		WriteError(w, r, err)
+	sentTitle := c.Title
+	if body.ParentID == nil && !body.Regenerate {
+		byID[userMsgID].ParentID, err = s.Store.UpdateChatAfterTyping(ctx, c, parent, userMsgID)
+	} else {
+		err = s.Store.UpdateChatAfterSend(ctx, c)
+	}
+	if err == nil {
+		// What the page gets back includes a rename or a pin made meanwhile.
+		c, err = s.Store.ChatConversation(ctx, user.ID, c.ID)
+	}
+	if errors.Is(err, store.ErrNotFound) {
+		// Deleted while the message was being sent: the delete did not see
+		// this reply yet, so stop it here.
+		s.chatStopHere(user.ID, first.msg.ConversationID)
+	}
+	if err != nil {
+		WriteError(w, r, chatNotFound(err))
 		return
 	}
-	if newTitle {
+	if newTitle && c.Title == sentTitle {
 		s.chatIndexTitle(ctx, c)
 	}
 	// Compare: the same message answered by each other model, side by
 	// side (sibling replies sharing a compare group).
 	var others []map[string]any
 	for _, m := range compare {
-		rep, err := s.chatStartReply(r, user, token, c, m, userMsgID, byID, branchAtts, false, question, group)
+		rep, err := s.chatStartReply(r, user, token, c, m, userMsgID, byID, branchAtts, false, question, group, nil)
 		if err != nil {
 			s.Logger.Warn("chat compare: start reply", "model", m, "error", err.Error())
 			continue
@@ -759,12 +960,14 @@ type chatReplyStart struct {
 	msg      *store.ChatMessage
 	view     chatMessageView
 	warnings []string
+	live     *chatLiveRun
 }
 
 // chatStartReply builds the request for one model answering userMsgID and
-// starts its run (server-owned, detached from the request).
+// starts its run (server-owned, detached from the request). spoken is
+// set when a voice will say the answer, and names what was asked in the call.
 func (s *Server) chatStartReply(r *http.Request, user *store.User, token *store.Token, c *store.ChatConversation, model, userMsgID string,
-	byID map[string]*store.ChatMessage, branchAtts map[string][]*store.ChatAttachment, research bool, question, group string) (*chatReplyStart, error) {
+	byID map[string]*store.ChatMessage, branchAtts map[string][]*store.ChatAttachment, research bool, question, group string, spoken *saidInCall) (*chatReplyStart, error) {
 	ctx := r.Context()
 	// Fit the branch into the model's context window: the oldest turns go
 	// first, the new question always stays. The count is shown in the thread.
@@ -773,23 +976,31 @@ func (s *Server) chatStartReply(r *http.Request, user *store.User, token *store.
 	var imageModel string
 	var assist chatAssist
 	var edit *chatEditPlan
+	var provider bool
 	// The person's settings for every chat: tool switches, thinking.
 	prefs := s.chatPrefsFor(ctx, user.ID)
+	if research {
+		prefs = s.chatResearchPrefs(ctx, user, model, prefs)
+	}
 	imageRun := s.chatImageModel(ctx, model)
 	if !imageRun {
-		tools = s.chatToolsFor(ctx, prefs.ToolsOff, model)
+		once := withLookups(ctx)
+		provider = s.chatProviderSearch(ctx, user, prefs)
+		tools = chatWithoutUnread(s.chatToolsFor(once, prefs.ToolsOff, provider, model), s.chatSearchMustBeRead(ctx, user))
 		if slices.Contains(tools, store.ChatToolImage) {
-			if imageModel = s.chatImageModelFor(ctx, user, c); imageModel == "" {
+			if imageModel = s.chatImageModelFor(once, user, c); imageModel == "" {
 				tools = slices.DeleteFunc(tools, func(t string) bool { return t == store.ChatToolImage })
 			}
 		}
-		assist = s.chatAssistFor(ctx, user, c, prefs, model, research)
-		if group != "" {
-			assist.Ask = false // Compare: several models would each stop to ask
+		assist = s.chatAssistFor(once, user, c, prefs, model, research)
+		if group != "" || spoken != nil {
+			// Compare: several models would each stop to ask. In a voice
+			// call the model asks aloud.
+			assist.Ask = false
 		}
 		// Editing pictures: the branch's pictures get handles the model
 		// sees (only then; a chat with no edit model keeps its history).
-		if edit = s.chatEditPlanFor(ctx, user, c, tools, byID, branchAtts, userMsgID); edit != nil && len(edit.Refs.order) > 0 {
+		if edit = s.chatEditPlanFor(once, user, c, tools, byID, branchAtts, userMsgID); edit != nil && len(edit.Refs.order) > 0 {
 			build.refs = edit.Refs
 		}
 	}
@@ -807,7 +1018,7 @@ func (s *Server) chatStartReply(r *http.Request, user *store.User, token *store.
 	}
 	// (Janus's own page reader needs no note: its tool description says
 	// when to use it, and a chat with no other tools keeps its prompt.)
-	if note := chatToolsNote(tools); note != "" {
+	if note := chatToolsNote(s.chatSureTools(ctx, model, tools)); note != "" {
 		// Tell the model it can search here, so it does instead of
 		// answering "I have no live data".
 		sys = strings.TrimSpace(sys + "\n\n" + note)
@@ -815,10 +1026,17 @@ func (s *Server) chatStartReply(r *http.Request, user *store.User, token *store.
 	if research {
 		sys = strings.TrimSpace(sys + "\n\n" + chatResearchPrompt(assist.ReadPage))
 	}
+	if spoken != nil {
+		sys = strings.TrimSpace(sys + "\n\n" + spoken.note())
+	}
+	if !imageRun {
+		sys = strings.TrimSpace(sys + "\n\n" + chatToday(r, time.Now())) // last: it changes every day
+	}
 	if sys != "" {
 		wire = append([]chatWireMessage{{Role: "system", Content: sys}}, wire...)
 	}
-	history, dropped := trimChatHistory(wire, s.chatContextWindow(ctx, model))
+	window := s.chatContextWindow(ctx, model)
+	history, dropped := trimChatHistory(wire, window)
 	build.inlineImages(ctx, history)
 	if !imageRun {
 		assist.Files = chatReadableFiles(build.files)
@@ -842,8 +1060,12 @@ func (s *Server) chatStartReply(r *http.Request, user *store.User, token *store.
 	// Every call this reply makes carries the browser's address and
 	// headers, the conversation (auto-routing stickiness) and this
 	// message (the footer sums them; only the first counts as a request).
-	runCtx, cancel := context.WithCancel(withChatOrigin(context.WithoutCancel(ctx), s.chatOriginFor(r, c.ID, am.ID, requestID)))
-	live := &chatLiveRun{status: store.ChatStatusStreaming, cancel: cancel, msg: am}
+	origin := s.chatOriginFor(r, c.ID, am.ID, requestID)
+	if origin.said = spoken; spoken != nil {
+		origin.voiceCallID = spoken.call
+	}
+	runCtx, cancel := context.WithCancel(withChatOrigin(context.WithoutCancel(ctx), origin))
+	live := &chatLiveRun{status: store.ChatStatusStreaming, cancel: cancel, msg: am, userID: user.ID}
 	// The reply view is taken before the run goroutine starts: the run
 	// writes am's error fields when it fails, and a fast failure would race
 	// a view taken afterwards.
@@ -858,15 +1080,15 @@ func (s *Server) chatStartReply(r *http.Request, user *store.User, token *store.
 		// endpoints take one description).
 		go s.runChatImage(runCtx, run, live, user, token, model, question, requestID)
 	} else {
-		go s.runChat(runCtx, run, live, user, token, chatRunPlan{Model: model, Effort: prefs.Effort, Tools: tools,
-			ImageModel: imageModel, Edit: edit, Assist: assist, Research: research, History: history, RequestID: requestID, Question: question})
+		go s.runChat(runCtx, run, live, user, token, chatRunPlan{Model: model, Effort: prefs.Effort, Tools: tools, ProviderSearch: provider,
+			ImageModel: imageModel, Edit: edit, Assist: assist, Research: research, History: history, Window: window, Zone: chatZone(r), RequestID: requestID, Question: question})
 	}
 	view.CompareGroup = group
 	warnings := build.warnings
 	if warnings == nil {
 		warnings = []string{}
 	}
-	return &chatReplyStart{runID: run.ID, msg: am, view: view, warnings: warnings}, nil
+	return &chatReplyStart{runID: run.ID, msg: am, view: view, warnings: warnings, live: live}, nil
 }
 
 func chatTitle(first string) string {
@@ -904,8 +1126,22 @@ func (s *Server) chatHistory(ctx context.Context, build *chatHistoryBuild, byID 
 			continue
 		}
 		text := s.chatDecrypt(m.ContentEnc)
+		if m.Role == store.ChatRoleAssistant {
+			text = chatForModel(text)
+			spoken := s.chatDecodeSpoken(m.SpokenEnc)
+			if spoken != nil && spoken.Dropped && len(atts[m.ID]) == 0 {
+				if strings.TrimSpace(text) != "" {
+					out = append(out, chatWireMessage{Role: m.Role, Content: text + "\n\n" + chatDroppedNote})
+				}
+				continue
+			}
+			if text != "" {
+				text += chatSpokenHistory(spoken)
+			}
+		}
 		build.files = append(build.files, atts[m.ID]...)
-		if m.Role == store.ChatRoleAssistant && (m.Status == store.ChatStatusComplete || m.Status == store.ChatStatusStopped) && len(atts[m.ID]) > 0 {
+		cutShort := m.Role == store.ChatRoleAssistant && m.Status == store.ChatStatusInterrupted
+		if m.Role == store.ChatRoleAssistant && (m.Status == store.ChatStatusComplete || m.Status == store.ChatStatusStopped || cutShort) && len(atts[m.ID]) > 0 {
 			// What an earlier reply made: its text, then each file by
 			// its real kind. Text files it handed over come back in full
 			// (up to a budget) so the model can review or change them;
@@ -914,6 +1150,9 @@ func (s *Server) chatHistory(ctx context.Context, build *chatHistoryBuild, byID 
 			g := build.generated(ctx, m, text, atts[m.ID])
 			if m.Status == store.ChatStatusStopped {
 				appendToolNote(&g, "\n\n"+s.chatStoppedNote(m, true))
+			}
+			if cutShort {
+				appendToolNote(&g, "\n\n"+chatCutShortNote)
 			}
 			out = append(out, g)
 			continue
@@ -929,6 +1168,12 @@ func (s *Server) chatHistory(ctx context.Context, build *chatHistoryBuild, byID 
 			} else {
 				out = append(out, chatWireMessage{Role: m.Role, Content: text + "\n\n" + s.chatStoppedNote(m, true)})
 			}
+			continue
+		}
+		if cutShort && strings.TrimSpace(text) != "" {
+			// Janus stopped while it was written. The person sees the text,
+			// so the model has it too.
+			out = append(out, chatWireMessage{Role: m.Role, Content: text + "\n\n" + chatCutShortNote})
 			continue
 		}
 		if m.Role == store.ChatRoleAssistant && m.Status == store.ChatStatusComplete {
@@ -950,6 +1195,10 @@ func (s *Server) chatHistory(ctx context.Context, build *chatHistoryBuild, byID 
 	}
 	return out
 }
+
+// chatCutShortNote ends the text of a reply that Janus could not finish
+// (store.ChatStatusInterrupted), as a later turn's model reads it.
+const chatCutShortNote = "[This reply was cut short here: the server that was writing it stopped. The user did not stop it, and sees it marked as interrupted. If they ask you to go on, continue from where it ends.]"
 
 // chatStoppedNote is how a later turn's model learns that the user stopped
 // a reply: after its partial text (answered), or as the whole turn when it
@@ -1018,6 +1267,9 @@ type chatSink struct {
 	errCd  string
 	// calls are the function tool calls the model made (by stream index).
 	calls []chatToolCall
+	// refusal is what the provider wrote in place of an answer, or after the
+	// part of one it let through.
+	refusal strings.Builder
 }
 
 // chatToolCall is one function call the chat model asked Janus to run.
@@ -1091,6 +1343,7 @@ func (k *chatSink) line(line []byte) {
 		Choices []struct {
 			Delta struct {
 				Content          string          `json:"content"`
+				Refusal          string          `json:"refusal"`
 				ReasoningContent string          `json:"reasoning_content"`
 				Reasoning        string          `json:"reasoning"`
 				Activity         json.RawMessage `json:"janus_activity"`
@@ -1125,9 +1378,11 @@ func (k *chatSink) line(line []byte) {
 	k.live.mu.Lock()
 	for _, ch := range frame.Choices {
 		k.live.content.WriteString(ch.Delta.Content)
+		k.refusal.WriteString(ch.Delta.Refusal)
 		k.live.reasoning.WriteString(ch.Delta.ReasoningContent)
 		k.live.reasoning.WriteString(ch.Delta.Reasoning)
 	}
+	k.live.wrote()
 	k.live.mu.Unlock()
 }
 
@@ -1142,6 +1397,7 @@ func (k *chatSink) finishRaw() {
 		Choices []struct {
 			Message struct {
 				Content          string `json:"content"`
+				Refusal          string `json:"refusal"`
 				ReasoningContent string `json:"reasoning_content"`
 				ToolCalls        []struct {
 					ID       string `json:"id"`
@@ -1166,8 +1422,10 @@ func (k *chatSink) finishRaw() {
 	k.live.mu.Lock()
 	for _, ch := range body.Choices {
 		k.live.content.WriteString(ch.Message.Content)
+		k.refusal.WriteString(ch.Message.Refusal)
 		k.live.reasoning.WriteString(ch.Message.ReasoningContent)
 	}
+	k.live.wrote()
 	k.live.mu.Unlock()
 	for _, ch := range body.Choices {
 		for i, tc := range ch.Message.ToolCalls {
@@ -1176,8 +1434,67 @@ func (k *chatSink) finishRaw() {
 	}
 }
 
+// toolsRefused reports a request refused for the function tools in it.
+func (k *chatSink) toolsRefused() bool {
+	return (k.status == http.StatusBadRequest || k.status == http.StatusUnprocessableEntity) && strings.Contains(strings.ToLower(k.errMsg), "tool")
+}
+
+// searchRefused reports that the provider does not search the web for this
+// request: for the model at all, or with the thinking effort when there is no
+// higher one to try (chat_provider_search.go).
+func (k *chatSink) searchRefused() bool {
+	_, effort := chatSearchEffortRefused(k.errMsg)
+	return k.errCd == chatSearchRefusedCode || k.status == http.StatusBadRequest && effort
+}
+
+// finishRefusal puts a refusal into the reply: as its text, or below the text
+// that came before it.
+func (k *chatSink) finishRefusal() {
+	text := strings.TrimSpace(k.refusal.String())
+	if text == "" || k.errCd != "" {
+		return
+	}
+	if last, _ := utf8.DecodeLastRuneInString(text); unicode.IsLetter(last) || unicode.IsDigit(last) || last == ')' {
+		text += "."
+	}
+	k.live.mu.Lock()
+	defer k.live.mu.Unlock()
+	if said := k.live.content.String(); strings.TrimSpace(said) != "" && !strings.HasSuffix(said, "\n\n") {
+		text = "\n\n" + text
+	}
+	k.live.content.WriteString(text)
+	k.live.wrote()
+}
+
+// chatKeepAlive heartbeats a run until the returned function is called, so
+// the reaper on any replica knows it is alive whatever it is doing: waiting
+// for a model, reading slow pages, searching, or having tool output checked.
+// A stop asked for on another replica cancels it.
+func (s *Server) chatKeepAlive(run *store.ChatRun, live *chatLiveRun) (stop func()) {
+	done := make(chan struct{})
+	go func() {
+		tick := time.NewTicker(chatFlushEvery)
+		defer tick.Stop()
+		for seq := int64(1); ; seq++ {
+			select {
+			case <-done:
+				return
+			case <-tick.C:
+			}
+			bg, cancel := context.WithTimeout(context.Background(), 3*time.Second)
+			asked, err := s.Store.HeartbeatChatRun(bg, run.ID, seq)
+			cancel()
+			if err == nil && asked {
+				live.cancel()
+			}
+		}
+	}()
+	return func() { close(done) }
+}
+
 func (s *Server) runChat(ctx context.Context, run *store.ChatRun, live *chatLiveRun, user *store.User, token *store.Token, plan chatRunPlan) {
 	model, effort, tools, history, requestID := plan.Model, plan.Effort, plan.Tools, plan.History, plan.RequestID
+	defer s.chatKeepAlive(run, live)()
 	rt := s.chatRT()
 	defer func() {
 		rt.mu.Lock()
@@ -1185,21 +1502,23 @@ func (s *Server) runChat(ctx context.Context, run *store.ChatRun, live *chatLive
 		rt.mu.Unlock()
 		live.cancel()
 	}()
-	// Janus runs the search itself when the model's provider has none.
-	janusSearch := s.chatJanusSearch(ctx, model, tools)
+	// Who searches the web is settled for each request, by the model that
+	// serves it (chat_provider_search.go).
+	searches := slices.Contains(tools, store.ChatToolWebSearch)
+	janusSearch := searches && s.chatSearchReady(ctx)
 	var hosted []string
 	for _, t := range tools {
-		if t == store.ChatToolImage || (t == store.ChatToolWebSearch && janusSearch) {
+		if t == store.ChatToolImage || t == store.ChatToolWebSearch {
 			continue
 		}
 		hosted = append(hosted, t)
 	}
-	box := &chatToolbox{s: s, run: run, live: live, user: user, token: token, plan: plan, search: janusSearch,
+	box := &chatToolbox{s: s, run: run, live: live, user: user, token: token, plan: plan, search: janusSearch, providerSearch: searches && plan.ProviderSearch,
 		image: plan.ImageModel != "" && slices.Contains(tools, store.ChatToolImage), maxSearch: chatMaxSearchRounds, borrowed: map[string]bool{},
 		// A model known to take no function tools is not offered Janus's
 		// (the 400 retry below stays as the fallback for unknown ones).
 		functionsOff: s.chatModelRefusesTools(ctx, user, model)}
-	box.judge = s.chatToolJudgeFor(ctx, user, plan, live)
+	box.judge = s.chatToolJudgeFor(context.WithValue(ctx, ctxToken, token), user, plan, live)
 	// Sound and video this model cannot take become text first.
 	box.convertMedia(ctx, history)
 	judgedMedia := box.judge.judgeMediaText(ctx, history)
@@ -1208,7 +1527,16 @@ func (s *Server) runChat(ctx context.Context, run *store.ChatRun, live *chatLive
 		box.maxSearch, maxRounds = chatResearchSearchRounds, chatResearchToolRounds
 	}
 	toolRound := false
-	request := func(messages []chatWireMessage, id string) (*chatSink, bool) {
+	toolList := func() []any { return append(chatToolsBody(hosted), box.defs()...) }
+	// firstID is the reply's first call that a provider took, and answerID the
+	// last one made, which writes the answer.
+	firstID, answerID := requestID, requestID
+	// All requests of the reply go where its first one went, unless that
+	// stops serving. Who searches is asked again for each of them, because
+	// it depends on the model that serves.
+	steps := withReplyRoute(chatToolOutputJudged(ctx, judgedMedia))
+	var turn *chatSearchTurn
+	send := func(messages []chatWireMessage, id string) (*chatSink, bool) {
 		body := map[string]any{
 			"model": model, "messages": messages, "stream": true,
 			"stream_options": map[string]any{"include_usage": true},
@@ -1218,8 +1546,7 @@ func (s *Server) runChat(ctx context.Context, run *store.ChatRun, live *chatLive
 			// clamps it) and records any change on the request log.
 			body["reasoning_effort"] = effort
 		}
-		list := append(chatToolsBody(hosted), box.defs()...)
-		if len(list) > 0 {
+		if list := toolList(); len(list) > 0 {
 			// Provider-run tools make the proxy serve the request through
 			// the provider's Responses API, which searches and cites.
 			body["tools"] = list
@@ -1235,36 +1562,101 @@ func (s *Server) runChat(ctx context.Context, run *store.ChatRun, live *chatLive
 				agent = chatResearchClientApp
 			}
 		}
-		req, err := chatProxyRequest(chatToolOutputJudged(ctx, judgedMedia), user, token, id, agent, payload)
+		turn = box.searchTurn()
+		live.beginCall()
+		req, err := chatProxyRequest(withChatSearchTurn(steps, turn), user, token, id, agent, payload)
 		if err != nil {
 			s.chatFail(run, live, "chat.internal", "The reply could not be started.")
 			return nil, false
 		}
 		sink := &chatSink{header: http.Header{}, live: live}
-		s.chatDriveProxy(run, live, sink, req, id)
+		answerID = id
+		s.chatDriveProxy(live, sink, req, id)
 		sink.finishRaw()
+		sink.finishRefusal()
+		if turn.readerGiven() && !plan.Assist.ReadPage {
+			// The administrator, or a child's age range, no longer allows
+			// the provider's page reader. Janus reads instead, and what it
+			// reads is checked by the rules of now; a child's call is not
+			// run without them.
+			judge := s.chatToolJudgeFor(context.WithValue(ctx, ctxToken, token), user, plan, live)
+			if judge != nil || !s.childSearchMustBeRead(ctx, user) {
+				box.judge, box.readerGiven = judge, true
+			}
+		}
+		if turn.wasRedacted() {
+			live.extras.dropPlaces()
+		}
+		if by, key := turn.who(); by != "" && by != chatSearchByJanus && chatSearchWasRefused(sink.status, sink.errMsg) {
+			s.noteSearchRefused(key)
+			sink.errCd, sink.errMsg = chatSearchRefusedCode, chatSearchRefusedMessage(by)
+		}
 		return sink, true
+	}
+	// request is send, and once more when the provider refuses to search and
+	// Janus may. The provider did nothing for the refused one, and nothing of
+	// it was shown or billed. The rest of the reply stays with Janus.
+	request := func(messages []chatWireMessage, id string) (*chatSink, bool) {
+		sink, ok := send(messages, id)
+		if !ok || ctx.Err() != nil || !turn.janusInstead() || !sink.searchRefused() {
+			return sink, ok
+		}
+		by, _ := turn.who()
+		box.providerSearch = false
+		live.extras.searchInstead(by)
+		again := store.NewID()
+		next, ok := send(messages, again)
+		if ok && next.toolsRefused() && sink.errCd == chatSearchRefusedCode {
+			return sink, true // it takes no function tools: Janus cannot search either
+		}
+		if id == firstID {
+			firstID = again
+			if box.judge != nil {
+				// What Janus finds now belongs to the request that answers.
+				box.judge.plan.RequestID = again
+			}
+		}
+		return next, ok
 	}
 	sink, ok := request(history, requestID)
 	if !ok {
 		return
 	}
-	if box.offersFunctions() && (sink.status == http.StatusBadRequest || sink.status == http.StatusUnprocessableEntity) &&
-		strings.Contains(strings.ToLower(sink.errMsg), "tool") {
+	if sink.errCd != chatSearchRefusedCode && box.offersFunctions() && sink.toolsRefused() {
 		// A model that takes no function tools: answer without Janus's
 		// tools rather than fail the message.
 		live.mu.Lock()
 		live.content.Reset()
 		live.reasoning.Reset()
+		live.wrote()
 		live.mu.Unlock()
 		box.functionsOff = true
+		if plan.Research {
+			// Only the provider can search then, whatever the person prefers.
+			box.providerSearch = searches && s.chatProviderSearch(ctx, user, chatPrefs{})
+		}
 		if sink, ok = request(history, store.NewID()); !ok {
 			return
 		}
 	}
 	// Janus-run tools: answer each call the model made, then ask again (at
 	// most maxRounds rounds; the last round's results say to answer).
-	convo := append([]chatWireMessage{}, history...)
+	convo := chatRounds{msgs: slices.Clone(history), base: len(history)}
+	// fit makes the next request fit the model's context window: what the
+	// tools returned was not there when the conversation was trimmed.
+	fit := func(budget int64) {
+		convo.tools = chatJSONTokens(toolList())
+		var withdraw func() int64
+		if box.offersFunctions() {
+			withdraw = func() int64 {
+				box.functionsOff = true
+				return chatJSONTokens(toolList())
+			}
+		}
+		live.msg.ContextDropped += convo.fit(budget, withdraw)
+	}
+	budget, limited := chatContextBudget(plan.Window), plan.Window > 0
+	said := 0 // how much of the reply earlier rounds already carry
 	for rounds := 0; ctx.Err() == nil && sink.errCd == "" && rounds < maxRounds; {
 		calls := box.ours(sink.calls)
 		if len(calls) == 0 {
@@ -1277,28 +1669,43 @@ func (s *Server) runChat(ctx context.Context, run *store.ChatRun, live *chatLive
 			box.functionsOff = true
 		}
 		live.mu.Lock()
-		said := live.content.String()
-		if said != "" {
-			turn.Content = said
+		if text := live.content.String()[said:]; text != "" {
+			turn.Content = text
 			if plan.Research {
 				// Deep research: what the model says between rounds ("let
 				// me check…") is progress, not the report. Keep it with the
 				// thinking; the reply is the final report only.
-				live.reasoning.WriteString(strings.TrimSpace(said) + "\n\n")
+				live.reasoning.WriteString(strings.TrimSpace(text) + "\n\n")
 				live.content.Reset()
-			} else if !strings.HasSuffix(said, "\n\n") {
+				live.extras.dropPlaces()
+			} else if !strings.HasSuffix(text, "\n\n") {
 				live.content.WriteString("\n\n")
 			}
 		}
+		said = live.content.Len()
+		live.wrote()
 		live.mu.Unlock()
-		convo = append(append(convo, turn), results...)
+		convo.msgs = append(append(convo.msgs, turn), results...)
 		if box.asked {
 			// The model asked the user something: the reply ends with
 			// the question card; their answer is the next message.
 			break
 		}
 		toolRound = true
-		more, ok2 := request(convo, store.NewID())
+		if limited {
+			fit(budget)
+		}
+		more, ok2 := request(convo.msgs, store.NewID())
+		for try := 0; ok2 && ctx.Err() == nil && try < chatRefitTries && chatTooLong(more); try++ {
+			// Still too long (tokens are estimated, and the window may be
+			// unknown): the person gets an answer from less, not an error.
+			before := convo.tokens()
+			budget, limited = before*2/3, true
+			if fit(budget); convo.tokens() >= before {
+				break
+			}
+			more, ok2 = request(convo.msgs, store.NewID())
+		}
 		if !ok2 {
 			return
 		}
@@ -1308,7 +1715,7 @@ func (s *Server) runChat(ctx context.Context, run *store.ChatRun, live *chatLive
 	status := store.ChatStatusComplete
 	switch {
 	case ctx.Err() != nil:
-		status = store.ChatStatusStopped
+		status = live.stoppedStatus()
 	case sink.errCd == CodeSecurityBlocked:
 		// A policy refused the message or stopped the reply: a clear,
 		// calm terminal state with the gateway's notice, never "error".
@@ -1332,6 +1739,7 @@ func (s *Server) runChat(ctx context.Context, run *store.ChatRun, live *chatLive
 	live.status = status
 	live.mu.Unlock()
 	content, reasoning, _ := live.snapshot()
+	cited := live.extras.cite(content) // once: it uses up the places
 	m := live.msg
 	if status == store.ChatStatusBlocked {
 		m.ErrorCode, m.ErrorMessage = sink.errCd, sink.errMsg
@@ -1347,35 +1755,35 @@ func (s *Server) runChat(ctx context.Context, run *store.ChatRun, live *chatLive
 			s.alertChatFailure(model, code, msg)
 		}(m.ErrorCode, m.ErrorMessage)
 	}
-	if status == store.ChatStatusStopped {
+	if status == store.ChatStatusStopped || status == store.ChatStatusInterrupted {
 		// A stop shows at once on every replica (the reply's row and the
 		// run): the usage of what was generated before it is attached
 		// below, which can take a few seconds.
-		s.chatPersist(live, content, reasoning, status)
+		s.chatPersist(live, cited, reasoning, status)
 		s.chatFinishRun(run.ID, status)
 	}
-	s.chatAttachUsage(ctx, m, requestID)
-	s.chatPersist(live, content, reasoning, status)
+	m.RequestID = firstID
+	s.chatAttachUsage(ctx, m, firstID, answerID)
+	s.chatPersist(live, cited, reasoning, status)
 	s.chatFinishRun(run.ID, status)
 	bg, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 	defer cancel()
 	// Only finished replies are searchable; streaming flushes never index.
-	if status == store.ChatStatusComplete || status == store.ChatStatusStopped {
+	if (status == store.ChatStatusComplete || status == store.ChatStatusStopped) && !live.isWithdrawn() {
 		s.chatIndex(bg, user.ID, run.ConversationID, m.ID, content)
 	}
-	if status == store.ChatStatusComplete && plan.Research && strings.TrimSpace(content) != "" {
-		s.chatSaveResearchReport(bg, user, run, live, plan.Question, content)
+	refused := sink.refusal.Len() > 0 && strings.HasPrefix(strings.TrimSpace(content), strings.TrimSpace(sink.refusal.String()))
+	if status == store.ChatStatusComplete && plan.Research && strings.TrimSpace(content) != "" && !refused {
+		s.chatSaveResearchReport(bg, user, run, live, plan.Question, cited)
 	}
 	if status == store.ChatStatusComplete {
 		s.chatMaybeAutoTitle(chatOriginFrom(ctx), run, user)
 	}
 }
 
-// chatDriveProxy runs the in-process proxy call for a run and keeps the run
-// alive while it works: the partial reply is flushed, the run heartbeats
-// (so the reaper on any replica knows it is alive), and a stop requested
-// from any replica cancels it.
-func (s *Server) chatDriveProxy(run *store.ChatRun, live *chatLiveRun, sink *chatSink, req *http.Request, requestID string) {
+// chatDriveProxy runs the in-process proxy call for a run and flushes the
+// partial reply while it works (chatKeepAlive keeps the run itself alive).
+func (s *Server) chatDriveProxy(live *chatLiveRun, sink *chatSink, req *http.Request, requestID string) {
 	done := make(chan struct{})
 	go func() {
 		defer close(done)
@@ -1389,7 +1797,6 @@ func (s *Server) chatDriveProxy(run *store.ChatRun, live *chatLiveRun, sink *cha
 	tick := time.NewTicker(chatFlushEvery)
 	defer tick.Stop()
 	var lastLen int
-	var seq int64
 	for {
 		select {
 		case <-done:
@@ -1400,13 +1807,6 @@ func (s *Server) chatDriveProxy(run *store.ChatRun, live *chatLiveRun, sink *cha
 				lastLen = n
 				s.chatPersist(live, content, reasoning, store.ChatStatusStreaming)
 			}
-			seq++
-			bg, cancel := context.WithTimeout(context.Background(), 3*time.Second)
-			stop, err := s.Store.HeartbeatChatRun(bg, run.ID, seq)
-			cancel()
-			if err == nil && stop {
-				live.cancel()
-			}
 		}
 	}
 }
@@ -1415,8 +1815,10 @@ func (s *Server) chatDriveProxy(run *store.ChatRun, live *chatLiveRun, sink *cha
 // this reply onto the message, so the footer shows what the request log and
 // quotas recorded: tokens and cost are the sum over every call the reply
 // made (tool and research rounds, retries, images, video, music, media
-// conversion); the served model, speed and latency are the first call's.
-func (s *Server) chatAttachUsage(ctx context.Context, m *store.ChatMessage, requestID string) {
+// conversion); the served model and latency are the first call's. The speed is
+// that of answerID, the last call, which wrote the answer: the first may only
+// have asked for a tool.
+func (s *Server) chatAttachUsage(ctx context.Context, m *store.ChatMessage, requestID, answerID string) {
 	want := 1
 	if o := chatOriginFrom(ctx); o != nil {
 		want = max(int(o.calls.Load()), 1)
@@ -1449,6 +1851,13 @@ func (s *Server) chatAttachUsage(ctx context.Context, m *store.ChatMessage, requ
 		m.TokensIn, m.TokensOut, m.TokensCached, m.CostNano = tot.TokensIn, tot.TokensOut, tot.TokensCached, tot.CostNano
 	}
 	m.TokensOutPerSecond, m.LatencyMs, m.TTFBMs = first.TokensOutPerSecond, first.LatencyMs, first.TTFBMs
+	if answerID != "" && answerID != requestID {
+		bg, cancel := context.WithTimeout(context.Background(), 2*time.Second)
+		if e, err := s.Store.UsageEventByRequestID(bg, answerID); err == nil {
+			m.TokensOutPerSecond = e.TokensOutPerSecond
+		}
+		cancel()
+	}
 	m.ServedModel = first.ModelName
 	if m.ErrorCode == "" && first.ErrorCode != "" && store.IsErrorStatus(first.HTTPStatus) {
 		m.ErrorCode = first.ErrorCode
@@ -1652,6 +2061,11 @@ func (s *Server) handleChatEvents(w http.ResponseWriter, r *http.Request) {
 				}
 				keepalive = time.Now()
 			}
+		}
+		if live == nil && status != store.ChatStatusStreaming && chatCiteMark.MatchString(content) {
+			// The finished answer got its source numbers in places that
+			// were sent before; "done" brings it whole.
+			sentC = max(sentC, len(content))
 		}
 		if len(content) > sentC || len(reasoning) > sentR {
 			d := map[string]any{}

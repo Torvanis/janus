@@ -341,7 +341,7 @@ func (s *Store) SetReportRetention(ctx context.Context, v ReportRetentionSetting
 	}
 	if v.TransferToUserID != "" {
 		u, err := s.UserByID(ctx, v.TransferToUserID)
-		if err != nil || !u.IsActive || u.Role != RoleAdmin {
+		if err != nil || !u.IsActive || !u.IsAdmin() {
 			return &ValidationError{Message: "Reports can only move to an active administrator"}
 		}
 	}
@@ -440,7 +440,7 @@ func (s *Store) applyDeletedUserReports(ctx context.Context, userID string) erro
 	target := ""
 	if ret.TransferToUserID != "" && ret.TransferToUserID != userID {
 		var ok int
-		err := s.queryRow(ctx, `SELECT COUNT(*) FROM app_user WHERE id=? AND role=? AND is_active=1`, ret.TransferToUserID, RoleAdmin).Scan(&ok)
+		err := s.queryRow(ctx, `SELECT COUNT(*) FROM app_user WHERE id=? AND `+activeAdminWhere, ret.TransferToUserID, RoleAdmin, true).Scan(&ok)
 		if err != nil {
 			return err
 		}
@@ -449,7 +449,7 @@ func (s *Store) applyDeletedUserReports(ctx context.Context, userID string) erro
 		}
 	}
 	if target == "" {
-		err := s.queryRow(ctx, `SELECT id FROM app_user WHERE role=? AND is_active=1 AND id<>? ORDER BY created_at,id LIMIT 1`, RoleAdmin, userID).Scan(&target)
+		err := s.queryRow(ctx, `SELECT id FROM app_user WHERE `+activeAdminWhere+` AND id<>? ORDER BY created_at,id LIMIT 1`, RoleAdmin, true, userID).Scan(&target)
 		if errors.Is(err, sql.ErrNoRows) {
 			return nil
 		}

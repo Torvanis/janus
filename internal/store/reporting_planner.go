@@ -378,6 +378,7 @@ type planAgg struct {
 	groupsUnknown, classUnknown, incomplete              int64
 	latMin, latMax, ttfbMin, ttfbMax                     int64
 	lat, ttfb                                            [cubeHistBuckets]int64
+	runs, runHi, runLo, runIn, runOut                    int64
 	first, last                                          string
 	users                                                map[string]bool
 }
@@ -422,6 +423,11 @@ func (a *planAgg) merge(o *planAgg) {
 	a.groupsUnknown += o.groupsUnknown
 	a.classUnknown += o.classUnknown
 	a.incomplete += o.incomplete
+	a.runs += o.runs
+	a.runHi += o.runHi
+	a.runLo += o.runLo
+	a.runIn += o.runIn
+	a.runOut += o.runOut
 	for i := range a.lat {
 		a.lat[i] += o.lat[i]
 		a.ttfb[i] += o.ttfb[i]
@@ -513,6 +519,14 @@ func (a *planAgg) metrics(metrics []string) (map[string]*float64, map[string]rep
 			v = reportNumber(float64(a.estimated))
 		case "unpriced_requests":
 			v = reportNumber(float64(a.unpriced))
+		case "classifier_runs":
+			v = reportNumber(float64(a.runs))
+		case "classifier_cost_usd":
+			v = reportNumber(float64(a.runHi*1000000000+a.runLo) / 1e9)
+		case reportRunTokensIn:
+			v = reportNumber(float64(a.runIn))
+		case reportRunTokensOut:
+			v = reportNumber(float64(a.runOut))
 		}
 		vals[m] = v
 	}
@@ -548,9 +562,9 @@ func planNeeds(metrics []string) planNeed {
 	var n planNeed
 	for _, m := range metrics {
 		switch m {
-		case "tokens_in", "tokens_out", "tokens_cached", "cache_hit_rate":
+		case "tokens_in", "tokens_out", "tokens_cached", "cache_hit_rate", reportRunTokensIn, reportRunTokensOut:
 			n |= needTokens
-		case "cost_usd":
+		case "cost_usd", "classifier_cost_usd":
 			n |= needCost
 		case "errors", "success_rate":
 			n |= needStatus
@@ -571,8 +585,14 @@ func planNeeds(metrics []string) planNeed {
 // planAgg's scan order.
 func (s *Store) planMeasureSQL(need planNeed) string {
 	sum := func(expr string) string { return "CAST(COALESCE(SUM(" + expr + "), 0) AS BIGINT)" }
-	when := func(cond string) string { return sum("CASE WHEN " + cond + " THEN src.request_count ELSE 0 END") }
-	parts := []string{sum("src.request_count")}
+	// A classifier run counts for tokens and cost only (reportMetrics).
+	run := runSQL("src.client_app")
+	req := func(col string) string { return sum("CASE WHEN " + run + " THEN 0 ELSE src." + col + " END") }
+	runs := func(expr string) string { return sum("CASE WHEN " + run + " THEN " + expr + " ELSE 0 END") }
+	when := func(cond string) string {
+		return sum("CASE WHEN " + cond + " AND NOT (" + run + ") THEN src.request_count ELSE 0 END")
+	}
+	parts := []string{req("request_count")}
 	opt := func(on bool, exprs ...string) {
 		for _, e := range exprs {
 			if on {
@@ -582,11 +602,11 @@ func (s *Store) planMeasureSQL(need planNeed) string {
 			}
 		}
 	}
-	opt(need&needStatus != 0, sum("src.error_count"), sum("src.success_count"), sum("src.complete_count"))
+	opt(need&needStatus != 0, req("error_count"), req("success_count"), req("complete_count"))
 	opt(need&needTokens != 0, sum("src.tokens_in"), sum("src.tokens_out"), sum("src.tokens_cached"))
-	opt(need&needFlags != 0, sum("src.quota_denials"), sum("src.security_blocks"), sum("src.fallbacks"), sum("src.estimated_requests"))
-	opt(need&needLat != 0, sum("src.lat_count"))
-	opt(need&needTTFB != 0, sum("src.ttfb_count"))
+	opt(need&needFlags != 0, req("quota_denials"), req("security_blocks"), req("fallbacks"), req("estimated_requests"))
+	opt(need&needLat != 0, req("lat_count"))
+	opt(need&needTTFB != 0, req("ttfb_count"))
 	opt(need&needCost != 0, sum("src.cost_nanousd / 1000000000"), sum("src.cost_nanousd % 1000000000"))
 	for _, st := range []string{"priced", "known_free", "unpriced", "disabled", "unknown"} {
 		opt(need&needQuality != 0, when("src.cost_status = '"+st+"'"))
@@ -597,8 +617,11 @@ func (s *Store) planMeasureSQL(need planNeed) string {
 		if strings.HasPrefix(m.col, "ttfb") {
 			on = need&needTTFB != 0
 		}
-		opt(on, "CAST(COALESCE("+m.fn+"(CASE WHEN src."+m.count+" > 0 THEN src."+m.col+" END), 0) AS BIGINT)")
+		opt(on, "CAST(COALESCE("+m.fn+"(CASE WHEN src."+m.count+" > 0 AND NOT ("+run+") THEN src."+m.col+" END), 0) AS BIGINT)")
 	}
+	parts = append(parts, runs("src.request_count"))
+	opt(need&needCost != 0, runs("src.cost_nanousd / 1000000000"), runs("src.cost_nanousd % 1000000000"))
+	opt(need&needTokens != 0, runs("src.tokens_in"), runs("src.tokens_out"))
 	if need&needQuality != 0 {
 		parts = append(parts, "COALESCE(MIN(CASE WHEN src.first_at <> '' THEN "+s.bytewise("src.first_at")+" END), '')", "COALESCE(MAX("+s.bytewise("src.last_at")+"), '')")
 	} else {
@@ -607,10 +630,10 @@ func (s *Store) planMeasureSQL(need planNeed) string {
 	parts = append(parts, "COUNT(*)")
 	if need&(needLat|needTTFB) != 0 {
 		for i := 0; i < cubeHistBuckets; i++ {
-			opt(need&needLat != 0, sum(fmt.Sprintf("src.lat_h%02d", i)))
+			opt(need&needLat != 0, req(fmt.Sprintf("lat_h%02d", i)))
 		}
 		for i := 0; i < cubeHistBuckets; i++ {
-			opt(need&needTTFB != 0, sum(fmt.Sprintf("src.ttfb_h%02d", i)))
+			opt(need&needTTFB != 0, req(fmt.Sprintf("ttfb_h%02d", i)))
 		}
 	}
 	return strings.Join(parts, ", ")
@@ -621,7 +644,8 @@ func (a *planAgg) scanTargets(rows *int64, need planNeed) []any {
 		&a.quota, &a.security, &a.fallback, &a.estimated, &a.latN, &a.ttfbN, &a.costHi, &a.costLo,
 		&a.priced, &a.knownFree, &a.unpriced, &a.disabled, &a.statusUnknown,
 		&a.groupsUnknown, &a.classUnknown, &a.incomplete,
-		&a.latMin, &a.latMax, &a.ttfbMin, &a.ttfbMax, &a.first, &a.last, rows}
+		&a.latMin, &a.latMax, &a.ttfbMin, &a.ttfbMax,
+		&a.runs, &a.runHi, &a.runLo, &a.runIn, &a.runOut, &a.first, &a.last, rows}
 	if need&(needLat|needTTFB) != 0 {
 		for i := range a.lat {
 			t = append(t, &a.lat[i])
@@ -698,6 +722,9 @@ func (pl *reportPlanner) query(ctx context.Context, q planQuery) ([]planPartial,
 		if q.extra != "" {
 			where += " AND " + q.extra
 			args = append(args, q.extraArgs...)
+		}
+		if q.usersOnly {
+			where += " AND NOT (" + runSQL("src.client_app") + ")"
 		}
 		groups := []string{}
 		for _, c := range q.cols {
@@ -777,7 +804,7 @@ func (pl *reportPlanner) query(ctx context.Context, q planQuery) ([]planPartial,
 			if q.usersOnly {
 				pt.agg.n = n
 			}
-			if pt.agg.n == 0 {
+			if n == 0 {
 				continue
 			}
 			if cube {
@@ -851,6 +878,8 @@ func (pl *reportPlanner) planDimCols(dim string) []string {
 		return []string{"http_status"}
 	case "error":
 		return []string{"error_code"}
+	case reportHandledDim:
+		return []string{"http_status", "error_code"}
 	case "endpoint":
 		return []string{"endpoint_path"}
 	}
@@ -1296,8 +1325,11 @@ func (ps *planSource) computeBuckets(ctx context.Context, dims, metrics []string
 		}
 	}
 	keys := make([]string, 0, len(buckets))
-	for k := range buckets {
-		keys = append(keys, k)
+	runsMatter := reportRunsMatter(metrics)
+	for k, b := range buckets {
+		if b.agg.n > 0 || runsMatter {
+			keys = append(keys, k)
+		}
 	}
 	sort.Strings(keys)
 	out := make([]*planBucket, 0, len(keys))

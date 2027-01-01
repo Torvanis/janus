@@ -3,7 +3,8 @@ package store
 // Frozen copy of the report engine before filters, scope and compare totals
 // moved into SQL. The equivalence tests run it beside the current engine on
 // the same fixture and require identical results. Test-only; do not call it
-// from production code.
+// from production code. One rule is newer than the copy: a classifier run is
+// not a request (classifier_cost.go).
 
 import (
 	"context"
@@ -40,7 +41,7 @@ func (s *Store) queryReportLegacy(ctx context.Context, d reporting.Definition, s
 	if err != nil {
 		return nil, err
 	}
-	r := &reporting.Result{Version: 1, Definition: d, Start: start, End: end, GeneratedAt: now, DataCutoff: now, SourceRows: int64(len(facts)), Warnings: []string{}, Sections: []reporting.Section{}}
+	r := &reporting.Result{Version: 1, Definition: d, Start: start, End: end, GeneratedAt: now, DataCutoff: now, SourceRows: reportRequestCount(facts), Warnings: []string{}, Sections: []reporting.Section{}}
 	if end.After(now) {
 		reportWarn(r, "Requested period is provisional: event timestamps are limited to data_cutoff; later-arriving records may change totals.")
 	}

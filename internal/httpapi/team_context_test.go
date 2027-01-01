@@ -56,7 +56,7 @@ func TestTeamKeyUsesOnlySelectedTeamGrantsAndUsage(t *testing.T) {
 	if accepted.Code != 200 {
 		t.Fatalf("team call denied: %d %s", accepted.Code, accepted.Body.String())
 	}
-	h.server.pending.Wait()
+	h.server.pending.Wait(context.Background())
 	rows, _, err := h.store.ListRequests(ctx, store.RequestFilter{UserID: h.user.ID})
 	if err != nil {
 		t.Fatal(err)

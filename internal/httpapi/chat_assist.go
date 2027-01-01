@@ -22,6 +22,7 @@ import (
 
 	"github.com/torvanis/janus/internal/adapter"
 	"github.com/torvanis/janus/internal/blobstore"
+	"github.com/torvanis/janus/internal/safehttp"
 	"github.com/torvanis/janus/internal/store"
 	"github.com/torvanis/janus/internal/subscription"
 	"github.com/torvanis/janus/internal/websearch"
@@ -37,8 +38,8 @@ import (
 //   - remember / forget: the person's memory across chats;
 //   - read_page: reads a web page (public web only): a link the person
 //     gives, or a source the model found. Offered when the model's
-//     provider does not read pages itself (Claude and Gemini do), and in
-//     deep research.
+//     provider does not read pages itself (Claude and Gemini do) or may not
+//     for a child, and in deep research.
 //
 // They share one tool loop with the Janus-run web search and create_image
 // (runChat): each round runs the calls the model made, appends the
@@ -67,18 +68,31 @@ type chatAssist struct {
 // chatRunPlan is everything a reply run needs.
 type chatRunPlan struct {
 	Model, Effort string
-	// Tools: provider-run tools, Janus-run web_search and create_image
-	// (chatToolsFor).
-	Tools      []string
-	ImageModel string
+	// Tools: provider-run tools, web_search (whoever runs it) and
+	// create_image (chatToolsFor).
+	Tools []string
+	// ProviderSearch: the provider's own web search may be used.
+	ProviderSearch bool
+	ImageModel     string
 	// Edit is the edit_image tool (nil = not offered).
-	Edit      *chatEditPlan
-	Assist    chatAssist
-	Research  bool
-	History   []chatWireMessage
+	Edit     *chatEditPlan
+	Assist   chatAssist
+	Research bool
+	History  []chatWireMessage
+	// Window is the model's context window in tokens (0 = unknown).
+	Window int64
+	// Zone is where the person is (chatZone).
+	Zone      *time.Location
 	RequestID string
 	// Question is the user's message (deep research names its report).
 	Question string
+}
+
+func (p chatRunPlan) zone() *time.Location {
+	if p.Zone == nil {
+		return time.UTC
+	}
+	return p.Zone
 }
 
 const (
@@ -92,8 +106,11 @@ const (
 	chatMaxFileBytes     = 2 << 20
 	// chatMediaWait bounds a video job. Self-hosted engines on one GPU take
 	// several minutes per clip at full size, more when jobs queue.
-	chatMediaWait     = 30 * time.Minute
-	chatMediaMaxBytes = 64 << 20
+	chatMediaWait = 30 * time.Minute
+	// chatMaxUnreadPolls is how many status checks in a row may fail (rate
+	// limited, provider error, no connection) before a video job is given up.
+	chatMaxUnreadPolls = 5
+	chatMediaMaxBytes  = 64 << 20
 	// chatMemoryPromptChars bounds the memories put in the system message.
 	chatMemoryPromptChars = 8000
 )
@@ -143,7 +160,9 @@ var chatMusicToolDef = fnTool(store.ChatToolMusic,
 	"Make a music clip from a description. Use it when the user asks for music, a song, a jingle or a soundtrack. The track is shown to the user with a player. Afterwards reply briefly about it.",
 	map[string]any{"prompt": map[string]any{"type": "string", "description": "Genre, mood, instruments, tempo, and lyrics or \"instrumental\"."}}, "prompt")
 
-var chatReadPageToolDef = fnTool("read_page",
+const chatReadPageTool = "read_page"
+
+var chatReadPageToolDef = fnTool(chatReadPageTool,
 	"Open a web page (or PDF) on the public internet and read its text. Use it whenever the user gives a link or asks about a page, "+
 		"and to read the most relevant search results instead of relying on snippets. Read the page before answering about it; never guess what a page says.",
 	map[string]any{"url": map[string]any{"type": "string", "description": "The full http(s) address."}}, "url")
@@ -164,23 +183,28 @@ func chatResearchPrompt(readPage bool) string {
 // --- the toolbox (one per run) ------------------------------------------------
 
 type chatToolbox struct {
-	s          *Server
-	run        *store.ChatRun
-	live       *chatLiveRun
-	user       *store.User
-	token      *store.Token
-	plan       chatRunPlan
-	search     bool // Janus runs web_search
-	image      bool // create_image offered
-	maxSearch  int
-	searches   int
-	imagesMade int
+	s      *Server
+	run    *store.ChatRun
+	live   *chatLiveRun
+	user   *store.User
+	token  *store.Token
+	plan   chatRunPlan
+	search bool // Janus's web search may run
+	// providerSearch: the web search of the model's provider may run.
+	providerSearch bool
+	image          bool // create_image offered
+	maxSearch      int
+	searches       int
+	imagesMade     int
 	// editDone: edit_image ran this reply (one round of pictures).
 	editDone bool
 	files    map[string]*store.ChatAttachment
 	media    int
 	// functionsOff: the model refused function tools (400): none sent.
 	functionsOff bool
+	// readerGiven: the gateway offered read_page in place of the provider's
+	// page reader, which the reply was planned with.
+	readerGiven bool
 	// judge judges tool output before the model sees it (nil: nothing to).
 	judge *chatToolJudge
 	// asked: the model asked the user a question (ask_user); the reply
@@ -205,9 +229,6 @@ func (b *chatToolbox) defs() []any {
 	}
 	if b.plan.Edit != nil && len(b.plan.Edit.Refs.order) > 0 && !b.editDone {
 		list = append(list, b.s.chatEditToolDef(b.plan.Edit, b.plan.Assist.History))
-	}
-	if b.search && b.searches < b.maxSearch {
-		list = append(list, chatSearchToolDef)
 	}
 	a := b.plan.Assist
 	if a.File {
@@ -237,8 +258,20 @@ func (b *chatToolbox) defs() []any {
 	return list
 }
 
+// searchTurn is who may search the web in the next request (the gateway adds
+// the search once it knows which model serves). Once Janus has searched, the
+// rest of the reply stays with Janus.
+func (b *chatToolbox) searchTurn() *chatSearchTurn {
+	return &chatSearchTurn{Provider: b.providerSearch && b.searches == 0, Janus: b.janusMaySearch(),
+		KeepReader: b.plan.Research || chatHasLink(b.plan.Question), NoFunctions: b.functionsOff, chosen: b.live.extras.searchBy}
+}
+
+func (b *chatToolbox) janusMaySearch() bool {
+	return b.search && !b.functionsOff && b.searches < b.maxSearch
+}
+
 // offersFunctions reports whether any Janus-run function tool is sent.
-func (b *chatToolbox) offersFunctions() bool { return len(b.defs()) > 0 }
+func (b *chatToolbox) offersFunctions() bool { return len(b.defs()) > 0 || b.janusMaySearch() }
 
 // ours keeps the calls Janus runs (in order).
 func (b *chatToolbox) ours(calls []chatToolCall) []chatToolCall {
@@ -270,8 +303,8 @@ func (b *chatToolbox) handles(name string) bool {
 		return a.Memory
 	case chatSearchChatsTool, chatReadChatTool, chatReadChatFileTool:
 		return a.History
-	case "read_page":
-		return a.ReadPage
+	case chatReadPageTool:
+		return a.ReadPage || b.readerGiven
 	case chatReadFileTool:
 		return len(a.Files) > 0
 	case store.ChatToolAsk:
@@ -299,7 +332,7 @@ func (b *chatToolbox) round(ctx context.Context, calls []chatToolCall) (chatWire
 		case c.Name == store.ChatToolWebSearch:
 			searched = true
 			q := chatSearchCallQuery(c.Arguments)
-			out = b.judge.judge(ctx, "the search results for “"+q+"”", q, b.s.chatRunSearch(ctx, b.live, q))
+			out = b.judge.judge(ctx, "the search results for “"+q+"”", q, b.s.chatRunSearch(ctx, b.live, q, b.plan.zone()))
 		case c.Name == store.ChatToolImage:
 			imaged = true
 			out = b.s.chatImageCall(ctx, b.run, b.live, b.user, b.token, b.plan.ImageModel, c, &b.imagesMade)
@@ -322,7 +355,7 @@ func (b *chatToolbox) round(ctx context.Context, calls []chatToolCall) (chatWire
 			out = b.readChat(ctx, c.Arguments)
 		case c.Name == chatReadChatFileTool:
 			out = b.readChatFile(ctx, c.Arguments)
-		case c.Name == "read_page":
+		case c.Name == chatReadPageTool:
 			out = b.readPage(ctx, c.Arguments)
 		case c.Name == chatReadFileTool:
 			out = b.readFile(ctx, c.Arguments)
@@ -490,20 +523,35 @@ func (s *Server) chatStoreMedia(ctx context.Context, userID, conversationID, mes
 		return nil, err
 	}
 	a.StorageRef = blobstore.Ref(st.Kind(), key)
-	if err := s.Store.InsertChatAttachment(ctx, a); err != nil {
-		s.chatDeleteBlobs(ctx, a.StorageRef)
+	if err := s.chatKeepMade(ctx, a); err != nil {
 		return nil, err
 	}
 	return a, nil
 }
 
+// chatKeepMade records a file made for a reply, whose object is stored. A
+// chat deleted while the file was being made keeps nothing: the check comes
+// after the row is written, so a delete either sees the row (and removes the
+// file) or is seen here.
+func (s *Server) chatKeepMade(ctx context.Context, a *store.ChatAttachment) error {
+	if err := s.Store.InsertChatAttachment(ctx, a); err != nil {
+		_ = s.chatDeleteBlobs(ctx, a.StorageRef)
+		return err
+	}
+	if _, err := s.Store.ChatConversation(context.WithoutCancel(ctx), a.UserID, a.ConversationID); errors.Is(err, store.ErrNotFound) {
+		if err := s.chatDeleteAttachments(ctx, []*store.ChatAttachment{a}); err != nil {
+			s.Logger.Warn("chat: remove a file made for a deleted chat", "error", err.Error(), "attachment_id", a.ID)
+		}
+		return errors.New("the chat was deleted")
+	}
+	return nil
+}
+
 // chatDropAttachment removes a file a reply replaced.
 func (s *Server) chatDropAttachment(ctx context.Context, a *store.ChatAttachment) {
-	if err := s.Store.DeleteBoundChatAttachment(ctx, a.UserID, a.ID); err != nil {
+	if err := s.chatDeleteAttachments(ctx, []*store.ChatAttachment{a}); err != nil {
 		s.Logger.Warn("chat: drop replaced file", "error", err.Error())
-		return
 	}
-	s.chatDeleteBlobs(ctx, a.StorageRef)
 }
 
 // --- memory --------------------------------------------------------------------
@@ -517,9 +565,7 @@ func (b *chatToolbox) remember(ctx context.Context, args string) string {
 	if fact == "" {
 		return fail("there was nothing to save", "Nothing was saved: the call had no fact.")
 	}
-	if len(fact) > store.ChatMaxMemoryChars {
-		fact = fact[:store.ChatMaxMemoryChars]
-	}
+	fact = truncateRunes(fact, store.ChatMaxMemoryChars)
 	enc, err := b.s.chatEncrypt(fact)
 	if err != nil {
 		return fail("it could not be saved", "The memory could not be saved.")
@@ -586,11 +632,9 @@ func (s *Server) chatMemoryPrompt(ctx context.Context, userID string) string {
 
 // --- media models ------------------------------------------------------------------
 
-// chatMediaModels lists the video or music models this person may use:
-// their plan's first (video only), then granted ones not hidden in Chat.
+// chatMediaModels lists the video or music models this person can use now:
+// their plan's first (video only), then granted ones.
 func (s *Server) chatMediaModels(ctx context.Context, user *store.User, kind string) []string {
-	var out []string
-	cfg := s.chatAdmin(ctx)
 	// A child whose age range may not make videos (or music) has none.
 	child := s.childProfileFor(ctx, user)
 	mediaKind := familyMediaVideo
@@ -600,37 +644,7 @@ func (s *Server) chatMediaModels(ctx context.Context, user *store.User, kind str
 	if child != nil && (!familyMediaAllowed(child, mediaKind) || (mediaKind == familyMediaVideo && !s.childVideoReady(ctx))) {
 		return nil
 	}
-	if kind == store.ChatToolVideo && cfg.PersonalPlans {
-		if names, err := s.personalModelNames(ctx, user); err == nil {
-			for _, n := range names {
-				if _, native, ok := subscription.ParseModel(n); ok && slices.Contains(adapter.GuessModalities(native), adapter.ModalityVideo) && !child.Blocks(n) {
-					out = append(out, n)
-				}
-			}
-		}
-	}
-	catalog, err := s.grantedCatalog(ctx, user, nil)
-	if err != nil {
-		return out
-	}
-	s.childFilterCatalog(ctx, user, &catalog, nil)
-	for _, m := range catalog.Models {
-		name := m.PublicName()
-		if cfg.Models[name].Hidden {
-			continue
-		}
-		switch kind {
-		case store.ChatToolVideo:
-			if slices.Contains(m.Modalities, adapter.ModalityVideo) {
-				out = append(out, name)
-			}
-		case store.ChatToolMusic:
-			if adapter.MusicModel(m.Name) {
-				out = append(out, name)
-			}
-		}
-	}
-	return out
+	return offerNames(s.chatUsable(ctx, user), func(o chatOffer) bool { return offerMakes(o, kind) })
 }
 
 // chatMediaModelFor picks the video/music model for a chat: the plan's own
@@ -688,9 +702,11 @@ func (s *Server) chatAssistWith(ctx context.Context, user *store.User, c *store.
 		a.MusicModel = s.chatMediaModelFor(ctx, user, model, store.ChatToolMusic)
 	}
 	// Read web pages: the provider's own reader where it has one (Claude,
-	// Gemini: a hosted tool), Janus's for every other model. Deep research
-	// always reads its sources.
-	a.ReadPage = (research || !off(store.ChatToolWebFetch)) && !s.chatModelTools(ctx, model)[store.ChatToolWebFetch]
+	// Gemini: a hosted tool), Janus's for every other model, and for a child
+	// whose provider may not read pages. Deep research always reads its
+	// sources.
+	a.ReadPage = (research || !off(store.ChatToolWebFetch)) &&
+		(!s.chatModelTools(ctx, model)[store.ChatToolWebFetch] || s.chatSearchMustBeRead(ctx, user))
 	a.Ask = !research && !off(store.ChatToolAsk)
 	// Search past chats: the person's own history, on by default. A
 	// temporary chat may search the others (it is never indexed itself).
@@ -738,7 +754,7 @@ func (b *chatToolbox) callTracked(ctx context.Context, method, p string, payload
 		return &chatSink{errCd: "chat.internal", errMsg: "the request could not be started"}, nil
 	}
 	sink := &chatSink{header: http.Header{}, live: &chatLiveRun{}}
-	b.s.chatDriveProxy(b.run, b.live, sink, req, RequestIDFrom(req.Context()))
+	b.s.chatDriveProxy(b.live, sink, req, RequestIDFrom(req.Context()))
 	sink.finishRaw()
 	return sink, chatCallFrom(req.Context())
 }
@@ -786,7 +802,7 @@ func (s *Server) videoIsXAI(ctx context.Context, model string) bool {
 	if provider, _, ok := subscription.ParseModel(model); ok {
 		return provider == "xai"
 	}
-	resolved, err := s.Store.ResolveModelForRequest(ctx, model)
+	resolved, err := s.cachedResolveModel(ctx, model)
 	if err != nil || resolved.Model == nil {
 		return false
 	}
@@ -804,7 +820,7 @@ func (s *Server) videoIsSelfHosted(ctx context.Context, model string) bool {
 	if _, _, ok := subscription.ParseModel(model); ok {
 		return false
 	}
-	resolved, err := s.Store.ResolveModelForRequest(ctx, model)
+	resolved, err := s.cachedResolveModel(ctx, model)
 	if err != nil || resolved.Model == nil {
 		return false
 	}
@@ -847,7 +863,7 @@ func (b *chatToolbox) createVideo(ctx context.Context, args string) string {
 	}
 	b.media++
 	b.live.extras.addActivity(chatActivity{Type: store.ChatToolVideo, Status: "searching", Query: prompt})
-	data, err := b.makeVideo(ctx, model, prompt, argInt(args, "seconds"))
+	data, job, err := b.makeVideo(ctx, model, prompt, argInt(args, "seconds"))
 	if err != nil {
 		if ctx.Err() != nil {
 			return end("stopped", "Stopped by the user.")
@@ -864,10 +880,16 @@ func (b *chatToolbox) createVideo(ctx context.Context, args string) string {
 		b.s.Logger.Warn("chat create_video: store", "error", err.Error())
 		return end("it could not be saved", "The video was made but could not be saved. Tell the user.")
 	}
+	if _, err := b.s.Store.MediaJobByID(ctx, job); err == nil {
+		// Janus ran the job and keeps its file for the API. The chat has
+		// its own copy now, which goes when the chat does.
+		b.cancelVideo(ctx, job, map[string]string{"X-Janus-Model": model})
+	}
 	return done(chatVideoMadeNote(model, argInt(args, "seconds"), data))
 }
 
-func (b *chatToolbox) makeVideo(ctx context.Context, model, prompt string, seconds int) ([]byte, error) {
+// makeVideo returns the video and the id of the job that made it.
+func (b *chatToolbox) makeVideo(ctx context.Context, model, prompt string, seconds int) ([]byte, string, error) {
 	hdr := map[string]string{"X-Janus-Model": model}
 	xai := b.s.videoIsXAI(ctx, model)
 	body := map[string]any{"model": model, "prompt": prompt}
@@ -889,9 +911,9 @@ func (b *chatToolbox) makeVideo(ctx context.Context, model, prompt string, secon
 	k := b.call(ctx, http.MethodPost, createPath, payload, nil)
 	if msg := sinkFailed(k); msg != "" {
 		if k.errCd == CodeQuotaExceeded {
-			return nil, chatQuotaError{msg: k.errMsg}
+			return nil, "", chatQuotaError{msg: k.errMsg}
 		}
-		return nil, errors.New(msg)
+		return nil, "", errors.New(msg)
 	}
 	var job struct {
 		ID        string `json:"id"`
@@ -900,27 +922,35 @@ func (b *chatToolbox) makeVideo(ctx context.Context, model, prompt string, secon
 	_ = json.Unmarshal(k.raw.Bytes(), &job)
 	id := firstNonEmpty(job.RequestID, job.ID)
 	if id == "" {
-		return nil, errors.New("the video model did not start a job")
+		return nil, "", errors.New("the video model did not start a job")
 	}
-	// Stopped while the job runs: cancel it at the engine (a self-hosted
-	// engine's job through Janus's media jobs; a provider's where it
-	// allows), so nothing keeps working, or billing, for a stopped reply.
-	// Either way the run is over, so the video is never delivered.
+	// Leaving while the job runs (stopped, out of time, its status cannot
+	// be read): cancel it at the engine (a self-hosted engine's job through
+	// Janus's media jobs; a provider's where it allows), so nothing keeps
+	// working, or billing, for a video that is never delivered.
+	over := false
 	defer func() {
-		if ctx.Err() != nil {
+		if !over || ctx.Err() != nil {
 			b.cancelVideo(ctx, id, hdr)
 		}
 	}()
 	// Poll soon, then every 8 s: short clips are often ready in seconds.
 	deadline := time.Now().Add(chatMediaWait)
+	unread := 0 // status checks in a row that failed for a passing reason
 	for every := time.Second; time.Now().Before(deadline); every = min(every*2, 8*time.Second) {
 		if !b.wait(ctx, every) {
-			return nil, ctx.Err()
+			return nil, "", ctx.Err()
 		}
 		k := b.call(ctx, http.MethodGet, "/v1/videos/"+url.PathEscape(id), nil, hdr)
 		if k.status != http.StatusOK && k.status != http.StatusAccepted {
-			return nil, errors.New("checking the job failed: " + firstNonEmpty(k.errMsg, fmt.Sprint(k.status)))
+			// One bad answer says nothing about the job, which goes on.
+			passing := k.status == 0 || k.status == http.StatusTooManyRequests || k.status >= 500
+			if unread++; passing && unread < chatMaxUnreadPolls {
+				continue
+			}
+			return nil, "", errors.New("checking the job failed: " + firstNonEmpty(k.errMsg, fmt.Sprint(k.status)))
 		}
+		unread = 0
 		var st struct {
 			Status string `json:"status"`
 			Error  any    `json:"error"`
@@ -931,29 +961,33 @@ func (b *chatToolbox) makeVideo(ctx context.Context, model, prompt string, secon
 		_ = json.Unmarshal(k.raw.Bytes(), &st)
 		switch strings.ToLower(st.Status) {
 		case "failed", "expired", "cancelled", "error":
+			over = true
 			if e, ok := st.Error.(map[string]any); ok && e["code"] == CodeSecurityBlocked {
 				// The video check withheld it (video_safety.go).
 				msg, _ := e["message"].(string)
-				return nil, errors.New("it was withheld by the video safety check: " + firstNonEmpty(msg, "it matched the content policy for videos"))
+				return nil, "", errors.New("it was withheld by the video safety check: " + firstNonEmpty(msg, "it matched the content policy for videos"))
 			}
-			return nil, fmt.Errorf("the video job %s", strings.ToLower(st.Status))
+			return nil, "", fmt.Errorf("the video job %s", strings.ToLower(st.Status))
 		}
 		if st.Video.URL != "" {
-			return b.s.chatFetchMedia(ctx, st.Video.URL)
+			over = true
+			data, err := b.s.chatFetchMedia(ctx, st.Video.URL)
+			return data, id, err
 		}
 		if strings.EqualFold(st.Status, "completed") || strings.EqualFold(st.Status, "succeeded") {
+			over = true
 			c := b.call(ctx, http.MethodGet, "/v1/videos/"+url.PathEscape(id)+"/content", nil, hdr)
 			if msg := sinkFailed(c); msg != "" {
-				return nil, errors.New("download failed: " + msg)
+				return nil, "", errors.New("download failed: " + msg)
 			}
 			data := c.raw.Bytes()
 			if len(data) < 12 || string(data[4:8]) != "ftyp" {
-				return nil, errors.New("the download was not a video")
+				return nil, "", errors.New("the download was not a video")
 			}
-			return slices.Clone(data), nil
+			return slices.Clone(data), id, nil
 		}
 	}
-	return nil, fmt.Errorf("it took longer than %d minutes", int(chatMediaWait/time.Minute))
+	return nil, "", fmt.Errorf("it took longer than %d minutes", int(chatMediaWait/time.Minute))
 }
 
 // cancelVideo asks the gateway to cancel a video job (DELETE /v1/videos/{id}).
@@ -965,7 +999,7 @@ func (b *chatToolbox) cancelVideo(ctx context.Context, id string, hdr map[string
 	// usage row that never comes (once, whichever path answered it).
 	call.uncount()
 	if msg := sinkFailed(k); msg != "" {
-		b.s.Logger.Warn("chat create_video: cancel the job of a stopped reply", "job", id, "error", msg)
+		b.s.Logger.Warn("chat create_video: cancel an abandoned job", "job", id, "error", msg)
 	}
 }
 
@@ -985,7 +1019,7 @@ func (s *Server) chatFetchMedia(ctx context.Context, rawURL string) ([]byte, err
 	req.Header.Set("User-Agent", "Mozilla/5.0 (Janus Chat)")
 	resp, err := s.upstreamHTTPClient(ctx).Do(req)
 	if err != nil {
-		return nil, err
+		return nil, safehttp.WithoutURL(err) // the link can be signed
 	}
 	defer func() { _ = resp.Body.Close() }()
 	if resp.StatusCode != http.StatusOK {
@@ -1084,9 +1118,10 @@ func (b *chatToolbox) createMusic(ctx context.Context, args string) string {
 // writes "Google's content filter blocked this prompt (PROHIBITED_CONTENT)")
 // or a finish reason "content_filter", which Google's OpenAI-compatible
 // endpoint sends as "content_filter: PROHIBITED_CONTENT". "" when the reply
-// was not filtered.
+// was not filtered: a reply the provider gave up on ("length") says why in the
+// refusal too, but no filter stopped it.
 func musicBlockReason(refusal, finish string) string {
-	if r := strings.TrimSuffix(strings.TrimSpace(refusal), "."); r != "" {
+	if r := strings.TrimSuffix(strings.TrimSpace(refusal), "."); r != "" && finish != "length" {
 		return r
 	}
 	f := strings.TrimSpace(finish)
@@ -1138,6 +1173,11 @@ var chatGenericHeading = map[string]bool{"summary": true, "executive summary": t
 // chatSaveResearchReport keeps a finished report as a Markdown file on the
 // reply, so it can be downloaded.
 func (s *Server) chatSaveResearchReport(ctx context.Context, user *store.User, run *store.ChatRun, live *chatLiveRun, question, report string) {
+	if e := live.extras.snapshot(); e != nil && (chatCiteMark.MatchString(report) || !chatHasLink(report)) {
+		// The numbers need their list. A report whose model wrote its own
+		// links has them where they belong.
+		report = strings.TrimSpace(strings.TrimRight(report, "\n") + "\n\n" + chatSourcesMarkdown(e.Sources))
+	}
 	// Named from the report's title (its first heading) unless that is a
 	// generic section name ("Summary", "Overview"…); then from the question.
 	title := question

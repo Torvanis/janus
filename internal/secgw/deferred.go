@@ -17,15 +17,16 @@ func (e *Engine) InspectDeferred(eff *Effective, body []byte) (vs []Violation, s
 	if eff.Empty() {
 		return nil, ""
 	}
-	for _, m := range readRequest(body).msgs {
-		found := e.scanCached(eff, store.SecgwDirectionIngress, m.Role, m.Text)
+	read := readRequest(body)
+	for _, m := range read.msgs {
+		found := e.scanCached(eff, store.SecgwDirectionIngress, m.Role, m.Text, m.around(read.doc))
 		for i := range found {
 			found[i].MessageIndex = -1
 			found[i].Record = true
 			if m.Tool {
 				found[i].Direction = store.SecgwDirectionToolOutput
 			}
-			switch eff.Checks[found[i].Kind].Mode {
+			switch found[i].Mode {
 			case store.SecgwModeBlock, store.SecgwModeRedact:
 				found[i].Action = store.SecgwActionBlocked
 				if stop == "" {

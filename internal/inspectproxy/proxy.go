@@ -33,6 +33,7 @@ import (
 	"syscall"
 	"time"
 
+	"github.com/torvanis/janus/internal/inflight"
 	"github.com/torvanis/janus/internal/store"
 	"github.com/torvanis/janus/internal/truststore"
 )
@@ -112,13 +113,15 @@ type Proxy struct {
 	transport http.RoundTripper
 	// policyTimeout bounds one policy check (tests shorten it).
 	policyTimeout time.Duration
+	// keyCheckInterval is the constant of that name (tests shorten it).
+	keyCheckInterval time.Duration
 	// allowAnyDestination lifts the port-443 and public-address rules;
 	// tests use it to reach httptest servers on loopback.
 	allowAnyDestination bool
 
 	tunnelsMu sync.Mutex
 	tunnels   map[net.Conn]struct{}
-	pending   sync.WaitGroup
+	pending   inflight.Group
 	server    *http.Server
 }
 
@@ -127,6 +130,10 @@ type connInfo struct {
 	authority string // host:port to dial
 	principal Principal
 	clientIP  string
+	// key is the Janus API key the connection was opened with. It is kept in
+	// memory only, never logged, and checked again while the connection
+	// lives: see keyRefused.
+	key string
 }
 
 type connKey struct{}
@@ -150,7 +157,8 @@ func New(o Options) (*Proxy, error) {
 		ln:        newChanListener(),
 		tunnels:   map[net.Conn]struct{}{},
 
-		policyTimeout: defaultPolicyTimeout,
+		policyTimeout:    defaultPolicyTimeout,
+		keyCheckInterval: keyCheckInterval,
 	}
 	if p.recognize == nil {
 		p.recognize = DefaultRecognizers()
@@ -220,12 +228,8 @@ func (p *Proxy) Shutdown(ctx context.Context) error {
 		_ = c.Close()
 	}
 	p.tunnelsMu.Unlock()
-	done := make(chan struct{})
-	go func() { p.pending.Wait(); close(done) }()
-	select {
-	case <-done:
-	case <-ctx.Done():
-		return ctx.Err()
+	if waitErr := p.pending.Wait(ctx); waitErr != nil {
+		return waitErr
 	}
 	return err
 }
@@ -251,7 +255,7 @@ func (p *Proxy) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	clientIP, _, _ := net.SplitHostPort(r.RemoteAddr)
-	principal, ok, unavailable := p.authenticate(r)
+	principal, key, ok, unavailable := p.authenticate(r)
 	if unavailable {
 		w.Header().Set("Retry-After", "2")
 		http.Error(w, "Janus inspecting proxy: credentials cannot be checked right now (database unreachable); retry in a few seconds", http.StatusServiceUnavailable)
@@ -273,7 +277,7 @@ func (p *Proxy) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	authority := net.JoinHostPort(host, port)
-	info := &connInfo{host: host, authority: authority, principal: principal, clientIP: clientIP}
+	info := &connInfo{host: host, authority: authority, principal: principal, clientIP: clientIP, key: key}
 	if p.decrypts(host) {
 		p.intercept(w, info)
 		return
@@ -290,37 +294,75 @@ func (p *Proxy) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 // the password (the user name is ignored; a key in the user name with an
 // empty password is accepted too). The presented value is never logged.
 // unavailable is true when the key could not be checked (ErrAuthUnavailable).
-func (p *Proxy) authenticate(r *http.Request) (principal Principal, ok, unavailable bool) {
+func (p *Proxy) authenticate(r *http.Request) (principal Principal, key string, ok, unavailable bool) {
 	raw := r.Header.Get("Proxy-Authorization")
 	scheme, encoded, found := strings.Cut(raw, " ")
 	if !found || !strings.EqualFold(scheme, "Basic") {
 		p.log.Info("inspect proxy auth refused", "reason", "missing", "remote", r.RemoteAddr)
-		return Principal{}, false, false
+		return Principal{}, "", false, false
 	}
 	decoded, err := base64.StdEncoding.DecodeString(strings.TrimSpace(encoded))
 	if err != nil {
 		p.log.Info("inspect proxy auth refused", "reason", "malformed", "remote", r.RemoteAddr)
-		return Principal{}, false, false
+		return Principal{}, "", false, false
 	}
 	user, pass, _ := strings.Cut(string(decoded), ":")
-	key := pass
+	key = pass
 	if key == "" {
 		key = user
 	}
 	if key == "" {
 		p.log.Info("inspect proxy auth refused", "reason", "empty_key", "remote", r.RemoteAddr)
-		return Principal{}, false, false
+		return Principal{}, "", false, false
 	}
 	got, err := p.opts.Authenticate(r.Context(), key)
 	if errors.Is(err, ErrAuthUnavailable) {
 		p.log.Warn("inspect proxy auth unavailable", "reason", "database_unreachable", "remote", r.RemoteAddr)
-		return Principal{}, false, true
+		return Principal{}, "", false, true
 	}
 	if err != nil {
 		p.log.Info("inspect proxy auth refused", "reason", "invalid_key", "remote", r.RemoteAddr)
-		return Principal{}, false, false
+		return Principal{}, "", false, false
 	}
-	return got, true, false
+	return got, key, true, false
+}
+
+// keyCheckInterval is how often the key of an open tunnel is checked again.
+const keyCheckInterval = time.Minute
+
+// keyRefused reports that the key an open connection was made with is no
+// longer accepted: revoked, expired, or its owner disabled. err is set when
+// that could not be checked.
+func (p *Proxy) keyRefused(ctx context.Context, info *connInfo) (bool, error) {
+	ctx, cancel := context.WithTimeout(ctx, p.policyTimeout)
+	defer cancel()
+	_, err := p.opts.Authenticate(ctx, info.key)
+	if err == nil {
+		return false, nil
+	}
+	if errors.Is(err, ErrAuthUnavailable) || ctx.Err() != nil {
+		return false, err
+	}
+	p.log.Info("inspect proxy closes connection", "reason", "key_no_longer_valid", "host", info.host, "user_id", info.principal.logID())
+	return true, nil
+}
+
+// watchKey closes a tunnel when its key stops being accepted. A check that
+// cannot be made leaves the tunnel open until the next one.
+func (p *Proxy) watchKey(ctx context.Context, info *connInfo, closeTunnel func()) {
+	tick := time.NewTicker(p.keyCheckInterval)
+	defer tick.Stop()
+	for {
+		select {
+		case <-ctx.Done():
+			return
+		case <-tick.C:
+			if refused, _ := p.keyRefused(ctx, info); refused {
+				closeTunnel()
+				return
+			}
+		}
+	}
 }
 
 func splitTarget(hostport string) (host, port string, err error) {
@@ -394,6 +436,12 @@ func (p *Proxy) tunnel(w http.ResponseWriter, r *http.Request, info *connInfo) {
 	}
 	p.track(client, true)
 	p.track(upstream, true)
+	watchCtx, stopWatch := context.WithCancel(context.Background())
+	defer stopWatch()
+	go p.watchKey(watchCtx, info, func() {
+		_ = client.Close()
+		_ = upstream.Close()
+	})
 	start := time.Now()
 	var up, down int64
 	var wg sync.WaitGroup

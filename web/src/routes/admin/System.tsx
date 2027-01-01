@@ -20,8 +20,11 @@ import { TroubleshootingCard } from './TroubleshootingCard';
 import { LicenseCard } from './LicenseCard';
 import { RetainedPanel } from '../../components/RouteTopNav';
 import { PersonalSubscriptionsCard } from './PersonalSubscriptionsCard';
+import { useLocalOnly } from '../../app/session';
+import { ClassifierCostCard } from './ClassifierCostCard';
 import { FileStorageCard } from './FileStorageCard';
 import { MediaStorageCard } from '../GeneratedFiles';
+import { VoiceCard } from './VoiceCard';
 import { providerLabel } from './providerPresets';
 
 /**
@@ -83,6 +86,7 @@ export function SystemPage({
   section?: 'all' | 'general' | 'status' | 'troubleshooting' | 'hidden';
 }): ReactNode {
   const visible = (name: string) => section === 'all' || section === name;
+  const localOnly = useLocalOnly();
   const queryClient = useQueryClient();
   const toast = useToast();
   const [pendingFlag, setPendingFlag] = useState<{ name: string; value: boolean } | null>(null);
@@ -291,8 +295,10 @@ export function SystemPage({
               <div id="discovery">
                 <DiscoveryIntervalCard interval={data.discovery.interval} />
               </div>
+              {localOnly ? null : <ClassifierCostCard />}
               <FileStorageCard />
               <MediaStorageCard />
+              <VoiceCard />
               <PersonalSubscriptionsCard />
             </RetainedPanel>
 

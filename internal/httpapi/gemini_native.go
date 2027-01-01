@@ -445,6 +445,14 @@ func (s *Server) geminiListModels(w http.ResponseWriter, r *http.Request, name s
 // systemInstruction (Child Safety, router instructions).
 func injectGeminiInstructions(m map[string]json.RawMessage, text string) bool {
 	part := map[string]string{"text": text}
+	// Google takes system_instruction too. Both in one body would leave it to
+	// the reader which one counts.
+	if raw, snake := m["system_instruction"]; snake {
+		if own, camel := m["systemInstruction"]; !camel || isNull(own) {
+			m["systemInstruction"] = raw
+		}
+		delete(m, "system_instruction")
+	}
 	raw, has := m["systemInstruction"]
 	if !has || isNull(raw) {
 		m["systemInstruction"], _ = json.Marshal(map[string]any{"parts": []any{part}})

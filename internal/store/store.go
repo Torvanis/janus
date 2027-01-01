@@ -64,6 +64,7 @@ type Store struct {
 	// (nil on PostgreSQL and in-memory SQLite). See readDB.
 	ro            *sql.DB
 	optionsCache  *reportOptionsCache
+	servedNames   *servedNameCache
 	tx            *sql.Tx
 	modelRevision *atomic.Uint64
 	dialect       Dialect
@@ -117,7 +118,7 @@ func OpenWithOptions(ctx context.Context, url string, opts PoolOptions) (*Store,
 	if dialect == DialectPostgres {
 		db, err = openPostgres(dsn, opts)
 	} else {
-		db, err = sql.Open(driver, dsn)
+		db, err = sql.Open(driver, sqliteWriterDSN(dsn))
 	}
 	if err != nil {
 		return nil, fmt.Errorf("open database: %w", err)
@@ -137,15 +138,7 @@ func OpenWithOptions(ctx context.Context, url string, opts PoolOptions) (*Store,
 		_ = db.Close()
 		return nil, fmt.Errorf("connect to database (%s): %w", dialect, err)
 	}
-	s := &Store{db: db, dialect: dialect, modelRevision: &atomic.Uint64{}, optionsCache: newReportOptionsCache()}
-	if dialect == DialectSQLite {
-		for _, pragma := range []string{"PRAGMA journal_mode=WAL", "PRAGMA busy_timeout=5000", "PRAGMA foreign_keys=ON"} {
-			if _, err := db.ExecContext(ctx, pragma); err != nil {
-				_ = db.Close()
-				return nil, fmt.Errorf("configure sqlite (%s): %w", pragma, err)
-			}
-		}
-	}
+	s := &Store{db: db, dialect: dialect, modelRevision: &atomic.Uint64{}, optionsCache: newReportOptionsCache(), servedNames: &servedNameCache{}}
 	if err := s.Migrate(ctx); err != nil {
 		_ = db.Close()
 		return nil, err
@@ -160,6 +153,22 @@ func OpenWithOptions(ctx context.Context, url string, opts PoolOptions) (*Store,
 		s.ro = ro
 	}
 	return s, nil
+}
+
+// sqliteWriterDSN adds the settings the writer connection needs. They are part
+// of the address, not statements run once after opening, because the driver
+// replaces the connection after a caller hangs up in the middle of a query and
+// foreign_keys and busy_timeout belong to a connection, not to the file.
+func sqliteWriterDSN(dsn string) string {
+	return withSQLitePragmas(dsn, "busy_timeout(5000)", "journal_mode(WAL)", "foreign_keys(1)")
+}
+
+func withSQLitePragmas(dsn string, pragmas ...string) string {
+	sep := "?"
+	if strings.Contains(dsn, "?") {
+		sep = "&"
+	}
+	return dsn + sep + "_pragma=" + strings.Join(pragmas, "&_pragma=")
 }
 
 func resolveDSN(url string) (driver, dsn string, dialect Dialect, err error) {

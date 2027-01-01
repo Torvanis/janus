@@ -31,6 +31,7 @@ const defaultConfigCacheTTL = 5 * time.Second
 // never mutated after insertion; errors are never cached.
 type configCache struct {
 	entries sync.Map // string key -> configCacheEntry
+	loads   sync.Map // string key -> chan struct{}, closed when that load ends
 	// ttl overrides defaultConfigCacheTTL when positive; set once from
 	// config.ConfigCacheTTL before the server starts handling requests.
 	ttl time.Duration
@@ -56,6 +57,12 @@ type configCacheEntry struct {
 func (c *configCache) invalidate() {
 	c.entries.Range(func(k, _ any) bool {
 		c.entries.Delete(k)
+		return true
+	})
+	// A load that began before the change must not answer readers that come
+	// after it.
+	c.loads.Range(func(k, _ any) bool {
+		c.loads.Delete(k)
 		return true
 	})
 }
@@ -85,9 +92,19 @@ func cachedRead[T any](c *configCache, key string, load func() (T, error)) (T, e
 // still stands in for a reload that fails because the database is
 // unreachable, within the same configStaleGrace. A nil current accepts every
 // entry.
+//
+// One request loads a key at a time: the others wait for its result (at most
+// configLoadWait, then they load for themselves), so an entry that expires
+// under load costs one reload, not one per request in flight.
 func cachedReadIf[T any](c *configCache, key string, current func(T) bool, load func() (T, error)) (T, error) {
 	var stale *T
-	if v, ok := c.entries.Load(key); ok {
+	fresh := func() (T, bool) {
+		var zero T
+		stale = nil
+		v, ok := c.entries.Load(key)
+		if !ok {
+			return zero, false
+		}
 		entry := v.(configCacheEntry)
 		value, typed := entry.value.(T)
 		age := time.Since(entry.cachedAt)
@@ -95,12 +112,33 @@ func cachedReadIf[T any](c *configCache, key string, current func(T) bool, load 
 		case !typed:
 			c.entries.Delete(key)
 		case age < c.effectiveTTL() && (current == nil || current(value)):
-			return value, nil
+			return value, true
 		case age < c.effectiveTTL()+configStaleGrace:
 			stale = &value
 		default:
 			c.entries.Delete(key)
 		}
+		return zero, false
+	}
+	if value, ok := fresh(); ok {
+		return value, nil
+	}
+	done := make(chan struct{})
+	if other, busy := c.loads.LoadOrStore(key, done); busy {
+		wait := time.NewTimer(configLoadWait)
+		select {
+		case <-other.(chan struct{}):
+		case <-wait.C:
+		}
+		wait.Stop()
+		if value, ok := fresh(); ok {
+			return value, nil
+		}
+	} else {
+		defer func() {
+			c.loads.CompareAndDelete(key, done)
+			close(done)
+		}()
 	}
 	value, err := load()
 	if err != nil {
@@ -113,6 +151,11 @@ func cachedReadIf[T any](c *configCache, key string, current func(T) bool, load 
 	c.entries.Store(key, configCacheEntry{value: value, cachedAt: time.Now()})
 	return value, nil
 }
+
+// configLoadWait bounds how long a reader waits for another request that is
+// already loading the same key. It is short on purpose: the loader may need a
+// database connection the waiting request holds.
+const configLoadWait = 250 * time.Millisecond
 
 // fallbackRead always calls load: it is not a cache, the database stays the
 // source of truth on every call. It only remembers the last successful

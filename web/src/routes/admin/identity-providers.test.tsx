@@ -3,10 +3,10 @@
  * the Test button that probes discovery before save.
  */
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import { cleanup, render, screen, waitFor } from '@testing-library/react';
+import { cleanup, render, screen, waitFor, within } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
-import { api } from '../../lib/api';
+import { api, ApiError } from '../../lib/api';
 import { ToastProvider } from '../../components/ui';
 import { IdentityProvidersCard, type IdentityProviderRow } from './IdentityProvidersCard';
 
@@ -101,5 +101,116 @@ describe('IdentityProvidersCard', () => {
         enabled: true,
       }),
     );
+  });
+
+  it('fixes the slug once accounts are tied to it', async () => {
+    mocked.get.mockResolvedValue({
+      providers: [
+        { ...okta, slug_locked: true },
+        { ...okta, id: 'idp-2', slug: 'new', name: 'New', slug_locked: false },
+      ],
+      licensed: true,
+    });
+    wrap(<IdentityProvidersCard />);
+    const user = userEvent.setup();
+    await user.click((await screen.findAllByRole('button', { name: 'Edit' }))[0]!);
+    expect((screen.getByLabelText('Slug') as HTMLInputElement).readOnly).toBe(true);
+    expect(screen.getByText(/Cannot be changed any more/)).toBeTruthy();
+    await user.click(screen.getByRole('button', { name: 'Close dialog' }));
+    await user.click(screen.getAllByRole('button', { name: 'Edit' })[1]!);
+    expect((screen.getByLabelText('Slug') as HTMLInputElement).readOnly).toBe(false);
+  });
+
+  it('opens Edit with the saved values and sends them all back', async () => {
+    const stored = {
+      ...okta,
+      groups_claim: 'roles',
+      email_claim: 'preferred_username',
+      name_claim: 'display',
+      sort_order: 5,
+      enabled: false,
+    };
+    mocked.get.mockResolvedValue({ providers: [stored], licensed: true });
+    mocked.put.mockResolvedValue(stored);
+    wrap(<IdentityProvidersCard />);
+    const user = userEvent.setup();
+    await user.click(await screen.findByRole('button', { name: 'Edit' }));
+    const value = (label: string) => (screen.getByLabelText(label, { selector: 'input' }) as HTMLInputElement).value;
+    expect(['Issuer URL', 'Client ID', 'Groups claim', 'Admin groups', 'Email claim', 'Name claim'].map(value)).toEqual([
+      'https://okta.example.com',
+      'c',
+      'roles',
+      'janus-admins',
+      'preferred_username',
+      'display',
+    ]);
+    expect((screen.getByRole('checkbox') as HTMLInputElement).checked).toBe(false);
+    await user.click(screen.getByRole('button', { name: 'Save' }));
+    await waitFor(() =>
+      expect(mocked.put).toHaveBeenCalledWith('/api/v1/admin/identity-providers/idp-1', {
+        slug: 'okta',
+        name: 'Okta',
+        issuer_url: 'https://okta.example.com',
+        client_id: 'c',
+        scopes: ['openid', 'email'],
+        email_claim: 'preferred_username',
+        name_claim: 'display',
+        groups_claim: 'roles',
+        admin_groups: ['janus-admins'],
+        sort_order: 5,
+        enabled: false,
+      }),
+    );
+  });
+
+  it('forgets a canceled draft, the client secret included', async () => {
+    mocked.get.mockResolvedValue({ providers: [okta], licensed: true });
+    wrap(<IdentityProvidersCard />);
+    const user = userEvent.setup();
+    const secret = () => screen.getByLabelText('Client secret', { selector: 'input' }) as HTMLInputElement;
+    await user.click(await screen.findByRole('button', { name: 'Add provider' }));
+    await user.type(secret(), 'shh');
+    await user.click(screen.getByRole('button', { name: 'Cancel' }));
+    await user.click(screen.getByRole('button', { name: 'Edit' }));
+    expect(secret().value).toBe('');
+    expect((screen.getByLabelText('Display name', { selector: 'input' }) as HTMLInputElement).value).toBe('Okta');
+  });
+
+  it('asks whether a new issuer is the same directory, and saves only after a yes', async () => {
+    const question = '3 accounts already belong to the slug okta. Confirm that it is the same directory.';
+    mocked.get.mockResolvedValue({ providers: [{ ...okta, slug_locked: true }], licensed: true });
+    mocked.put
+      .mockRejectedValueOnce(new ApiError(409, { message: question, type: 't', code: 'c', param: 'confirm_same_directory' }))
+      .mockRejectedValueOnce(new ApiError(409, { message: question, type: 't', code: 'c', param: 'confirm_same_directory' }))
+      .mockResolvedValueOnce(okta);
+    wrap(<IdentityProvidersCard />);
+    const user = userEvent.setup();
+    await user.click(await screen.findByRole('button', { name: 'Edit' }));
+    const issuer = screen.getByLabelText('Issuer URL', { selector: 'input' }) as HTMLInputElement;
+    await user.clear(issuer);
+    await user.type(issuer, 'https://new.example.com');
+    await user.click(screen.getByRole('button', { name: 'Save' }));
+    const dialog = await screen.findByRole('dialog', { name: 'Is this the same directory?' });
+    expect(dialog.textContent).toContain(question);
+    // Cancel saves nothing and keeps what was typed.
+    await user.click(within(dialog).getByRole('button', { name: 'Cancel' }));
+    expect(screen.queryByText(question)).toBeNull();
+    expect(mocked.put).toHaveBeenCalledTimes(1);
+    expect(mocked.put.mock.calls[0]![1]).toMatchObject({ confirm_same_directory: undefined });
+    expect(issuer.value).toBe('https://new.example.com');
+    await user.click(screen.getByRole('button', { name: 'Save' }));
+    await user.click(await screen.findByRole('button', { name: 'Yes, the same directory' }));
+    await waitFor(() => expect(mocked.put).toHaveBeenCalledTimes(3));
+    expect(mocked.put.mock.calls[2]![1]).toMatchObject({
+      issuer_url: 'https://new.example.com',
+      confirm_same_directory: true,
+    });
+    await waitFor(() => expect(screen.queryByRole('dialog')).toBeNull());
+  });
+
+  it('lets a provider be deleted without a license', async () => {
+    mocked.get.mockResolvedValue({ providers: [okta], licensed: false });
+    wrap(<IdentityProvidersCard />);
+    expect(await screen.findByRole('button', { name: 'Delete' })).toHaveProperty('disabled', false);
   });
 });

@@ -18,6 +18,7 @@ import (
 	"net/http"
 	"net/mail"
 	"net/smtp"
+	neturl "net/url"
 	"strings"
 	"time"
 
@@ -126,6 +127,7 @@ type Dispatcher struct {
 	client  *http.Client
 	metrics *telemetry.Metrics
 	logger  *slog.Logger
+	outbox  outbox
 }
 
 // New builds a dispatcher.
@@ -141,7 +143,10 @@ func New(s *store.Store, smtpCfg SMTPConfig, client *http.Client, metrics *telem
 func (d *Dispatcher) EmailEnabled() bool { return d.smtp.Configured() }
 
 // Dispatch delivers one event. In-app notifications are written first and
-// synchronously so the inbox is authoritative even if an external channel fails.
+// synchronously so the inbox is authoritative even if an external channel
+// fails. Webhooks and emails are handed to the outbox (outbox.go): the caller
+// is model discovery or the quota step after a request, and an endpoint that
+// does not answer must not hold it up.
 func (d *Dispatcher) Dispatch(ctx context.Context, ev Event) {
 	recipients := map[string]bool{}
 	if ev.UserID != "" {
@@ -180,17 +185,19 @@ func (d *Dispatcher) Dispatch(ctx context.Context, ev Event) {
 		for _, channel := range rule.Channels {
 			switch strings.TrimSpace(channel) {
 			case "webhook":
-				d.sendWebhook(ctx, rule.WebhookURL, ev)
+				d.queueWebhook(ctx, rule.WebhookURL, ev)
 			case "email":
-				d.sendEmail(ctx, recipients, ev)
+				d.queueEmail(ctx, recipients, ev)
 			}
 		}
 	}
 }
 
 // SendTest delivers a synthetic event through one rule so an admin can verify
-// wiring without waiting for a real breach.
-func (d *Dispatcher) SendTest(ctx context.Context, rule *store.AlertRule) error {
+// wiring without waiting for a real breach. The email goes to emailTo, the
+// admin who asked for the test, and nobody else. It waits for the result and
+// does not retry, so the admin sees the server's own answer.
+func (d *Dispatcher) SendTest(ctx context.Context, rule *store.AlertRule, emailTo string) error {
 	ev := Event{
 		Trigger:  rule.Trigger,
 		Severity: rule.Severity,
@@ -208,6 +215,10 @@ func (d *Dispatcher) SendTest(ctx context.Context, rule *store.AlertRule) error 
 		case "email":
 			if !d.smtp.Configured() {
 				failures = append(failures, "email: SMTP is not configured (JANUS_SMTP_HOST is unset)")
+			} else if !strings.Contains(emailTo, "@") {
+				failures = append(failures, "email: your account has no email address to send the test to")
+			} else if err := SendMail(d.smtp, []string{emailTo}, alertMessage(d.smtp.From, []string{emailTo}, ev, time.Now())); err != nil {
+				failures = append(failures, "email: "+err.Error())
 			}
 		case "in_app":
 			admins, err := d.store.AdminUserIDs(ctx)
@@ -230,15 +241,6 @@ func (d *Dispatcher) SendTest(ctx context.Context, rule *store.AlertRule) error 
 	return nil
 }
 
-func (d *Dispatcher) sendWebhook(ctx context.Context, url string, ev Event) {
-	if err := d.postWebhook(ctx, url, ev); err != nil {
-		d.logger.ErrorContext(ctx, "deliver webhook alert", "error", err.Error())
-		d.metrics.AlertDispatch.WithLabelValues("webhook", "error").Inc()
-		return
-	}
-	d.metrics.AlertDispatch.WithLabelValues("webhook", "ok").Inc()
-}
-
 func (d *Dispatcher) postWebhook(ctx context.Context, url string, ev Event) error {
 	if url == "" {
 		return fmt.Errorf("no webhook URL is configured on this rule")
@@ -252,43 +254,49 @@ func (d *Dispatcher) postWebhook(ctx context.Context, url string, ev Event) erro
 	if err != nil {
 		return fmt.Errorf("encode webhook payload: %w", err)
 	}
+	// The shared client's own timeout is the one for model calls (minutes).
+	ctx, cancel := context.WithTimeout(ctx, webhookTimeout)
+	defer cancel()
 	req, err := http.NewRequestWithContext(ctx, http.MethodPost, url, bytes.NewReader(encoded))
 	if err != nil {
-		return fmt.Errorf("build webhook request: %w", err)
+		return fmt.Errorf("the webhook URL is not a valid address")
 	}
 	req.Header.Set("Content-Type", "application/json")
 	resp, err := d.client.Do(req)
 	if err != nil {
-		return fmt.Errorf("deliver webhook: %w", err)
+		return fmt.Errorf("deliver webhook to %s: %w", MaskWebhookURL(url), safehttp.WithoutURL(err))
 	}
 	defer func() { _ = resp.Body.Close() }()
 	if resp.StatusCode >= 300 {
-		return fmt.Errorf("webhook endpoint returned HTTP %d", resp.StatusCode)
+		return &webhookStatusError{status: resp.StatusCode}
 	}
 	return nil
 }
 
-func (d *Dispatcher) sendEmail(ctx context.Context, recipients map[string]bool, ev Event) {
-	if !d.smtp.Configured() {
-		return
-	}
-	addresses := []string{}
-	for id := range recipients {
-		if u, err := d.store.UserByID(ctx, id); err == nil && u.Email != "" && strings.Contains(u.Email, "@") {
-			addresses = append(addresses, u.Email)
-		}
-	}
-	if len(addresses) == 0 {
-		return
-	}
-	msg := alertMessage(d.smtp.From, addresses, ev, time.Now())
+// webhookTimeout bounds one attempt to deliver a webhook.
+const webhookTimeout = 10 * time.Second
 
-	if err := SendMail(d.smtp, addresses, msg); err != nil {
-		d.logger.ErrorContext(ctx, "deliver email alert", "error", err.Error())
-		d.metrics.AlertDispatch.WithLabelValues("email", "error").Inc()
-		return
+type webhookStatusError struct{ status int }
+
+func (e *webhookStatusError) Error() string {
+	return fmt.Sprintf("webhook endpoint returned HTTP %d", e.status)
+}
+
+// MaskWebhookURL keeps the scheme and host of a webhook address. Slack, Teams
+// and Discord put the secret in the path, so the rest never reaches a log or
+// an audit entry.
+func MaskWebhookURL(raw string) string {
+	if raw == "" {
+		return ""
 	}
-	d.metrics.AlertDispatch.WithLabelValues("email", "ok").Inc()
+	u, err := neturl.Parse(raw)
+	if err != nil || u.Host == "" {
+		return "(hidden)"
+	}
+	if u.Path == "" && u.RawQuery == "" && u.Fragment == "" && u.User == nil {
+		return u.Scheme + "://" + u.Host
+	}
+	return u.Scheme + "://" + u.Host + "/…"
 }
 
 // alertMessage builds the RFC 5322 alert email. Date, Message-ID and
@@ -416,5 +424,8 @@ func sendMailWithDeadline(addr string, cfg SMTPConfig, auth smtp.Auth, to []stri
 	if err := w.Close(); err != nil {
 		return err
 	}
-	return c.Quit()
+	// The server has accepted the message: a failed goodbye is not a failed
+	// delivery, and reporting one would send the message a second time.
+	_ = c.Quit()
+	return nil
 }

@@ -679,6 +679,18 @@
 .chat-picker-option[aria-selected='true'] {
   background: var(--janus-state-selected);
 }
+.chat-picker-option[aria-disabled='true'] {
+  cursor: not-allowed;
+}
+.chat-picker-option[aria-disabled='true'] .chat-picker-option-name,
+.chat-picker-button[data-down] .chat-picker-name {
+  color: var(--janus-color-text-muted);
+}
+.chat-picker-down {
+  flex: none;
+  font-size: 0.72rem;
+  color: var(--janus-color-warning-fg);
+}
 .chat-picker-option-main {
   display: flex;
   align-items: center;
@@ -2223,6 +2235,39 @@
   animation: none;
 }
 
+/* A numbered source in the text: [1], as a small link. */
+.chat-cite {
+  display: inline-block;
+  padding: 0 3px;
+  margin: 0 1px;
+  border-radius: var(--janus-radius-sm);
+  background: var(--janus-color-bg-surface-hover);
+  color: var(--janus-color-text-secondary);
+  font-size: 0.72em;
+  font-weight: 600;
+  line-height: 1.5;
+  text-decoration: none;
+  vertical-align: 0.2em;
+  white-space: nowrap;
+}
+.chat-cite:hover,
+.chat-cite:focus-visible {
+  color: var(--janus-color-text-primary);
+  text-decoration: underline;
+}
+/* Google's Search Suggestions, in Google's own look. */
+.chat-search-suggestions {
+  display: block;
+  width: 100%;
+  height: 60px;
+  margin-top: 10px;
+  border: 0;
+}
+/* A switch that belongs to the one above it. */
+.chat-tools-sub {
+  margin-left: 14px;
+  border-left: 2px solid var(--janus-color-border-default);
+}
 .chat-sources {
   margin-top: 12px;
 }

@@ -58,7 +58,7 @@
 {{- if not (kindIs "invalid" .Values.shutdown.delaySeconds) -}}{{- $delay = int .Values.shutdown.delaySeconds -}}{{- end -}}
 {{- $grace := 30 -}}
 {{- if not (kindIs "invalid" .Values.shutdown.graceSeconds) -}}{{- $grace = int .Values.shutdown.graceSeconds -}}{{- end -}}
-{{- $needed := add (int .Values.lifecycle.preStopSleepSeconds) $delay $grace 5 -}}
+{{- $needed := add (int .Values.lifecycle.preStopSleepSeconds) $delay $grace 8 -}}
 {{- if le (int .Values.terminationGracePeriodSeconds) (int $needed) -}}
-{{- fail (printf "terminationGracePeriodSeconds (%d) must exceed lifecycle.preStopSleepSeconds + shutdown.delaySeconds + shutdown.graceSeconds (30 when unset) + 5 = %d" (int .Values.terminationGracePeriodSeconds) (int $needed)) -}}
+{{- fail (printf "terminationGracePeriodSeconds (%d) must exceed lifecycle.preStopSleepSeconds + shutdown.delaySeconds + shutdown.graceSeconds (30 when unset) + 8 = %d" (int .Values.terminationGracePeriodSeconds) (int $needed)) -}}
 {{- end -}}

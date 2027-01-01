@@ -17,6 +17,12 @@ import (
 // the way the web UI calls /api/v1/*.
 func (h *harness) doAsSession(session *auth.Session, method, path string, body any) *httptest.ResponseRecorder {
 	h.t.Helper()
+	return h.doAsSessionFrom(session, "", method, path, body)
+}
+
+// doAsSessionFrom is doAsSession from a page at origin.
+func (h *harness) doAsSessionFrom(session *auth.Session, origin, method, path string, body any) *httptest.ResponseRecorder {
+	h.t.Helper()
 	var reader io.Reader
 	if body != nil {
 		encoded, err := json.Marshal(body)
@@ -29,6 +35,9 @@ func (h *harness) doAsSession(session *auth.Session, method, path string, body a
 	req.Header.Set("Content-Type", "application/json")
 	req.AddCookie(&http.Cookie{Name: auth.SessionCookie, Value: session.ID})
 	req.Header.Set(auth.CSRFHeader, session.CSRFToken)
+	if origin != "" {
+		req.Header.Set("Origin", origin)
+	}
 	rec := httptest.NewRecorder()
 	h.handler.ServeHTTP(rec, req)
 	return rec

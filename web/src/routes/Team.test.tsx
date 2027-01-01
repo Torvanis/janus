@@ -82,7 +82,14 @@ const teamDashboard = {
   team,
   teams: [team],
   range: 'week',
-  totals: totals({ tokens_in: 10, tokens_out: 5, cost_nanousd: 990_000_000, request_count: 40 }),
+  totals: totals({
+    tokens_in: 10,
+    tokens_out: 5,
+    cost_nanousd: 990_000_000,
+    request_count: 40,
+    classifier_runs: 4,
+    classifier_cost_nanousd: 10_000_000,
+  }),
   per_model: [
     {
       key: 'm1',
@@ -154,6 +161,10 @@ describe('usage-first team navigation', () => {
     await screen.findByRole('heading', { name: /quotas/i });
     expect(screen.queryByRole('button', { name: /add quota/i })).toBeNull();
     expect(screen.queryByRole('spinbutton')).toBeNull();
+  });
+  it('says how much of the spend is for classifier runs', async () => {
+    renderTeamWithFlags({});
+    expect(await screen.findByText('$0.01 of it for 4 classifier runs')).toBeTruthy();
   });
   it('offers explicit metric selection while keeping the configured default', async () => {
     renderTeamWithFlags({ spend_emphasis: false });

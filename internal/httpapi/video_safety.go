@@ -78,16 +78,35 @@ type videoAdultPolicy struct {
 	Fail              string          `json:"fail"`
 	ClassifierModelID string          `json:"classifier_model_id,omitempty"`
 	Options           json.RawMessage `json:"options,omitempty"`
+	// Parts are the policies' own checks when several are combined.
+	Parts []*videoAdultPolicy `json:"parts,omitempty"`
+}
+
+func newVideoAdultPolicy(c secgw.ResolvedCheck) *videoAdultPolicy {
+	p := &videoAdultPolicy{PolicyID: c.PolicyID, BindingID: c.BindingID, Mode: c.Mode, Fail: c.Fail,
+		ClassifierModelID: c.ClassifierModelID, Options: c.Options}
+	for _, part := range c.Parts {
+		p.Parts = append(p.Parts, newVideoAdultPolicy(part))
+	}
+	return p
+}
+
+// check is p as the policy check it was made from.
+func (p *videoAdultPolicy) check() secgw.ResolvedCheck {
+	c := secgw.ResolvedCheck{PolicyID: p.PolicyID, BindingID: p.BindingID,
+		SecgwCheck: store.SecgwCheck{Kind: store.SecgwCheckVideoSafety, Enabled: true, Mode: p.Mode, Fail: p.Fail, ClassifierModelID: p.ClassifierModelID, Options: p.Options}}
+	for _, part := range p.Parts {
+		c.Parts = append(c.Parts, part.check())
+	}
+	return c
 }
 
 func (p *videoAdultPolicy) blocks() bool {
-	return p != nil && p.Mode == store.SecgwModeBlock && p.Fail != store.SecgwFailOpen
-}
-
-func (p *videoAdultPolicy) rules() secgw.ImageRules {
-	var c secgw.ResolvedCheck
-	c.Options = p.Options
-	return secgw.AdultImageRules(c)
+	if p == nil {
+		return false
+	}
+	_, ok := p.check().Unchecked()
+	return ok
 }
 
 // newVideoCheck returns the video check for a request, or nil when none
@@ -98,8 +117,7 @@ func newVideoCheck(eff *secgw.Effective, familyOn bool, userID string) *videoChe
 		vc.UserID = userID
 	}
 	if c, ok := eff.Has(store.SecgwCheckVideoSafety, store.SecgwDirectionEgress); ok {
-		vc.Adult = &videoAdultPolicy{PolicyID: c.PolicyID, BindingID: c.BindingID, Mode: c.Mode, Fail: c.Fail,
-			ClassifierModelID: c.ClassifierModelID, Options: c.Options}
+		vc.Adult = newVideoAdultPolicy(c)
 	}
 	if !vc.Child && vc.Adult == nil {
 		return nil
@@ -261,15 +279,15 @@ func (s *Server) meterVideoClassifier(ctx context.Context, model *store.Model, u
 		event.ErrorCode = CodeUpstreamDown
 	}
 	event.TokensIn, event.TokensOut, event.TokensCached = u.TokensIn, u.TokensOut, u.TokensCached
-	if u.TokensIn > 0 || u.TokensOut > 0 {
-		rates := usage.Rates{InNano: model.RateInNano, OutNano: model.RateOutNano, CachedNano: model.RateCachedNano}
-		if card := s.cachedRateCard(ctx, model.ID); card.OK {
-			rates = card.rates()
-		}
-		event.CostNano = usage.ComputeCost(u.TokensIn, u.TokensOut, u.TokensCached, rates)
-		event.AccountingMode = usage.AccountingUpstream
+	// An answer that could not be read was paid for all the same.
+	if u.TokensIn > 0 || u.TokensOut > 0 || u.CostReported || (callErr == nil && s.classifierCallPriced(ctx, model, u)) {
+		call := decisionCallFromUsage(u, 1)
+		call.LongPrompt = true
+		event.CostNano, event.AccountingMode = s.decisionCost(ctx, model, call)
+		event.EstimatedCostNano = s.decisionEstimate(ctx, model, call, event.AccountingMode)
+		event.CostStatus = s.decisionCostStatus(ctx, model, call, event.CostNano)
 	}
-	s.writeUsage(ctx, event, "secgw: write video classifier usage event", nil)
+	s.writeRun(ctx, event, "secgw: write video classifier usage event")
 }
 
 // judgeVideo runs the video check on one clip. Violations go to sink.
@@ -307,25 +325,23 @@ func (s *Server) judgeVideo(ctx context.Context, vc *videoCheck, st store.ImageS
 			Direction: store.SecgwDirectionEgress, Action: action, Record: true, PolicyID: policyID, BindingID: bindingID,
 			Length: len(data), Text: hash})
 	}
-	record := func(rules secgw.ImageRules, a videoAnswer, block bool, policyID, bindingID string, child bool) {
+	record := func(c secgw.ResolvedCheck, a videoAnswer, child bool) {
 		out.checked = true
-		v := secgw.JudgeImage(a.answer, rules)
-		if len(v.Found) == 0 {
-			return
+		for _, v := range secgw.JudgeImageCheck(a.answer, c) {
+			action := store.SecgwActionObserved
+			if v.Blocks {
+				action = store.SecgwActionBlocked
+				out.blocked = true
+				out.child = out.child || child
+			}
+			sev := "high"
+			if v.AlwaysBlocks {
+				sev = "critical"
+			}
+			*sink = append(*sink, secgw.Violation{Kind: store.SecgwCheckVideoSafety, RuleID: secgw.ImageRuleID(v.Found), Severity: sev,
+				Direction: store.SecgwDirectionEgress, Action: action, Record: true, PolicyID: v.Check.PolicyID, BindingID: v.Check.BindingID,
+				Length: len(data), Text: hash, ClassifierScore: v.Score, ClassifierModel: a.label})
 		}
-		action := store.SecgwActionObserved
-		if block || v.AlwaysBlocks {
-			action = store.SecgwActionBlocked
-			out.blocked = true
-			out.child = out.child || child
-		}
-		sev := "high"
-		if v.AlwaysBlocks {
-			sev = "critical"
-		}
-		*sink = append(*sink, secgw.Violation{Kind: store.SecgwCheckVideoSafety, RuleID: secgw.ImageRuleID(v.Found), Severity: sev,
-			Direction: store.SecgwDirectionEgress, Action: action, Record: true, PolicyID: policyID, BindingID: bindingID,
-			Length: len(data), Text: hash, ClassifierScore: v.Score, ClassifierModel: a.label})
 	}
 	if vc.Child {
 		id := st.VideoClassifierModelID
@@ -339,7 +355,7 @@ func (s *Server) judgeVideo(ctx context.Context, vc *videoCheck, st store.ImageS
 			if a := ask(id); a.err != nil {
 				unchecked(true, failClosed, store.SecgwFamilyPolicyID, "", a.err)
 			} else {
-				record(secgw.ChildImageRules(), a, true, store.SecgwFamilyPolicyID, "", true)
+				record(secgw.ChildImageCheck(), a, true)
 			}
 		}
 	}
@@ -350,13 +366,13 @@ func (s *Server) judgeVideo(ctx context.Context, vc *videoCheck, st store.ImageS
 			id = st.VideoClassifierModelID
 		}
 		if a := ask(id); a.err != nil {
-			if p.blocks() {
-				unchecked(false, true, p.PolicyID, p.BindingID, a.err)
+			if by, ok := p.check().Unchecked(); ok {
+				unchecked(false, true, by.PolicyID, by.BindingID, a.err)
 			} else {
 				s.Logger.WarnContext(ctx, "secgw: video safety could not check a video (fail open / observe)", "error", a.err.Error(), "request_id", requestID)
 			}
 		} else {
-			record(p.rules(), a, p.Mode == store.SecgwModeBlock, p.PolicyID, p.BindingID, false)
+			record(p.check(), a, false)
 		}
 	}
 	return out

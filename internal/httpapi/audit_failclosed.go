@@ -84,13 +84,23 @@ func noteAuditFailure(ctx context.Context) bool {
 // appendAudit writes entry and, in a fail-closed request, marks the request
 // failed when the write fails. Call sites that wrote audit rows with
 // Store.AppendAudit directly use it so they are covered too.
+//
+// It is called once the change has been made, so the entry is written even
+// when the browser has gone away in between. In the STIG profile it still
+// joins the request's transaction and shares its fate.
 func (s *Server) appendAudit(ctx context.Context, entry *store.AuditEntry) error {
+	ctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), auditWriteTimeout)
+	defer cancel()
 	err := s.Store.AppendAudit(ctx, entry)
 	if err != nil {
 		noteAuditFailure(ctx)
 	}
 	return err
 }
+
+// auditWriteTimeout bounds an audit write, which does not end with the
+// request it belongs to.
+const auditWriteTimeout = 10 * time.Second
 
 // auditExempt reports requests the fail-closed wrapper must not hold in a
 // transaction, because their handler hands the request context to
@@ -109,6 +119,11 @@ func auditExempt(r *http.Request) bool {
 		// (storage/test and directory/test audit the probe, and a probe
 		// that cannot be audited changes nothing).
 		return true
+	case strings.HasPrefix(p, "/api/v1/admin/upstreams/") && strings.HasSuffix(p, "/refresh"):
+		// Model discovery: waits for the provider, then writes what it
+		// listed, as the scheduled run does. Not an administrator's change
+		// and not audited; a transaction would stay open for the wait.
+		return true
 	case p == "/api/v1/admin/classification/benchmarks":
 		// Starts a background run that updates its own row from another
 		// goroutine; not an administrative change.
@@ -117,6 +132,42 @@ func auditExempt(r *http.Request) bool {
 		// Device sign-in polling and model refresh call vendors and touch
 		// rows from goroutines; personal, not administrative.
 		return true
+	}
+	return false
+}
+
+// changeFinishGrace is how long a change may go on after its browser left.
+const changeFinishGrace = 30 * time.Second
+
+// outliveCaller returns a context that is canceled only grace after the
+// caller has gone away. A change that has begun is then finished and recorded.
+// Without this a database write could be cut off after it had taken effect:
+// the driver reports "canceled" for a row that is already changed, the handler
+// takes that for a failure, and the change is never audited. (The STIG profile
+// needs none of it: there the transaction undoes the change.)
+//
+// done must be called when the handler returns; it cancels the context, as
+// net/http does with the original.
+func outliveCaller(ctx context.Context, grace time.Duration) (context.Context, func()) {
+	out, cancel := context.WithCancel(context.WithoutCancel(ctx))
+	stop := context.AfterFunc(ctx, func() { time.AfterFunc(grace, cancel) })
+	return out, func() {
+		stop()
+		cancel()
+	}
+}
+
+// onlyComputes reports POST requests that work something out and save nothing:
+// there is no change to finish, so they stop when the caller leaves.
+func onlyComputes(r *http.Request) bool {
+	p := r.URL.Path
+	if strings.HasPrefix(p, "/api/v1/hooks/") {
+		return true
+	}
+	for _, suffix := range []string{"/estimate", "/validate", "/preview", "/catalog-preview"} {
+		if strings.HasSuffix(p, suffix) {
+			return true
+		}
 	}
 	return false
 }
@@ -131,8 +182,18 @@ func (s *Server) failClosedAudit(onFail func(http.ResponseWriter, *http.Request)
 				next.ServeHTTP(w, r)
 				return
 			}
-			if !stigprofile.Enabled() || auditExempt(r) {
+			if auditExempt(r) {
 				next.ServeHTTP(w, r)
+				return
+			}
+			if !stigprofile.Enabled() {
+				if onlyComputes(r) {
+					next.ServeHTTP(w, r)
+					return
+				}
+				ctx, done := outliveCaller(r.Context(), changeFinishGrace)
+				defer done()
+				next.ServeHTTP(w, r.WithContext(ctx))
 				return
 			}
 			ctx, finish, err := s.Store.BeginRequestTx(r.Context())

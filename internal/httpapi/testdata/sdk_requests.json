@@ -1,0 +1,92 @@
+[
+ {
+  "name": "openai 3.76.1: chat",
+  "path": "/v1/chat/completions",
+  "content_type": "application/json",
+  "body": "{\"model\":\"test-model\",\"stream\":true,\"messages\":[{\"role\":\"system\",\"content\":\"Be brief.\"},{\"role\":\"user\",\"content\":\"Hello, señor\"}],\"stream_options\":{\"include_usage\":true},\"temperature\":0.2}"
+ },
+ {
+  "name": "openai 3.76.1: chat with tools",
+  "path": "/v1/chat/completions",
+  "content_type": "application/json",
+  "body": "{\"model\":\"test-model\",\"messages\":[{\"role\":\"user\",\"content\":\"Weather?\"},{\"role\":\"assistant\",\"content\":null,\"tool_calls\":[{\"id\":\"call_1\",\"type\":\"function\",\"function\":{\"name\":\"weather\",\"arguments\":\"{\\n  \\\"city\\\": \\\"Oslo\\\"\\n}\"}},{\"id\":\"call_2\",\"type\":\"function\",\"function\":{\"name\":\"weather\",\"arguments\":\"{\\\"city\\\":\\\"Rome\\\"}\"}}]},{\"role\":\"tool\",\"tool_call_id\":\"call_1\",\"content\":\"{\\\"temp\\\": 3}\"},{\"role\":\"tool\",\"tool_call_id\":\"call_2\",\"content\":[{\"type\":\"text\",\"text\":\"warm\"}]}],\"parallel_tool_calls\":true,\"tool_choice\":\"auto\",\"tools\":[{\"type\":\"function\",\"function\":{\"name\":\"weather\",\"description\":\"Look up the weather\",\"parameters\":{\"type\":\"object\",\"properties\":{\"city\":{\"type\":\"string\",\"description\":\"City name\"},\"id\":{\"type\":\"string\"},\"unit\":{\"type\":\"string\",\"enum\":[\"C\",\"F\"]}},\"required\":[\"city\"]},\"strict\":false}}]}"
+ },
+ {
+  "name": "openai 3.76.1: chat with a picture and sound",
+  "path": "/v1/chat/completions",
+  "content_type": "application/json",
+  "body": "{\"model\":\"test-model\",\"messages\":[{\"role\":\"user\",\"content\":[{\"type\":\"text\",\"text\":\"What is this?\"},{\"type\":\"image_url\",\"image_url\":{\"url\":\"data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNk+M9QDwADhgGAWjR9awAAAABJRU5ErkJggg==\",\"detail\":\"low\"}},{\"type\":\"input_audio\",\"input_audio\":{\"data\":\"QUJDQUJDQUJDQUJDQUJDQUJDQUJDQUJDQUJDQUJDQUJDQUJDQUJDQUJDQUJDQUJDQUJDQUJDQUJDQUJDQUJDQUJDQUJDQUJDQUJDQUJDQUJDQUJDQUJDQUJDQUJDQUJDQUJDQUJDQUJDQUJDQUJDQUJDQUJDQUJDQUJDQUJDQUJDQUJDQUJDQUJDQUJDQUJDQUJDQUJDQUJDQUJDQUJDQUJDQUJDQUJDQUJDQUJDQUJDQUJDQUJDQUJDQUJDQUJDQUJDQUJDQUJDQUJDQUJDQUJDQUJDQUJDQUJDQUJDQUJDQUJDQUJDQUJDQUJDQUJDQUJDQUJDQUJDQUJDQUJDQUJDQUJDQUJDQUJDQUJDQUJDQUJDQUJDQUJDQUJDQUJDQUJDQUJDQUJDQUJDQUJDQUJDQUJDQUJDQUJDQUJDQUJDQUJDQUJDQUJDQUJDQUJDQUJDQUJDQUJDQUJDQUJDQUJDQUJDQUJDQUJDQUJDQUJDQUJDQUJDQUJDQUJDQUJDQUJDQUJDQUJDQUJDQUJDQUJDQUJDQUJDQUJDQUJDQUJDQUJDQUJDQUJDQUJDQUJDQUJDQUJDQUJDQUJDQUJDQUJDQUJDQUJDQUJDQUJDQUJDQUJDQUJDQUJDQUJDQUJDQUJDQUJDQUJDQUJDQUJDQUJDQUJDQUJDQUJDQUJDQUJDQUJDQUJDQUJDQUJDQUJDQUJDQUJDQUJDQUJDQUJDQUJDQUJDQUJDQUJDQUJDQUJDQUJDQUJDQUJDQUJDQUJDQUJDQUJDQUJDQUJDQUJDQUJDQUJDQUJDQUJDQUJDQUJDQUJDQUJDQUJDQUJDQUJDQUJDQUJDQUJDQUJDQUJDQUJDQUJDQUJDQUJDQUJDQUJDQUJDQUJDQUJDQUJDQUJDQUJDQUJDQUJDQUJDQUJDQUJDQUJDQUJDQUJDQUJDQUJDQUJDQUJDQUJDQUJDQUJDQUJDQUJDQUJDQUJDQUJDQUJDQUJDQUJDQUJDQUJDQUJDQUJDQUJDQUJDQUJDQUJDQUJDQUJDQUJDQUJDQUJDQUJDQUJDQUJDQUJDQUJDQUJDQUJDQUJDQUJDQUJDQUJDQUJDQUJDQUJDQUJDQUJDQUJDQUJDQUJDQUJDQUJDQUJDQUJDQUJDQUJDQUJDQUJDQUJDQUJDQUJDQUJDQUJDQUJDQUJDQUJDQUJDQUJDQUJDQUJDQUJDQUJDQUJDQUJDQUJDQUJDQUJDQUJDQUJDQUJDQUJDQUJDQUJDQUJDQUJDQUJDQUJDQUJDQUJDQUJDQUJDQUJDQUJDQUJDQUJDQUJDQUJDQUJDQUJDQUJDQUJDQUJDQUJDQUJDQUJDQUJDQUJDQUJDQUJDQUJDQUJDQUJDQUJDQUJDQUJDQUJDQUJDQUJDQUJDQUJDQUJDQUJDQUJDQUJDQUJDQUJDQUJDQUJDQUJDQUJDQUJDQUJDQUJDQUJDQUJDQUJDQUJDQUJDQUJDQUJDQUJDQUJDQUJDQUJDQUJDQUJDQUJDQUJDQUJDQUJDQUJDQUJDQUJDQUJDQUJDQUJDQUJDQUJDQUJDQUJDQUJDQUJDQUJDQUJDQUJDQUJDQUJDQUJDQUJDQUJD\",\"format\":\"wav\"}}]}],\"metadata\":{\"team\":\"a\"},\"response_format\":{\"type\":\"json_schema\",\"json_schema\":{\"name\":\"a\",\"schema\":{\"type\":\"object\",\"properties\":{\"city\":{\"type\":\"string\",\"description\":\"City name\"},\"id\":{\"type\":\"string\"},\"unit\":{\"type\":\"string\",\"enum\":[\"C\",\"F\"]}},\"required\":[\"city\"]}}}}"
+ },
+ {
+  "name": "openai 3.76.1: completions",
+  "path": "/v1/completions",
+  "content_type": "application/json",
+  "body": "{\"model\":\"test-model\",\"prompt\":\"Once upon a time\"}"
+ },
+ {
+  "name": "openai 3.76.1: responses",
+  "path": "/v1/responses",
+  "content_type": "application/json",
+  "body": "{\"model\":\"test-model\",\"input\":[{\"role\":\"user\",\"content\":[{\"type\":\"input_text\",\"text\":\"Hi\"},{\"type\":\"input_image\",\"image_url\":\"data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNk+M9QDwADhgGAWjR9awAAAABJRU5ErkJggg==\",\"detail\":\"auto\"}]},{\"type\":\"function_call\",\"call_id\":\"call_1\",\"name\":\"weather\",\"arguments\":\"{\\\"city\\\":\\\"Oslo\\\"}\"},{\"type\":\"function_call_output\",\"call_id\":\"call_1\",\"output\":\"3\"}],\"instructions\":\"Be brief.\",\"reasoning\":{\"effort\":\"low\"},\"store\":false,\"tools\":[{\"type\":\"function\",\"name\":\"weather\",\"parameters\":{\"type\":\"object\",\"properties\":{\"city\":{\"type\":\"string\",\"description\":\"City name\"},\"id\":{\"type\":\"string\"},\"unit\":{\"type\":\"string\",\"enum\":[\"C\",\"F\"]}},\"required\":[\"city\"]},\"strict\":false}]}"
+ },
+ {
+  "name": "openai 3.76.1: embeddings",
+  "path": "/v1/embeddings",
+  "content_type": "application/json",
+  "body": "{\"model\":\"test-model\",\"input\":[\"one\",\"two\"],\"encoding_format\":\"base64\"}"
+ },
+ {
+  "name": "openai 3.76.1: image generation",
+  "path": "/v1/images/generations",
+  "content_type": "application/json",
+  "body": "{\"model\":\"test-model\",\"prompt\":\"a red bicycle\",\"n\":1,\"size\":\"1024x1024\"}"
+ },
+ {
+  "name": "openai 3.76.1: speech",
+  "path": "/v1/audio/speech",
+  "content_type": "application/json",
+  "body": "{\"model\":\"test-model\",\"input\":\"Good morning\",\"voice\":\"alloy\"}"
+ },
+ {
+  "name": "anthropic 2.25.0: messages",
+  "path": "/v1/messages",
+  "content_type": "application/json",
+  "body": "{\"max_tokens\":64,\"messages\":[{\"role\":\"user\",\"content\":\"Hello\"}],\"model\":\"test-model\",\"stream\":true,\"system\":[{\"type\":\"text\",\"text\":\"Be brief.\",\"cache_control\":{\"type\":\"ephemeral\"}}]}"
+ },
+ {
+  "name": "anthropic 2.25.0: messages with tools",
+  "path": "/v1/messages",
+  "content_type": "application/json",
+  "body": "{\"max_tokens\":64,\"messages\":[{\"role\":\"user\",\"content\":[{\"type\":\"image\",\"source\":{\"type\":\"base64\",\"media_type\":\"image/png\",\"data\":\"iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNk+M9QDwADhgGAWjR9awAAAABJRU5ErkJggg==\"}},{\"type\":\"text\",\"text\":\"Weather?\"}]},{\"role\":\"assistant\",\"content\":[{\"type\":\"thinking\",\"thinking\":\"Look it up.\",\"signature\":\"c2ln\"},{\"type\":\"tool_use\",\"id\":\"toolu_1\",\"name\":\"weather\",\"input\":{\"city\":\"Oslo\",\"id\":\"7\",\"ID\":\"8\"}}]},{\"role\":\"user\",\"content\":[{\"type\":\"tool_result\",\"tool_use_id\":\"toolu_1\",\"content\":[{\"type\":\"text\",\"text\":\"3 degrees\"}]}]}],\"model\":\"test-model\",\"thinking\":{\"type\":\"enabled\",\"budget_tokens\":1024},\"tools\":[{\"name\":\"weather\",\"description\":\"Look up the weather\",\"input_schema\":{\"type\":\"object\",\"properties\":{\"city\":{\"type\":\"string\",\"description\":\"City name\"},\"id\":{\"type\":\"string\"},\"unit\":{\"type\":\"string\",\"enum\":[\"C\",\"F\"]}},\"required\":[\"city\"]}}]}"
+ },
+ {
+  "name": "google-genai 3.12.0: generateContent",
+  "path": "/v1beta/models/gemini-2.5-flash:generateContent",
+  "content_type": "application/json",
+  "body": "{\"contents\": [{\"parts\": [{\"text\": \"Hello\"}], \"role\": \"user\"}], \"systemInstruction\": {\"parts\": [{\"text\": \"Be brief.\"}], \"role\": \"user\"}, \"generationConfig\": {\"temperature\": 0.1, \"thinkingConfig\": {\"thinking_budget\": 0}}}"
+ },
+ {
+  "name": "google-genai 3.12.0: generateContent with tools",
+  "path": "/v1beta/models/gemini-2.5-flash:generateContent",
+  "content_type": "application/json",
+  "body": "{\"contents\": [{\"parts\": [{\"text\": \"Weather?\"}, {\"inlineData\": {\"data\": \"iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNk-M9QDwADhgGAWjR9awAAAABJRU5ErkJggg==\", \"mime_type\": \"image/png\"}}], \"role\": \"user\"}, {\"parts\": [{\"functionCall\": {\"args\": {\"city\": \"Oslo\"}, \"name\": \"weather\"}}], \"role\": \"model\"}, {\"parts\": [{\"functionResponse\": {\"name\": \"weather\", \"response\": {\"temp\": 3}}}], \"role\": \"user\"}], \"tools\": [{\"functionDeclarations\": [{\"description\": \"Look up the weather\", \"name\": \"weather\", \"parameters_json_schema\": {\"type\": \"object\", \"properties\": {\"city\": {\"type\": \"string\", \"description\": \"City name\"}, \"id\": {\"type\": \"string\"}, \"unit\": {\"type\": \"string\", \"enum\": [\"C\", \"F\"]}}, \"required\": [\"city\"]}}]}], \"generationConfig\": {}}"
+ },
+ {
+  "name": "mistralai 3.14.0: chat",
+  "path": "/v1/chat/completions",
+  "content_type": "application/json",
+  "body": "{\"model\":\"test-model\",\"messages\":[{\"content\":\"Be brief.\",\"role\":\"system\"},{\"content\":\"Hello\",\"role\":\"user\"}],\"stream\":false}"
+ },
+ {
+  "name": "mistralai 3.14.0: chat with arguments as an object",
+  "path": "/v1/chat/completions",
+  "content_type": "application/json",
+  "body": "{\"model\":\"test-model\",\"messages\":[{\"content\":[{\"text\":\"Weather?\",\"type\":\"text\"},{\"image_url\":\"data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNk+M9QDwADhgGAWjR9awAAAABJRU5ErkJggg==\",\"type\":\"image_url\"}],\"role\":\"user\"},{\"role\":\"assistant\",\"content\":\"Let me look.\",\"tool_calls\":[{\"function\":{\"name\":\"weather\",\"arguments\":{\"city\":\"Oslo\"}},\"type\":\"function\",\"index\":0,\"id\":\"abcdefghi\"}],\"prefix\":false},{\"content\":\"3 degrees\",\"role\":\"tool\",\"tool_call_id\":\"abcdefghi\",\"name\":\"weather\"}],\"stream\":false,\"tools\":[{\"function\":{\"name\":\"weather\",\"parameters\":{\"type\":\"object\",\"properties\":{\"city\":{\"type\":\"string\",\"description\":\"City name\"},\"id\":{\"type\":\"string\"},\"unit\":{\"type\":\"string\",\"enum\":[\"C\",\"F\"]}},\"required\":[\"city\"]}},\"type\":\"function\"}]}"
+ },
+ {
+  "name": "mistralai 3.14.0: embeddings",
+  "path": "/v1/embeddings",
+  "content_type": "application/json",
+  "body": "{\"model\":\"test-model\",\"input\":[\"one\",\"two\"]}"
+ }
+]

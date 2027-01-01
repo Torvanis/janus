@@ -73,10 +73,7 @@ func DecidePerformanceMode(requested bool, st license.State) PerformanceMode {
 // During a graceful shutdown the writers get only what is left of
 // JANUS_SHUTDOWN_GRACE, and at least drainMinimum (cmd/janus), not this
 // whole budget; see the shutdown notes in the README.
-//
-// A variable only so a test that floods the writer on purpose can give a slow
-// machine more room; nothing in the product changes it.
-var usageWriteTimeout = 45 * time.Second
+const usageWriteTimeout = 45 * time.Second
 
 type usageItem struct {
 	ctx   context.Context // uncancelled request context (values only)
@@ -92,6 +89,9 @@ type usageBatcher struct {
 	queue chan usageItem
 	stop  chan struct{}
 	wg    sync.WaitGroup
+	// timeout is usageWriteTimeout. A field only so a test that floods the
+	// writer on purpose can give a slow machine more room.
+	timeout time.Duration
 
 	// mu orders enqueue against close: once stopped is set nothing new
 	// enters the queue, so the final drain in run cannot miss an event.
@@ -100,7 +100,7 @@ type usageBatcher struct {
 }
 
 func newUsageBatcher(st *store.Store, log *slog.Logger) *usageBatcher {
-	b := &usageBatcher{store: st, log: log, queue: make(chan usageItem, usageQueueDepth), stop: make(chan struct{})}
+	b := &usageBatcher{store: st, log: log, queue: make(chan usageItem, usageQueueDepth), stop: make(chan struct{}), timeout: usageWriteTimeout}
 	b.wg.Add(1)
 	go b.run()
 	return b
@@ -191,7 +191,7 @@ func (b *usageBatcher) writeOneAfterBatch(it usageItem) {
 }
 
 func (b *usageBatcher) write(it usageItem, ambiguous bool) {
-	ctx, cancel := context.WithTimeout(it.ctx, usageWriteTimeout)
+	ctx, cancel := context.WithTimeout(it.ctx, b.timeout)
 	err := insertUsageWithRetry(ctx, b.store, it.event, b.log, ambiguous)
 	cancel()
 	if err != nil {
@@ -203,7 +203,7 @@ func (b *usageBatcher) write(it usageItem, ambiguous bool) {
 func (b *usageBatcher) finish(it usageItem) {
 	defer it.done()
 	if it.after != nil {
-		ctx, cancel := context.WithTimeout(it.ctx, usageWriteTimeout)
+		ctx, cancel := context.WithTimeout(it.ctx, b.timeout)
 		defer cancel()
 		it.after(ctx)
 	}
@@ -241,14 +241,39 @@ func (s *Server) StopPerformanceMode() {
 // goroutine; performance mode queues it for the batched writer. Either way the
 // work is tracked by s.pending, so Drain waits for it.
 func (s *Server) writeUsage(parent context.Context, event *store.UsageEvent, logMsg string, after func(context.Context)) {
+	s.writeUsageWith(parent, event, logMsg, nil, after)
+}
+
+// writeUsageWith is writeUsage with a step before the write: before fills in
+// what is written along with the event (its quota counters). It may read the
+// database, so it never runs on the request's own goroutine.
+func (s *Server) writeUsageWith(parent context.Context, event *store.UsageEvent, logMsg string, before, after func(context.Context)) {
 	base := context.WithoutCancel(parent)
+	event.WriteQueued = true
+	event.PromptBytes = nil // do not keep the request body while the row waits
 	s.pending.Add(1)
+	prepare := func() {
+		if before != nil {
+			ctx, cancel := context.WithTimeout(base, usageWriteTimeout)
+			defer cancel()
+			before(ctx)
+		}
+	}
 	if s.batcher != nil {
-		s.batcher.enqueue(usageItem{ctx: base, event: event, after: after, done: s.pending.Done})
+		it := usageItem{ctx: base, event: event, after: after, done: s.pending.Done}
+		if before == nil {
+			s.batcher.enqueue(it)
+			return
+		}
+		go func() {
+			prepare()
+			s.batcher.enqueue(it)
+		}()
 		return
 	}
 	go func() {
 		defer s.pending.Done()
+		prepare()
 		// Connection-class failures (a PostgreSQL switchover) are retried
 		// within the same budget; see insertUsageWithRetry.
 		ctx, cancel := context.WithTimeout(base, usageWriteTimeout)

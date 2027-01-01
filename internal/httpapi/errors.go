@@ -8,8 +8,12 @@ import (
 	"encoding/json"
 	"errors"
 	"log/slog"
+	"net"
 	"net/http"
+	"strings"
 	"time"
+
+	"github.com/torvanis/janus/internal/store"
 )
 
 // Error codes. Every failure the gateway originates carries one of these so a
@@ -52,11 +56,18 @@ const (
 	// CodeSubscriptionReauth marks a personal provider subscription whose
 	// stored sign-in no longer works: the owner must connect it again.
 	CodeSubscriptionReauth = "policy.subscription_reauth_required"
-	CodeInvalidRequest     = "invalid_request_error"
-	CodeAuthentication     = "authentication_error"
-	CodePermission         = "permission_error"
-	CodeNotFound           = "not_found_error"
-	CodeServerError        = "server_error"
+	// CodeVoiceLimit marks a voice call refused or ended by the voice
+	// limits: calls at once, the longest call, the idle cut-off.
+	CodeVoiceLimit = "policy.voice_limit"
+	// CodeVoiceEvent marks an event Janus did not pass on during a voice
+	// call (another model, a tool that runs at the provider). The call goes
+	// on.
+	CodeVoiceEvent     = "policy.voice_event_refused"
+	CodeInvalidRequest = "invalid_request_error"
+	CodeAuthentication = "authentication_error"
+	CodePermission     = "permission_error"
+	CodeNotFound       = "not_found_error"
+	CodeServerError    = "server_error"
 )
 
 // APIError is the OpenAI-compatible error envelope. It is the only shape any
@@ -102,6 +113,36 @@ func (e *APIError) WithReset(at time.Time) *APIError {
 		e.RetryAfter = secs
 	}
 	return e
+}
+
+// errorBody is the envelope as a map, for handlers whose errors carry fields
+// APIError does not have (extra). An empty code gets the general one of the
+// status. The request id is read from the header the middleware set.
+func errorBody(w http.ResponseWriter, status int, code, message string, extra map[string]any) map[string]any {
+	general, errType := CodeInvalidRequest, "invalid_request_error"
+	switch {
+	case status == http.StatusUnauthorized:
+		general, errType = CodeAuthentication, "authentication_error"
+	case status == http.StatusForbidden:
+		general, errType = CodePermission, "permission_error"
+	case status == http.StatusNotFound:
+		general = CodeNotFound
+	case status == http.StatusTooManyRequests:
+		errType = "rate_limit_error"
+	case status >= http.StatusInternalServerError:
+		general, errType = CodeServerError, "server_error"
+	}
+	if code == "" {
+		code = general
+	}
+	body := map[string]any{"code": code, "message": message, "type": errType, "docs_url": "/docs/api/errors#" + code}
+	if id := w.Header().Get("X-Janus-Request-ID"); id != "" {
+		body["request_id"] = id
+	}
+	for k, v := range extra {
+		body[k] = v
+	}
+	return map[string]any{"error": body}
 }
 
 func newError(status int, code, errType, message string) *APIError {
@@ -318,7 +359,16 @@ func ErrInternal() *APIError {
 // stack traces and internal messages never reach a browser.
 func WriteError(w http.ResponseWriter, r *http.Request, err error) {
 	var apiErr *APIError
-	if !errors.As(err, &apiErr) {
+	if !errors.As(err, &apiErr) && callerStopped(r.Context()) && errors.Is(err, context.Canceled) {
+		// The person left the page: the work was stopped, nothing failed.
+		slog.DebugContext(r.Context(), "request stopped by the caller", "error", err.Error(), "path", r.URL.Path, "request_id", RequestIDFrom(r.Context()))
+		apiErr = ErrRequestStopped()
+	} else if apiErr == nil && errors.Is(err, store.ErrNotFound) {
+		// A handler that passes the store's "no such row" straight through
+		// means the caller named something that does not exist, not that the
+		// gateway failed.
+		apiErr = ErrNotFoundf("That item")
+	} else if apiErr == nil {
 		slog.ErrorContext(r.Context(), "unhandled error", "error", err.Error(), "path", r.URL.Path, "request_id", RequestIDFrom(r.Context()))
 		apiErr = ErrInternal()
 	}
@@ -362,8 +412,24 @@ func writeJSON(w http.ResponseWriter, status int, payload any) {
 		return
 	}
 	if err := json.NewEncoder(w).Encode(payload); err != nil {
+		if clientLeft(err) {
+			slog.Debug("write json response: the client is gone", "error", err.Error())
+			return
+		}
 		slog.Error("write json response", "error", err.Error())
 	}
+}
+
+// clientLeft reports whether a response could not be written because the
+// client closed the connection. Anything else (a value that cannot be encoded,
+// say) is a fault of ours.
+func clientLeft(err error) bool {
+	var opErr *net.OpError
+	if errors.As(err, &opErr) || errors.Is(err, context.Canceled) || errors.Is(err, net.ErrClosed) {
+		return true
+	}
+	msg := err.Error()
+	return strings.HasPrefix(msg, "http2: stream closed") || strings.HasPrefix(msg, "client disconnected")
 }
 
 func itoa(n int) string {

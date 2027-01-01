@@ -7,7 +7,7 @@ import { ProvisioningPage } from './Provisioning';
 
 vi.mock('../../lib/api', async (original) => ({
   ...(await original<typeof import('../../lib/api')>()),
-  api: { get: vi.fn(), post: vi.fn(), del: vi.fn() },
+  api: { get: vi.fn(), post: vi.fn(), put: vi.fn(), del: vi.fn() },
 }));
 const mocked = vi.mocked(api);
 const config = { base_url: 'https://janus.example/scim/v2', enabled: true, documentation: '/docs/scim' };
@@ -48,6 +48,29 @@ beforeEach(() => {
 afterEach(cleanup);
 
 describe('SCIM provisioning setup', () => {
+  it('chooses the provider synced people sign in with', async () => {
+    let chosen = '';
+    mocked.get.mockImplementation((path) =>
+      Promise.resolve(
+        path.endsWith('/config')
+          ? { ...config, sign_in_provider: chosen }
+          : path.endsWith('/identity-providers')
+            ? { providers: [{ slug: 'entra', name: 'Entra ID' }], licensed: true }
+            : { tokens: [] },
+      ),
+    );
+    mocked.put.mockImplementation((_path, body) => {
+      chosen = (body as { sign_in_provider: string }).sign_in_provider;
+      return Promise.resolve({});
+    });
+    mount();
+    const select = (await screen.findByLabelText(/Synced people sign in with/)) as HTMLSelectElement;
+    await screen.findByRole('option', { name: 'Entra ID' });
+    expect(select.value).toBe('');
+    fireEvent.change(select, { target: { value: 'entra' } });
+    await waitFor(() => expect(select.value).toBe('entra'));
+    expect(mocked.put).toHaveBeenCalledWith('/api/v1/admin/scim/config', { sign_in_provider: 'entra' });
+  });
   it('shows loading and retryable load errors and disables issuance when config is unavailable', async () => {
     mocked.get.mockImplementation(() => new Promise(() => {}));
     mount();

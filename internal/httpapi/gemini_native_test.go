@@ -519,3 +519,26 @@ func TestGeminiNativeRedactRewritesNativeBody(t *testing.T) {
 		t.Errorf("provider got %s", sent.Body)
 	}
 }
+
+// A body in Google's snake_case spelling gets Janus's instructions in the
+// caller's own system instruction, not in a second one beside it.
+func TestInstructionsJoinASnakeCaseSystemInstruction(t *testing.T) {
+	const parts = `{"parts":[{"text":"Answer in French."}]}`
+	for name, body := range map[string]string{
+		"snake_case":                `{"system_instruction":` + parts + `,"contents":[]}`,
+		"camelCase":                 `{"systemInstruction":` + parts + `,"contents":[]}`,
+		"snake_case beside a null":  `{"system_instruction":` + parts + `,"systemInstruction":null,"contents":[]}`,
+		"nothing beside snake null": `{"system_instruction":null,"systemInstruction":` + parts + `,"contents":[]}`,
+	} {
+		var m map[string]json.RawMessage
+		if err := json.Unmarshal([]byte(body), &m); err != nil {
+			t.Fatal(err)
+		}
+		if !injectGeminiInstructions(m, "Be kind.") {
+			t.Fatalf("%s: refused", name)
+		}
+		if got := string(m["systemInstruction"]); got != `{"parts":[{"text":"Be kind."},{"text":"Answer in French."}]}` || m["system_instruction"] != nil {
+			t.Errorf("%s: %s beside %s", name, got, m["system_instruction"])
+		}
+	}
+}

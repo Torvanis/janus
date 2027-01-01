@@ -8,7 +8,9 @@ import (
 	"io"
 	"math"
 	"net/http"
+	"net/url"
 	"regexp"
+	"slices"
 	"strings"
 	"time"
 )
@@ -97,7 +99,30 @@ func (a *OpenAICompatible) Discover(ctx context.Context, up Upstream, client *ht
 			Capabilities: mergeCapabilities(rowCapabilities(provider, raw.Data[i]), rowCapabilities(provider, richerRow(richer, m.ID, a.Type()))),
 		})
 	}
+	if u, err := url.Parse(up.BaseURL); err == nil && a.Type() == "openai_compatible" && slices.Contains(xaiHosts, strings.ToLower(u.Hostname())) {
+		out = append(out, unlistedVoiceModels(out)...)
+	}
 	return append(out, a.discoverDecisionModels(ctx, up, client, out)...), nil
+}
+
+// xaiHosts are the addresses of xAI's API: the one in use for years, and the
+// one its documentation names since it moved to docs.grok.com.
+var xaiHosts = []string{"api.x.ai", "api.grok.com", "us.api.grok.com"}
+
+// xaiVoiceModels are xAI's live voice models by the names its documentation
+// gives (docs.grok.com/developers/models/speech-to-speech, 2026-12-29). None
+// of its lists of models names them, so they would never be found, and one
+// added by hand would be taken for withdrawn. Like every
+// new model they stay off until an administrator turns them on.
+var xaiVoiceModels = []string{"grok-voice-latest", "grok-voice-3.0"}
+
+func unlistedVoiceModels(listed []DiscoveredModel) (out []DiscoveredModel) {
+	for _, name := range xaiVoiceModels {
+		if !slices.ContainsFunc(listed, func(m DiscoveredModel) bool { return m.Name == name }) {
+			out = append(out, DiscoveredModel{Name: name, Modalities: guessModalities(name)})
+		}
+	}
+	return out
 }
 
 // capabilityRows fetches a provider's richer model list where the one at
@@ -674,7 +699,10 @@ func ratePerSecond(tokens int64, seconds float64) float64 {
 	return float64(tokens) / seconds
 }
 
-type openAIStreamCollector struct{ usage Usage }
+type openAIStreamCollector struct {
+	usage    Usage
+	searches searchesSeen
+}
 
 // Feed folds one SSE frame into the running usage. Only the frames that carry
 // a usage block change the counts: the final chat.completion.chunk when
@@ -689,9 +717,10 @@ func (c *openAIStreamCollector) Feed(line []byte) {
 	}
 	frame, _ := parseOpenAIUsage(payload)
 	c.usage.MergeStream(frame)
+	c.searches.item(payload)
 }
 
-func (c *openAIStreamCollector) Usage() Usage { return c.usage }
+func (c *openAIStreamCollector) Usage() Usage { return c.searches.apply(c.usage, 0) }
 
 // ensureStreamUsage opts a streaming chat request into upstream usage reporting
 // so token counts are available on the final frame. The edit is additive and
@@ -742,6 +771,10 @@ func sseData(line []byte) ([]byte, bool) {
 	return payload, true
 }
 
+// JoinURL is where a /v1 path of an OpenAI-compatible upstream lives: base
+// may or may not carry the version itself.
+func JoinURL(base, path string) string { return joinURL(base, path) }
+
 func joinURL(base, path string) string {
 	base = strings.TrimRight(base, "/")
 	if !strings.HasPrefix(path, "/") {
@@ -784,10 +817,14 @@ func baseHasVersion(base string) bool {
 
 func cloneHeader(h http.Header) http.Header {
 	out := http.Header{}
+	hop := HopHeaders(h)
 	for k, vals := range h {
+		if hop[strings.ToLower(k)] {
+			continue
+		}
 		switch strings.ToLower(k) {
-		case "host", "content-length", "connection", "authorization",
-			"x-janus-csrf", "cookie", "transfer-encoding",
+		case "host", "content-length", "authorization",
+			"x-janus-csrf", "cookie",
 			// Never forward the client's Accept-Encoding: setting it explicitly
 			// disables Go's transparent gzip negotiation, so the gateway would
 			// relay compressed bytes it cannot parse (metering) and — because
@@ -802,6 +839,22 @@ func cloneHeader(h http.Header) http.Header {
 		}
 	}
 	return out
+}
+
+// HopHeaders lists, in lower case, the headers in h that belong to one
+// connection and must not be passed on by a proxy: the standard ones (RFC
+// 9110, 7.6.1) and those the Connection header names.
+func HopHeaders(h http.Header) map[string]bool {
+	hop := map[string]bool{
+		"connection": true, "proxy-connection": true, "keep-alive": true, "proxy-authenticate": true, "proxy-authorization": true,
+		"te": true, "trailer": true, "transfer-encoding": true, "upgrade": true,
+	}
+	for _, line := range h.Values("Connection") {
+		for _, name := range strings.Split(line, ",") {
+			hop[strings.ToLower(strings.TrimSpace(name))] = true
+		}
+	}
+	return hop
 }
 
 func isJSON(h http.Header) bool {
@@ -864,10 +917,16 @@ func guessModalities(name string) []string {
 	// and other "-asr" models (vLLM, Speaches, NIM).
 	case hasNameToken(n, "parakeet"), hasNameToken(n, "canary"), hasNameToken(n, "asr"):
 		return []string{ModalitySTT}
+	// Mistral's Voxtral Realtime writes speech down as it comes; it does not
+	// talk.
+	case strings.Contains(n, "voxtral") && strings.Contains(n, "realtime"):
+		return []string{ModalitySTT}
 	// Realtime models speak WebSocket/WebRTC sessions only; listing them as
 	// chat models offers them where every request fails.
-	case hasNameToken(n, "realtime"), strings.Contains(n, "-realtime"):
-		return []string{ModalityAudio}
+	case hasNameToken(n, "realtime"), strings.Contains(n, "-realtime"),
+		strings.Contains(n, "gpt-live"), strings.Contains(n, "grok-voice"),
+		strings.Contains(n, "gemini") && (hasNameToken(n, "live") || strings.Contains(n, "native-audio")):
+		return []string{ModalityRealtime}
 	case strings.Contains(n, "tts"):
 		return []string{ModalityTTS}
 	// Self-hosted text-to-speech served on /audio/speech (Kokoro-FastAPI,

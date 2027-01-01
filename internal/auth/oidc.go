@@ -7,6 +7,7 @@ import (
 	"crypto/subtle"
 	"encoding/base64"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"github.com/torvanis/janus/internal/safehttp"
 	"io"
@@ -23,8 +24,22 @@ type Identity struct {
 	Subject       string
 	Email         string
 	EmailVerified bool
-	Name          string
-	Groups        []string
+	// EmailRefuted: the provider says the address is not verified, as opposed
+	// to saying nothing about it.
+	EmailRefuted bool
+	// Provider is the slug of the added sign-in provider the person came
+	// through, or "ldap"; empty for the main provider and Janus accounts.
+	Provider string
+	// DN is the directory entry's distinguished name (LDAP only): directory
+	// sync may know the person by it.
+	DN     string
+	Name   string
+	Groups []string
+	// GroupsUnknown: this way of signing in says nothing about groups (a
+	// password, a smart card), or the provider could not be asked. An empty
+	// Groups then does not mean "in no groups": what the person's identity
+	// provider last said stays.
+	GroupsUnknown bool
 }
 
 // ProviderMetadata is the subset of the OIDC discovery document Janus uses.
@@ -174,11 +189,21 @@ func DefaultHealthCheckOptions() HealthCheckOptions {
 
 // OIDCProvider implements Authorization Code + PKCE against any compliant IdP.
 type OIDCProvider struct {
-	cfg      OIDCConfig
-	meta     ProviderMetadata
-	client   *http.Client
-	states   StateStore
-	jwks     *jwksCache
+	cfg    OIDCConfig
+	client *http.Client
+	states StateStore
+
+	// What discovery returned. jwks is nil until discovery has succeeded;
+	// until then no sign-in can start or finish. Read through discovered.
+	metaMu sync.RWMutex
+	meta   ProviderMetadata
+	jwks   *jwksCache
+	// One discovery attempt at a time; callers that waited for a failed one
+	// share its result instead of asking again.
+	discoverMu  sync.Mutex
+	discoverAt  time.Time
+	discoverErr error
+
 	nowFunc  func() time.Time
 	stateTTL time.Duration
 	logger   *slog.Logger
@@ -195,54 +220,157 @@ type OIDCProvider struct {
 	healthOpts      HealthCheckOptions
 }
 
-// NewOIDCProvider fetches the discovery document and prepares the adapter. A
-// failure here is fatal at startup: the operator gets the exact URL that failed.
+// ErrProviderUnavailable means the identity provider's settings could not be
+// fetched, so no sign-in can start or be verified yet.
+var ErrProviderUnavailable = errors.New("the identity provider is not responding")
+
+// errProviderDocument is a discovery document that was read but cannot work,
+// which is a wrong setting and not an outage.
+var errProviderDocument = errors.New("unusable discovery document")
+
+// NewOIDCProvider fetches the discovery document and prepares the adapter; it
+// fails when that fails, with the exact URL.
 func NewOIDCProvider(ctx context.Context, cfg OIDCConfig, client *http.Client) (*OIDCProvider, error) {
+	p := newOIDCProvider(cfg, client)
+	if err := p.discover(ctx); err != nil {
+		return nil, err
+	}
+	return p, nil
+}
+
+// StartOIDCProvider is NewOIDCProvider for startup: when the provider does
+// not answer, the adapter is returned all the same together with the reason
+// (outage). It reports itself as unhealthy, refuses every sign-in with
+// ErrProviderUnavailable, and works from the first discovery that succeeds:
+// call KeepTrying. A setting that can never work is still an error.
+func StartOIDCProvider(ctx context.Context, cfg OIDCConfig, client *http.Client) (p *OIDCProvider, outage, err error) {
+	if u, perr := url.Parse(cfg.ProviderURL); perr != nil || u.Host == "" || (u.Scheme != "https" && u.Scheme != "http") {
+		return nil, nil, fmt.Errorf("%q is not an http(s) URL", cfg.ProviderURL)
+	}
+	p = newOIDCProvider(cfg, client)
+	if outage = p.discover(ctx); errors.Is(outage, errProviderDocument) {
+		return nil, nil, outage
+	}
+	return p, outage, nil
+}
+
+func newOIDCProvider(cfg OIDCConfig, client *http.Client) *OIDCProvider {
 	if client == nil {
 		client = &http.Client{Timeout: 10 * time.Second, CheckRedirect: safehttp.CheckRedirect(nil)}
 	}
-	discoveryURL := strings.TrimRight(cfg.ProviderURL, "/") + "/.well-known/openid-configuration"
-	req, err := http.NewRequestWithContext(ctx, http.MethodGet, discoveryURL, nil)
-	if err != nil {
-		return nil, fmt.Errorf("build OIDC discovery request for %s: %w", discoveryURL, err)
-	}
-	resp, err := client.Do(req)
-	if err != nil {
-		return nil, fmt.Errorf("reach the identity provider at %s: %w", discoveryURL, err)
-	}
-	defer func() { _ = resp.Body.Close() }()
-	if resp.StatusCode != http.StatusOK {
-		return nil, fmt.Errorf("identity provider discovery at %s returned HTTP %d", discoveryURL, resp.StatusCode)
-	}
-	var meta ProviderMetadata
-	if err := json.NewDecoder(io.LimitReader(resp.Body, 1<<20)).Decode(&meta); err != nil {
-		return nil, fmt.Errorf("parse OIDC discovery document from %s: %w", discoveryURL, err)
-	}
-	if meta.AuthURL == "" || meta.TokenURL == "" {
-		return nil, fmt.Errorf("OIDC discovery document from %s is missing authorization_endpoint or token_endpoint", discoveryURL)
-	}
-	if meta.JWKSURL == "" {
-		// OIDC Core requires jwks_uri in the discovery document; without it no
-		// ID token signature can ever be verified, so refuse at startup where
-		// the operator sees the error immediately.
-		return nil, fmt.Errorf("OIDC discovery document from %s is missing jwks_uri; Janus requires it to verify ID token signatures", discoveryURL)
-	}
-	p := &OIDCProvider{
+	return &OIDCProvider{
 		cfg:        cfg,
-		meta:       meta,
 		client:     client,
 		states:     NewMemoryStateStore(),
-		jwks:       newJWKSCache(meta.JWKSURL, client),
 		nowFunc:    func() time.Time { return time.Now().UTC() },
 		stateTTL:   10 * time.Minute,
 		logger:     slog.Default(),
 		healthOpts: DefaultHealthCheckOptions(),
 	}
-	// The constructor has just fetched the discovery document successfully,
-	// so the provider starts healthy; Healthy re-probes once the TTL passes.
-	p.healthOK = true
+}
+
+// discovered returns what discovery found; keys is nil when it has not
+// succeeded yet.
+func (p *OIDCProvider) discovered() (meta ProviderMetadata, keys *jwksCache) {
+	p.metaMu.RLock()
+	defer p.metaMu.RUnlock()
+	return p.meta, p.jwks
+}
+
+// discover fetches the discovery document once, unless that has already
+// succeeded. A success also makes the provider healthy.
+func (p *OIDCProvider) discover(ctx context.Context) error {
+	asked := time.Now()
+	p.discoverMu.Lock()
+	defer p.discoverMu.Unlock()
+	if _, keys := p.discovered(); keys != nil {
+		return nil
+	}
+	if p.discoverErr != nil && p.discoverAt.After(asked) {
+		return p.discoverErr
+	}
+	meta, err := p.fetchMetadata(ctx)
+	p.discoverAt, p.discoverErr = time.Now(), err
+	if err != nil {
+		return err
+	}
+	p.metaMu.Lock()
+	p.meta, p.jwks = meta, newJWKSCache(meta.JWKSURL, p.client)
+	p.metaMu.Unlock()
+	p.healthMu.Lock()
+	p.healthOK, p.healthFailures = true, 0
 	p.healthNextCheck = p.nowFunc().Add(p.healthOpts.HealthyTTL)
-	return p, nil
+	p.healthMu.Unlock()
+	return nil
+}
+
+func (p *OIDCProvider) fetchMetadata(ctx context.Context) (ProviderMetadata, error) {
+	var meta ProviderMetadata
+	discoveryURL := strings.TrimRight(p.cfg.ProviderURL, "/") + "/.well-known/openid-configuration"
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, discoveryURL, nil)
+	if err != nil {
+		return meta, fmt.Errorf("build OIDC discovery request for %s: %w", discoveryURL, err)
+	}
+	resp, err := p.client.Do(req)
+	if err != nil {
+		return meta, fmt.Errorf("reach the identity provider at %s: %w", discoveryURL, err)
+	}
+	defer func() { _ = resp.Body.Close() }()
+	if resp.StatusCode != http.StatusOK {
+		return meta, fmt.Errorf("identity provider discovery at %s returned HTTP %d", discoveryURL, resp.StatusCode)
+	}
+	if err := json.NewDecoder(io.LimitReader(resp.Body, 1<<20)).Decode(&meta); err != nil {
+		return meta, fmt.Errorf("parse OIDC discovery document from %s: %w", discoveryURL, err)
+	}
+	if meta.AuthURL == "" || meta.TokenURL == "" {
+		return meta, fmt.Errorf("%w: the one from %s is missing authorization_endpoint or token_endpoint", errProviderDocument, discoveryURL)
+	}
+	if meta.JWKSURL == "" {
+		// OIDC Core requires jwks_uri in the discovery document; without it no
+		// ID token signature can ever be verified, so refuse at startup where
+		// the operator sees the error immediately.
+		return meta, fmt.Errorf("%w: the one from %s is missing jwks_uri; Janus requires it to verify ID token signatures", errProviderDocument, discoveryURL)
+	}
+	return meta, nil
+}
+
+// KeepTrying repeats discovery until it succeeds once or ctx ends: after 5
+// seconds at first, then less often, up to once a minute.
+func (p *OIDCProvider) KeepTrying(ctx context.Context) {
+	for wait := 5 * time.Second; ; wait = min(2*wait, time.Minute) {
+		if _, keys := p.discovered(); keys != nil {
+			return
+		}
+		select {
+		case <-ctx.Done():
+			return
+		case <-time.After(wait):
+		}
+		if err := p.tryDiscovery(ctx); err != nil {
+			p.logger.WarnContext(ctx, "identity provider still not usable; sign-in through it is unavailable", "error", err.Error())
+			continue
+		}
+		p.logger.InfoContext(ctx, "identity provider ready", "issuer", p.Metadata().Issuer)
+	}
+}
+
+// tryDiscovery is discover with a limit short enough for somebody waiting.
+func (p *OIDCProvider) tryDiscovery(ctx context.Context) error {
+	ctx, cancel := context.WithTimeout(ctx, 5*time.Second)
+	defer cancel()
+	return p.discover(ctx)
+}
+
+// ready returns what a sign-in needs, trying discovery once more when it has
+// not succeeded yet.
+func (p *OIDCProvider) ready(ctx context.Context) (ProviderMetadata, *jwksCache, error) {
+	if _, keys := p.discovered(); keys == nil {
+		if err := p.tryDiscovery(ctx); err != nil {
+			return ProviderMetadata{}, nil, fmt.Errorf("%w: %w", ErrProviderUnavailable, err)
+		}
+	}
+	meta, keys := p.discovered()
+	return meta, keys, nil
 }
 
 // UseLogger routes health-probe diagnostics to the given logger (the server's
@@ -400,6 +528,10 @@ func (p *OIDCProvider) Healthy(ctx context.Context) bool {
 func (p *OIDCProvider) probeDiscovery(ctx context.Context, discoveryURL string, timeout time.Duration) error {
 	probeCtx, cancel := context.WithTimeout(ctx, timeout)
 	defer cancel()
+	if _, keys := p.discovered(); keys == nil {
+		// Never discovered: only a usable document makes sign-in possible.
+		return p.discover(probeCtx)
+	}
 	req, err := http.NewRequestWithContext(probeCtx, http.MethodGet, discoveryURL, nil)
 	if err != nil {
 		return fmt.Errorf("build request: %w", err)
@@ -417,7 +549,11 @@ func (p *OIDCProvider) probeDiscovery(ctx context.Context, discoveryURL string, 
 }
 
 // Metadata exposes the resolved provider endpoints.
-func (p *OIDCProvider) Metadata() ProviderMetadata { return p.meta }
+// They are empty until discovery has succeeded.
+func (p *OIDCProvider) Metadata() ProviderMetadata {
+	meta, _ := p.discovered()
+	return meta
+}
 
 // UseStateStore replaces the in-memory pending-sign-in store. Multi-replica
 // deployments must install the database-backed store so the callback can land
@@ -431,6 +567,10 @@ func (p *OIDCProvider) UseStateStore(ss StateStore) {
 // AuthCodeURL starts a login: it mints state, nonce, and a PKCE challenge, and
 // returns the provider URL to redirect the browser to.
 func (p *OIDCProvider) AuthCodeURL(ctx context.Context, redirectTo string) (string, error) {
+	meta, _, err := p.ready(ctx)
+	if err != nil {
+		return "", err
+	}
 	state, err := randomToken()
 	if err != nil {
 		return "", err
@@ -464,12 +604,17 @@ func (p *OIDCProvider) AuthCodeURL(ctx context.Context, redirectTo string) (stri
 	q.Set("nonce", nonce)
 	q.Set("code_challenge", challenge)
 	q.Set("code_challenge_method", "S256")
-	return p.meta.AuthURL + "?" + q.Encode(), nil
+	return meta.AuthURL + "?" + q.Encode(), nil
 }
 
 // Exchange completes the callback: it validates single-use state, swaps the code
 // for tokens, verifies the ID token, and maps claims onto an Identity.
 func (p *OIDCProvider) Exchange(ctx context.Context, code, state string) (*Identity, string, error) {
+	// Before the state is used up, so the person can try again.
+	meta, keys, err := p.ready(ctx)
+	if err != nil {
+		return nil, "", err
+	}
 	req, err := p.states.Consume(ctx, state)
 	if err != nil {
 		return nil, "", err
@@ -483,7 +628,7 @@ func (p *OIDCProvider) Exchange(ctx context.Context, code, state string) (*Ident
 	form.Set("client_secret", p.cfg.ClientSecret)
 	form.Set("code_verifier", req.Verifier)
 
-	httpReq, err := http.NewRequestWithContext(ctx, http.MethodPost, p.meta.TokenURL, strings.NewReader(form.Encode()))
+	httpReq, err := http.NewRequestWithContext(ctx, http.MethodPost, meta.TokenURL, strings.NewReader(form.Encode()))
 	if err != nil {
 		return nil, "", fmt.Errorf("build token request: %w", err)
 	}
@@ -515,7 +660,7 @@ func (p *OIDCProvider) Exchange(ctx context.Context, code, state string) (*Ident
 	// Defense in depth: the token arrived over the client-authenticated
 	// back-channel, and its signature must ALSO verify against the provider's
 	// published JWKS keys.
-	if err := p.jwks.verifyIDTokenSignature(ctx, tokens.IDToken); err != nil {
+	if err := keys.verifyIDTokenSignature(ctx, tokens.IDToken); err != nil {
 		return nil, "", err
 	}
 	claims, err := parseIDTokenClaims(tokens.IDToken)
@@ -529,9 +674,21 @@ func (p *OIDCProvider) Exchange(ctx context.Context, code, state string) (*Ident
 	if identity.Subject == "" {
 		return nil, "", fmt.Errorf("the ID token has no 'sub' claim, so the user cannot be identified")
 	}
-	if identity.Email == "" && tokens.AccessToken != "" {
-		p.enrichFromUserInfo(ctx, tokens.AccessToken, identity)
+	// OIDC Core 5.4: with this flow a provider may send the email, name and
+	// groups only from its UserInfo endpoint.
+	if (identity.Email == "" || !p.hasGroupsClaim(claims)) && tokens.AccessToken != "" {
+		if err := p.enrichFromUserInfo(ctx, tokens.AccessToken, identity); err != nil {
+			if identity.Email == "" && !errors.Is(err, errUserInfoRefused) {
+				// Going on would overwrite the account's email with the
+				// subject id. The next try can get the real one.
+				return nil, "", fmt.Errorf("%w: read the UserInfo endpoint: %w", ErrProviderUnavailable, err)
+			}
+			// "Could not ask" is not "in no groups": what Janus has stays.
+			identity.GroupsUnknown = !p.hasGroupsClaim(claims)
+			p.logger.WarnContext(ctx, "the identity provider's UserInfo endpoint gave no usable answer; groups from earlier sign-ins are kept", "error", err.Error())
+		}
 	}
+	identity.fillBlanks()
 	return identity, req.RedirectTo, nil
 }
 
@@ -542,8 +699,8 @@ func (p *OIDCProvider) validateClaims(claims map[string]any, nonce string) error
 	if iss == "" {
 		return fmt.Errorf("the ID token carries no issuer claim")
 	}
-	if p.meta.Issuer != "" && iss != p.meta.Issuer {
-		return fmt.Errorf("the ID token issuer %q does not match the configured provider %q", iss, p.meta.Issuer)
+	if want := p.Metadata().Issuer; want != "" && iss != want {
+		return fmt.Errorf("the ID token issuer %q does not match the configured provider %q", iss, want)
 	}
 	if !audienceMatches(claims["aud"], p.cfg.ClientID) {
 		return fmt.Errorf("the ID token was issued for a different client; check JANUS_OIDC_CLIENT_ID")
@@ -585,56 +742,96 @@ func (p *OIDCProvider) mapClaims(claims map[string]any) *Identity {
 	id := &Identity{}
 	id.Subject, _ = claims["sub"].(string)
 	id.Email, _ = claims[p.cfg.Claims.Email].(string)
-	verified, _ := claims["email_verified"].(bool)
-	id.EmailVerified = verified && strings.TrimSpace(id.Email) != ""
+	id.setVerified(claims)
 	id.Name, _ = claims[p.cfg.Claims.Name].(string)
 	if id.Name == "" {
 		id.Name, _ = claims["preferred_username"].(string)
 	}
 	id.Groups = ExtractGroups(claims, p.cfg.Claims.Groups)
+	return id
+}
+
+// setVerified reads what the provider says about the address it sent. Only a
+// real true counts as verified; a no is a no in any form.
+func (id *Identity) setVerified(claims map[string]any) {
+	verified, _ := claims["email_verified"].(bool)
+	id.EmailVerified = verified && strings.TrimSpace(id.Email) != ""
+	id.EmailRefuted = strings.EqualFold(fmt.Sprint(claims["email_verified"]), "false")
+}
+
+// fillBlanks gives an identity without an email or name a label all the same.
+func (id *Identity) fillBlanks() {
 	if id.Email == "" {
 		id.Email = id.Subject
 	}
 	if id.Name == "" {
 		id.Name = id.Email
 	}
-	return id
 }
 
-func (p *OIDCProvider) enrichFromUserInfo(ctx context.Context, accessToken string, id *Identity) {
-	if p.meta.UserInfoURL == "" {
-		return
+// hasGroupsClaim reports that the claims say something about groups, even
+// "none": the same claims ExtractGroups reads.
+func (p *OIDCProvider) hasGroupsClaim(claims map[string]any) bool {
+	for _, name := range []string{p.cfg.Claims.Groups, "groups", "memberOf"} {
+		if _, ok := claims[name]; ok {
+			return true
+		}
 	}
-	req, err := http.NewRequestWithContext(ctx, http.MethodGet, p.meta.UserInfoURL, nil)
+	return false
+}
+
+// errUserInfoRefused marks a UserInfo endpoint that answered, but not with
+// claims about this person. Asking again would bring the same.
+var errUserInfoRefused = errors.New("no claims for this sign-in")
+
+// enrichFromUserInfo adds what the UserInfo endpoint says about the person. An
+// error means that it said nothing usable and the identity is as it was:
+// errUserInfoRefused when it refused, any other error when it did not answer.
+// A provider without the endpoint is no error.
+func (p *OIDCProvider) enrichFromUserInfo(ctx context.Context, accessToken string, id *Identity) error {
+	endpoint := p.Metadata().UserInfoURL
+	if endpoint == "" {
+		return nil
+	}
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, endpoint, nil)
 	if err != nil {
-		return
+		return fmt.Errorf("%w: %w", errUserInfoRefused, err)
 	}
 	req.Header.Set("Authorization", "Bearer "+accessToken)
 	resp, err := p.client.Do(req)
 	if err != nil {
-		return
+		return err
 	}
 	defer func() { _ = resp.Body.Close() }()
+	if resp.StatusCode >= 500 || resp.StatusCode == http.StatusTooManyRequests {
+		return fmt.Errorf("HTTP %d", resp.StatusCode)
+	}
 	if resp.StatusCode != http.StatusOK {
-		return
+		return fmt.Errorf("%w: HTTP %d", errUserInfoRefused, resp.StatusCode)
 	}
 	var claims map[string]any
 	if err := json.NewDecoder(io.LimitReader(resp.Body, 1<<20)).Decode(&claims); err != nil {
-		return
+		return fmt.Errorf("%w: the answer is not JSON", errUserInfoRefused)
 	}
 	// OIDC Core requires the UserInfo subject to match the verified ID token.
 	// Reject all enrichment, including groups, if that binding is absent.
 	if sub, ok := claims["sub"].(string); !ok || sub == "" || sub != id.Subject {
-		return
+		return fmt.Errorf("%w: it does not name this person", errUserInfoRefused)
 	}
 	if email, ok := claims[p.cfg.Claims.Email].(string); ok && email != "" {
 		id.Email = email
-		verified, _ := claims["email_verified"].(bool)
-		id.EmailVerified = verified && strings.TrimSpace(email) != ""
+		id.setVerified(claims)
+	}
+	if id.Name == "" {
+		id.Name, _ = claims[p.cfg.Claims.Name].(string)
+	}
+	if id.Name == "" {
+		id.Name, _ = claims["preferred_username"].(string)
 	}
 	if len(id.Groups) == 0 {
 		id.Groups = ExtractGroups(claims, p.cfg.Claims.Groups)
 	}
+	return nil
 }
 
 // ExtractGroups reads group memberships from a claim set, accepting both the

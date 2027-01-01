@@ -38,6 +38,10 @@ type chatOrigin struct {
 	conversationID string
 	messageID      string
 	firstRequestID string
+	// said is set when the reply answers something said in a voice call.
+	said *saidInCall
+	// voiceCallID is the call it belongs to (UsageEvent.VoiceCallID).
+	voiceCallID string
 	// calls counts the gateway calls issued for the reply (each writes one
 	// usage event), so the footer waits for all of them.
 	calls atomic.Int64

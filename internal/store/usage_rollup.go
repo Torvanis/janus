@@ -91,16 +91,26 @@ var usageRollupMigration = migration{name: "0046_usage_rollup", stmt: []string{
 
 const rollupDims = `user_id, service_token_id, token_id, team_ids, model_name, requested_model_name, http_status`
 
-const rollupSums = `request_count, error_count, tokens_in, tokens_out, tokens_cached, tokens_cache_write_5m, tokens_cache_write_1h, cost_nanousd`
+const rollupSums = `request_count, error_count, tokens_in, tokens_out, tokens_cached, tokens_cache_write_5m, tokens_cache_write_1h, cost_nanousd, run_count, run_cost_nanousd`
 
 // rollupHourExpr truncates a stored created_at ("2006-01-02T15:04:05.000000000Z")
 // to its UTC hour in the same fixed-width layout, so buckets compare as text.
 const rollupHourExpr = `substr(created_at, 1, 13) || ':00:00.000000000Z'`
 
+// eventCounts are the per-event counts of the raw log: a classifier run counts
+// as a run, never as a request or an error.
+const eventCounts = `CASE WHEN client_app IN ` + internalAppsSQL + ` THEN 0 ELSE 1 END AS request_count,
+	CASE WHEN ` + ErrorStatusSQL + ` AND client_app NOT IN ` + internalAppsSQL + ` THEN 1 ELSE 0 END AS error_count,
+	CASE WHEN client_app IN ` + internalAppsSQL + ` THEN 1 ELSE 0 END AS run_count,
+	CASE WHEN client_app IN ` + internalAppsSQL + ` THEN cost_nanousd ELSE 0 END AS run_cost_nanousd`
+
 const rollupSelect = rollupHourExpr + `, ` + rollupDims + `,
-	COUNT(*), COALESCE(SUM(CASE WHEN ` + ErrorStatusSQL + ` THEN 1 ELSE 0 END),0),
+	SUM(CASE WHEN client_app IN ` + internalAppsSQL + ` THEN 0 ELSE 1 END),
+	SUM(CASE WHEN ` + ErrorStatusSQL + ` AND client_app NOT IN ` + internalAppsSQL + ` THEN 1 ELSE 0 END),
 	COALESCE(SUM(tokens_in),0), COALESCE(SUM(tokens_out),0), COALESCE(SUM(tokens_cached),0),
-	COALESCE(SUM(tokens_cache_write_5m),0), COALESCE(SUM(tokens_cache_write_1h),0), COALESCE(SUM(cost_nanousd),0)`
+	COALESCE(SUM(tokens_cache_write_5m),0), COALESCE(SUM(tokens_cache_write_1h),0), COALESCE(SUM(cost_nanousd),0),
+	SUM(CASE WHEN client_app IN ` + internalAppsSQL + ` THEN 1 ELSE 0 END),
+	COALESCE(SUM(CASE WHEN client_app IN ` + internalAppsSQL + ` THEN cost_nanousd ELSE 0 END),0)`
 
 const rollupUpsert = ` ON CONFLICT (bucket, ` + rollupDims + `) DO UPDATE SET
 	request_count = usage_rollup.request_count + excluded.request_count,
@@ -110,7 +120,9 @@ const rollupUpsert = ` ON CONFLICT (bucket, ` + rollupDims + `) DO UPDATE SET
 	tokens_cached = usage_rollup.tokens_cached + excluded.tokens_cached,
 	tokens_cache_write_5m = usage_rollup.tokens_cache_write_5m + excluded.tokens_cache_write_5m,
 	tokens_cache_write_1h = usage_rollup.tokens_cache_write_1h + excluded.tokens_cache_write_1h,
-	cost_nanousd = usage_rollup.cost_nanousd + excluded.cost_nanousd`
+	cost_nanousd = usage_rollup.cost_nanousd + excluded.cost_nanousd,
+	run_count = usage_rollup.run_count + excluded.run_count,
+	run_cost_nanousd = usage_rollup.run_cost_nanousd + excluded.run_cost_nanousd`
 
 func floorHour(t time.Time) time.Time { return t.UTC().Truncate(time.Hour) }
 
@@ -228,16 +240,20 @@ func (s *Store) ReconcileUsageRollup(ctx context.Context) (int, error) {
 			return err
 		}
 		from := floorHour(wm).Add(-rollupReconcileSpan)
-		raw := map[string]int64{}
-		rows, err := s.query(ctx, `SELECT `+rollupHourExpr+`, COUNT(*) FROM usage_event
+		// Requests and runs apart: a replica of the version before runs had
+		// a column of their own folds them as requests.
+		type counts struct{ requests, runs int64 }
+		raw := map[string]counts{}
+		rows, err := s.query(ctx, `SELECT `+rollupHourExpr+`, SUM(CASE WHEN `+runSQL("client_app")+` THEN 0 ELSE 1 END),
+			SUM(CASE WHEN `+runSQL("client_app")+` THEN 1 ELSE 0 END) FROM usage_event
 			WHERE created_at >= ? AND created_at < ? GROUP BY `+rollupHourExpr, FormatTime(from), FormatTime(wm))
 		if err != nil {
 			return err
 		}
 		for rows.Next() {
 			var b string
-			var n int64
-			if err := rows.Scan(&b, &n); err != nil {
+			var n counts
+			if err := rows.Scan(&b, &n.requests, &n.runs); err != nil {
 				_ = rows.Close()
 				return err
 			}
@@ -246,16 +262,16 @@ func (s *Store) ReconcileUsageRollup(ctx context.Context) (int, error) {
 		if err := rows.Close(); err != nil {
 			return err
 		}
-		rolled := map[string]int64{}
-		rows, err = s.query(ctx, `SELECT bucket, SUM(request_count) FROM usage_rollup
+		rolled := map[string]counts{}
+		rows, err = s.query(ctx, `SELECT bucket, SUM(request_count), SUM(run_count) FROM usage_rollup
 			WHERE bucket >= ? AND bucket < ? GROUP BY bucket`, FormatTime(from), FormatTime(wm))
 		if err != nil {
 			return err
 		}
 		for rows.Next() {
 			var b string
-			var n int64
-			if err := rows.Scan(&b, &n); err != nil {
+			var n counts
+			if err := rows.Scan(&b, &n.requests, &n.runs); err != nil {
 				_ = rows.Close()
 				return err
 			}
@@ -279,6 +295,26 @@ func (s *Store) ReconcileUsageRollup(ctx context.Context) (int, error) {
 	return rebuilt, err
 }
 
+// RepairRolledUpRuns corrects classifier runs that were rolled up as requests,
+// at any age. The previous release does that: after going back to it for a
+// while and upgrading again, ReconcileUsageRollup would only see the last few
+// hours of it. It returns how many hourly sums were wrong.
+func (s *Store) RepairRolledUpRuns(ctx context.Context) (int64, error) {
+	var n int64
+	err := s.writeTx(ctx, func(s *Store) error {
+		if _, err := s.rollupLock(ctx, true); err != nil {
+			return err
+		}
+		res, err := s.runner(ctx).ExecContext(ctx, runsAsRunsSQL)
+		if err != nil {
+			return fmt.Errorf("repair rolled up runs: %w", err)
+		}
+		n, err = res.RowsAffected()
+		return err
+	})
+	return n, err
+}
+
 // rebuildRollupHour replaces hour h's rollup rows (matching extra) from the
 // raw log, up to the watermark.
 func (s *Store) rebuildRollupHour(ctx context.Context, h, wm time.Time, extra string, extraArgs ...any) error {
@@ -299,6 +335,30 @@ func (s *Store) rebuildRollupHour(ctx context.Context, h, wm time.Time, extra st
 		return nil
 	}
 	return s.foldRaw(ctx, h, end, extra, extraArgs...)
+}
+
+// InsertLateUsageEvent is InsertUsageEventIfAbsent for an event dated in the
+// past. The roller has been over its hour already and a reconcile only looks
+// a few hours back, so the hour is rebuilt in the same transaction.
+func (s *Store) InsertLateUsageEvent(ctx context.Context, e *UsageEvent) (inserted bool, err error) {
+	err = s.writeTx(ctx, func(s *Store) error {
+		if inserted, err = s.InsertUsageEventIfAbsent(ctx, e); err != nil || !inserted {
+			return err
+		}
+		// Locked after the insert: a roll that ran before did not see it.
+		if _, err := s.rollupLock(ctx, true); err != nil {
+			return err
+		}
+		if err := s.markUsageRewritten(ctx); err != nil {
+			return err
+		}
+		wm, have, err := s.rollupWatermark(ctx)
+		if err != nil || !have || !e.CreatedAt.Before(wm) {
+			return err
+		}
+		return s.rebuildRollupHour(ctx, floorHour(e.CreatedAt), wm, "")
+	})
+	return inserted && err == nil, err
 }
 
 // rebuildRollupToken rebuilds one API token's rollup rows from the raw log,
@@ -357,18 +417,18 @@ var rollupDimension = map[string]string{
 // srcTotalsExpr aggregates a usageSource into Totals scan order.
 const srcTotalsExpr = `COALESCE(SUM(tokens_in),0), COALESCE(SUM(tokens_out),0), COALESCE(SUM(tokens_cached),0),
 	COALESCE(SUM(tokens_cache_write_5m),0), COALESCE(SUM(tokens_cache_write_1h),0),
-	COALESCE(SUM(cost_nanousd),0), COALESCE(SUM(request_count),0), COALESCE(SUM(error_count),0)`
+	COALESCE(SUM(cost_nanousd),0), COALESCE(SUM(request_count),0), COALESCE(SUM(error_count),0),
+	COALESCE(SUM(run_count),0), COALESCE(SUM(run_cost_nanousd),0)`
 
 const srcCols = `user_id, service_token_id, token_id, team_ids, model_name, requested_model_name, http_status,
 	tokens_in, tokens_out, tokens_cached, tokens_cache_write_5m, tokens_cache_write_1h, cost_nanousd`
 
 // usageSource returns a derived table "(...) u" with one row per raw event
 // or rollup row in scope, columns: t (event time or hour start), srcCols,
-// request_count, error_count. forceRaw skips the rollup (sub-hour series).
+// request_count, error_count, run_count, run_cost_nanousd. forceRaw skips the rollup (sub-hour series).
 func (s *Store) usageSource(ctx context.Context, scope UsageScope, forceRaw bool) (string, []any, error) {
 	dim, dimArgs := scope.dimClause()
-	rawSel := `SELECT created_at AS t, ` + srcCols + `, 1 AS request_count,
-		CASE WHEN ` + ErrorStatusSQL + ` THEN 1 ELSE 0 END AS error_count FROM usage_event WHERE `
+	rawSel := `SELECT created_at AS t, ` + srcCols + `, ` + eventCounts + ` FROM usage_event WHERE `
 	rawOnly := func() (string, []any, error) {
 		where, args := dim, append([]any{}, dimArgs...)
 		if !scope.Start.IsZero() {
@@ -408,8 +468,24 @@ func (s *Store) usageSource(ctx context.Context, scope UsageScope, forceRaw bool
 		rollWhere += " AND bucket >= ?"
 		rollArgs = append(rollArgs, FormatTime(h1))
 	}
-	rollWhere += " AND bucket < ?"
-	rollArgs = append(rollArgs, FormatTime(cut))
+	// The roller may commit between reading the watermark and this query.
+	// Both halves therefore split at the watermark of the query's own
+	// snapshot, or an event in between would count twice. (wm, read above,
+	// is never later: it stays in the raw half as the bound the planner sees.)
+	edge, edgeArgs, live := "?", []any{FormatTime(cut)}, cut.Equal(wm)
+	if live {
+		edge = "(SELECT value FROM usage_rollup_state WHERE key = 'watermark')"
+		edgeArgs = nil
+		if !scope.End.IsZero() {
+			edge = "(SELECT CASE WHEN value > ? THEN ? ELSE value END FROM usage_rollup_state WHERE key = 'watermark')"
+			edgeArgs = []any{FormatTime(scope.End), FormatTime(floorHour(scope.End))}
+			if h := floorHour(scope.End); h.Before(cut) {
+				cut = h
+			}
+		}
+	}
+	rollWhere += " AND bucket < " + edge
+	rollArgs = append(rollArgs, edgeArgs...)
 
 	segments := []string{}
 	rawArgs := append([]any{}, dimArgs...)
@@ -419,15 +495,71 @@ func (s *Store) usageSource(ctx context.Context, scope UsageScope, forceRaw bool
 	}
 	tail := "created_at >= ?"
 	rawArgs = append(rawArgs, FormatTime(cut))
+	if live {
+		tail += " AND created_at >= " + edge
+		rawArgs = append(rawArgs, edgeArgs...)
+	}
 	if !scope.End.IsZero() {
 		tail += " AND created_at <= ?"
 		rawArgs = append(rawArgs, FormatTime(scope.End))
 	}
 	segments = append(segments, "("+tail+")")
 
-	sqlText := "(SELECT bucket AS t, " + srcCols + ", request_count, error_count FROM usage_rollup WHERE " + rollWhere +
+	sqlText := "(SELECT bucket AS t, " + srcCols + ", request_count, error_count, run_count, run_cost_nanousd FROM usage_rollup WHERE " + rollWhere +
 		" UNION ALL " + rawSel + dim + " AND (" + strings.Join(segments, " OR ") + ")) u"
 	return sqlText, append(rollArgs, rawArgs...), nil
+}
+
+// breakdownSource is usageSource for the breakdown columns usage_rollup does
+// not carry. Whole settled hours come from the report cube, which does; the
+// edges, and everything when the cube cannot answer, from the raw log. The
+// cube keeps hours whose raw rows were purged; those stay out, as before.
+func (s *Store) breakdownSource(ctx context.Context, scope UsageScope, column string) (string, []any, error) {
+	dim, dimArgs := scope.dimClause()
+	sums := `tokens_in, tokens_out, tokens_cached, tokens_cache_write_5m, tokens_cache_write_1h, cost_nanousd`
+	where, args := scope.clause()
+	raw := `SELECT ` + column + `, ` + sums + `, ` + eventCounts + ` FROM usage_event WHERE `
+	rawOnly := "(" + raw + where + ") u"
+	if column != "modality" { // endpoint_path is capped in the cube
+		return rawOnly, args, nil
+	}
+	cov, err := s.ReportCubeCoverage(ctx)
+	if err != nil {
+		return "", nil, err
+	}
+	if !cov.Initialized {
+		return rawOnly, args, nil
+	}
+	var kept string
+	err = s.queryRow(ctx, `SELECT started_at FROM reporting_coverage WHERE key = 'retention_before'`).Scan(&kept)
+	if err != nil && !errors.Is(err, sql.ErrNoRows) {
+		return "", nil, fmt.Errorf("read usage retention: %w", err)
+	}
+	from, to := cov.From, cov.To
+	if h := ceilHour(scope.Start); !scope.Start.IsZero() && h.After(from) {
+		from = h
+	}
+	if kept != "" {
+		if h := ceilHour(ParseTime(kept)); h.After(from) {
+			from = h
+		}
+	}
+	if h := floorHour(scope.End); !scope.End.IsZero() && h.Before(to) {
+		to = h
+	}
+	if !to.After(from) {
+		return rawOnly, args, nil
+	}
+	lo, hi := FormatTime(from), FormatTime(to)
+	src := `(SELECT ` + column + `, ` + sums + `,
+		CASE WHEN ` + runSQL("client_app") + ` THEN 0 ELSE request_count END AS request_count,
+		CASE WHEN ` + runSQL("client_app") + ` THEN 0 ELSE error_count END AS error_count,
+		CASE WHEN ` + runSQL("client_app") + ` THEN request_count ELSE 0 END AS run_count,
+		CASE WHEN ` + runSQL("client_app") + ` THEN cost_nanousd ELSE 0 END AS run_cost_nanousd FROM report_cube_hourly WHERE ` + dim +
+		` AND bucket >= ? AND bucket < ? UNION ALL ` + raw + where + ` AND created_at < ? UNION ALL ` + raw + where + ` AND created_at >= ?) u`
+	all := append(append([]any{}, dimArgs...), lo, hi)
+	all = append(append(all, args...), lo)
+	return src, append(append(all, args...), hi), nil
 }
 
 // AggregateUsageBy returns totals per value of one dimension (e.g. one row
@@ -452,7 +584,7 @@ func (s *Store) AggregateUsageBy(ctx context.Context, scope UsageScope, dimensio
 		var key any
 		var t Totals
 		if err := rows.Scan(&key, &t.TokensIn, &t.TokensOut, &t.TokensCached, &t.TokensCacheWrite5m, &t.TokensCacheWrite1h,
-			&t.CostNano, &t.Requests, &t.ErrorCount); err != nil {
+			&t.CostNano, &t.Requests, &t.ErrorCount, &t.ClassifierRuns, &t.ClassifierCostNano); err != nil {
 			return nil, err
 		}
 		out[fmt.Sprintf("%v", key)] = t
@@ -490,18 +622,20 @@ func (s *Store) BreakdownUsageBy(ctx context.Context, scope UsageScope, groupDim
 	}
 	defer func() { _ = rows.Close() }()
 	out := map[string][]Breakdown{}
+	var unknown []Breakdown
 	for rows.Next() {
 		var g, key any
 		var b Breakdown
 		if err := rows.Scan(&g, &key, &b.Totals.TokensIn, &b.Totals.TokensOut, &b.Totals.TokensCached,
-			&b.Totals.TokensCacheWrite5m, &b.Totals.TokensCacheWrite1h, &b.Totals.CostNano, &b.Totals.Requests, &b.Totals.ErrorCount); err != nil {
+			&b.Totals.TokensCacheWrite5m, &b.Totals.TokensCacheWrite1h, &b.Totals.CostNano, &b.Totals.Requests, &b.Totals.ErrorCount,
+			&b.Totals.ClassifierRuns, &b.Totals.ClassifierCostNano); err != nil {
 			return nil, err
 		}
 		b.Key = fmt.Sprintf("%v", key)
 		b.Label = b.Key
 		if valid != nil {
 			if _, ok := valid[b.Key]; !ok {
-				continue
+				unknown = append(unknown, b)
 			}
 		}
 		gk := fmt.Sprintf("%v", g)
@@ -509,6 +643,34 @@ func (s *Store) BreakdownUsageBy(ctx context.Context, scope UsageScope, groupDim
 	}
 	if err := rows.Err(); err != nil {
 		return nil, err
+	}
+	_ = rows.Close()
+	if len(unknown) > 0 {
+		// Names not in the catalog: earlier names of a model go under its
+		// current one, names no model ever had are dropped.
+		served := s.servedNamesOf(ctx, valid, unknown)
+		for g, items := range out {
+			kept := items[:0]
+			at := map[string]int{}
+			for _, b := range items {
+				if _, ok := valid[b.Key]; !ok {
+					name, ok := served[b.Key]
+					if !ok {
+						continue
+					}
+					b.Key, b.Label = name, name
+				}
+				if i, dup := at[b.Key]; dup {
+					kept[i].Totals = kept[i].Totals.plus(b.Totals)
+					continue
+				}
+				at[b.Key] = len(kept)
+				kept = append(kept, b)
+			}
+			if out[g] = kept; len(kept) == 0 {
+				delete(out, g)
+			}
+		}
 	}
 	for k, items := range out {
 		sort.Slice(items, func(i, j int) bool {

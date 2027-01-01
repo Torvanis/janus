@@ -898,7 +898,7 @@ func TestRequestLogHidesClassifierCallsAndReportsThemPerRequest(t *testing.T) {
 		t.Fatalf("observe must not block: %d %s", rec.Code, rec.Body.String())
 	}
 	h.waitForViolations(t, 1)
-	h.server.pending.Wait()
+	h.server.pending.Wait(context.Background())
 
 	// The log hides the gateway's own classifier calls...
 	visible, _, err := h.store.ListRequests(ctx, store.RequestFilter{Limit: 50})

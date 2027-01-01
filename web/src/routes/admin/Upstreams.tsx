@@ -611,8 +611,13 @@ function UpstreamDrawer({
     setBuilderDirty(dirty ? modelName : null);
   }, []);
 
-  // Reset the form whenever a different upstream is opened.
+  // Reset the form whenever an upstream is opened. Closing forgets the last
+  // one, so discarded edits (a typed API key too) are not there next time.
   const key = existing?.id ?? (isNew ? 'new' : '');
+  if (!value && initialised !== null) {
+    setInitialised(null);
+    setApiKey('');
+  }
   if (value && initialised !== key) {
     setInitialised(key);
     const first = presets[0];

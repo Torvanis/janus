@@ -374,6 +374,7 @@ export function routeEvalPairings(
 export const REASON_LABELS: Record<string, string> = {
   matched: 'Matched a route',
   sticky: 'Same conversation',
+  same_reply: 'Same reply',
   no_match: 'No route fit',
   low_confidence: 'Classifier unsure',
   timeout: 'Classifier too slow',

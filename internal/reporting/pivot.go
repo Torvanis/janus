@@ -35,7 +35,7 @@ const (
 
 // additiveIDs are the metrics whose group values add up to the total of the
 // combined groups (counts, tokens and recorded cost).
-const additiveIDs = "requests tokens_in tokens_out tokens_cached cost_usd errors quota_denials security_blocks fallbacks estimated_requests unpriced_requests"
+const additiveIDs = "requests tokens_in tokens_out tokens_cached cost_usd errors quota_denials security_blocks fallbacks estimated_requests unpriced_requests classifier_runs classifier_cost_usd"
 
 // PivotHeader is one column of a pivot.
 type PivotHeader struct {
@@ -631,7 +631,7 @@ func ExportPivot(w io.Writer, r Result, p *Pivot, format string) error {
 	doc := PivotResult(r, p)
 	switch strings.ToLower(format) {
 	case "csv":
-		if err := validText(reflect.ValueOf(doc), false); err != nil {
+		if err := validText(reflect.ValueOf(doc)); err != nil {
 			return err
 		}
 		cols, body := pivotTable(p)
@@ -658,7 +658,7 @@ func ExportPivot(w io.Writer, r Result, p *Pivot, format string) error {
 		c.Flush()
 		return c.Error()
 	case "xlsx":
-		if err := validText(reflect.ValueOf(doc), true); err != nil {
+		if err := validText(reflect.ValueOf(doc)); err != nil {
 			return err
 		}
 		used := map[string]bool{"about": true}

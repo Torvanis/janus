@@ -84,6 +84,20 @@ type AccessRequest struct {
 	Path      string
 }
 
+// UpgradePolicy is optionally implemented by a Policy. It reports whether any
+// check applies to the caller. A WebSocket cannot be checked, so it is refused
+// where one applies; a Policy without it always applies.
+type UpgradePolicy interface {
+	Applies(ctx context.Context, principal Principal) (bool, error)
+}
+
+// Reasons recorded for a WebSocket: refused because a check applies and
+// nothing sent over it can be read, or relayed unread.
+const (
+	reasonUpgradeRefused = "websocket_refused"
+	reasonNotInspected   = "not_inspected"
+)
+
 // errorStyle is the error body a protocol's clients understand.
 type errorStyle int
 
@@ -209,6 +223,43 @@ func (p *Proxy) safeAccess(ctx context.Context, ap AccessPolicy, req AccessReque
 		err = ctx.Err()
 	}
 	return dec, err
+}
+
+// refuseUpgrade answers a request for a WebSocket with 426 where a check
+// applies to the caller, and reports whether it did. Codex opens one first and
+// goes on over plain HTTPS, which is checked, when it gets a 426 (openai/codex
+// codex-rs/core/src/client.rs, FallbackToHttp). Others are relayed and
+// recorded as not inspected.
+func (p *Proxy) refuseUpgrade(w http.ResponseWriter, r *http.Request, o *observation) (answered bool) {
+	applies := p.opts.Policy != nil
+	if up, ok := p.opts.Policy.(UpgradePolicy); ok {
+		ctx, cancel := context.WithTimeout(r.Context(), p.policyTimeout)
+		defer cancel()
+		var err error
+		if applies, err = up.Applies(ctx, o.info.principal); err != nil {
+			p.log.Warn("inspect proxy could not tell whether a policy applies to a WebSocket", "host", o.info.host,
+				"user_id", o.info.principal.logID(), "error", err.Error(), "fail_open", p.opts.FailOpen)
+			if p.opts.FailOpen {
+				o.decide(store.InspectDecisionError, reasonUnavailable)
+				return false
+			}
+			applies = true
+		}
+	}
+	if !applies {
+		o.decide("", reasonNotInspected)
+		return false
+	}
+	o.decide("", reasonUpgradeRefused)
+	o.setStatus(http.StatusUpgradeRequired)
+	o.finish()
+	h := w.Header()
+	h.Set("Content-Type", "application/json")
+	h.Set("Upgrade", "HTTP/1.1")
+	h.Set("Connection", "Upgrade")
+	w.WriteHeader(http.StatusUpgradeRequired)
+	_, _ = w.Write(blockBody(o.errorStyle(), "a WebSocket cannot be checked against your organization's security policy. Send the request over HTTPS instead."))
+	return true
 }
 
 // checkPolicy runs the policy on a recognized request before anything is

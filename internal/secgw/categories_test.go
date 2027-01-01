@@ -325,21 +325,17 @@ func TestCategoriesFloorMerge(t *testing.T) {
 			t.Fatalf("merged categories %s, want the union with %s", got, want)
 		}
 	}
-	// A team check on the legacy method cannot replace a categories floor.
+	// A team check on the legacy method does not replace a categories floor:
+	// it is asked beside it.
 	team.Checks = []store.SecgwCheck{csCheck(store.SecgwModeBlock, store.SecgwDirectionIngress, "S12")}
 	eff = Resolve(snap, Subject{GroupIDs: []string{"g1"}})
 	o = contentSafetyOptions(eff.Checks[store.SecgwCheckContentSafety])
 	if o.Method != store.SecgwMethodCategories || strings.Join(o.Safety, ",") != "violent_crimes,self_harm" {
 		t.Fatalf("method change must take the floor's options: %+v", o)
 	}
-	found := false
-	for _, tr := range eff.Trace {
-		if tr.Outcome == "overridden_by_mandatory" && strings.Contains(tr.Detail, "method set by the mandatory policy") {
-			found = true
-		}
-	}
-	if !found {
-		t.Fatalf("trace must explain the method: %+v", eff.Trace)
+	asked := eff.Checks[store.SecgwCheckContentSafety].ModelChecks()
+	if len(asked) != 2 || asked[0].PolicyID != "p-org" || asked[1].PolicyID != "p-team" || contentSafetyOptions(asked[1]).usesCategories() {
+		t.Fatalf("both methods must be asked: %+v", asked)
 	}
 	// And the other way round: a legacy floor keeps its method.
 	floor.Checks = []store.SecgwCheck{csCheck(store.SecgwModeBlock, store.SecgwDirectionIngress, "S4")}

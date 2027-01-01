@@ -21,6 +21,7 @@ import { NotificationsPage } from './routes/Notifications';
 import { SubscriptionsPage } from './routes/Subscriptions';
 import { ConnectToolPage } from './routes/ConnectTool';
 import { SettingsPage } from './routes/Settings';
+import { PasswordChangePage } from './routes/PasswordChange';
 import { ForbiddenPage, NotFoundPage } from './routes/Errors';
 import { OfflineScreen } from './app/InstallOffer';
 import { ApiError } from './lib/api';
@@ -163,6 +164,7 @@ function RequireSession({ children }: { children: ReactNode }): ReactNode {
     const target = `${location.pathname}${location.search}`;
     return <Navigate to={`/auth/login?redirect_uri=${encodeURIComponent(target)}`} replace />;
   }
+  if (me.password_change_required) return <PasswordChangePage />;
   return <>{children}</>;
 }
 

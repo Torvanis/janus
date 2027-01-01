@@ -44,8 +44,22 @@ func (p *Purger) LastRun() (time.Time, int64) {
 }
 
 // RunOnce deletes everything past its retention window and reconciles quota
-// ledgers, which can drift once their source events are removed.
+// ledgers, which can drift once their source events are removed. Every
+// replica's clock starts it at the same minute; one of them does the work.
 func (p *Purger) RunOnce(ctx context.Context) {
+	ran, err := p.store.RunExclusive(ctx, store.PurgeLockKey, func() { p.run(ctx) })
+	switch {
+	case err != nil:
+		p.logger.ErrorContext(ctx, "retention purge could not take its lock; it runs again tomorrow", "error", err.Error())
+	case !ran:
+		p.logger.InfoContext(ctx, "retention purge is running on another replica")
+		p.mu.Lock()
+		p.lastRun, p.lastDeleted = time.Now().UTC(), 0
+		p.mu.Unlock()
+	}
+}
+
+func (p *Purger) run(ctx context.Context) {
 	now := time.Now().UTC()
 	var deleted int64
 
@@ -92,6 +106,19 @@ func (p *Purger) RunOnce(ctx context.Context) {
 		p.logger.ErrorContext(ctx, "purge expired sessions", "error", err.Error())
 	} else if n > 0 {
 		p.metrics.PurgeDeletedRows.WithLabelValues("web_session").Add(float64(n))
+		deleted += n
+	}
+	if n, err := p.store.PurgeSessionTeams(ctx); err != nil {
+		p.logger.ErrorContext(ctx, "purge team choices of ended sessions", "error", err.Error())
+	} else if n > 0 {
+		p.metrics.PurgeDeletedRows.WithLabelValues("session_team_context").Add(float64(n))
+		deleted += n
+	}
+	window := time.Duration(p.store.SecurityPolicy(ctx).Lockout.WindowMinutes) * time.Minute
+	if n, err := p.store.PurgeSignInFailures(ctx, now.Add(-window)); err != nil {
+		p.logger.ErrorContext(ctx, "purge failed sign-in counts", "error", err.Error())
+	} else if n > 0 {
+		p.metrics.PurgeDeletedRows.WithLabelValues("sign_in_lockout").Add(float64(n))
 		deleted += n
 	}
 	// 45 days comfortably outlives the widest quota window (monthly /

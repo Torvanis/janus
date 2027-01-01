@@ -15,6 +15,7 @@ import (
 	"strings"
 
 	"github.com/torvanis/janus/internal/adapter"
+	"github.com/torvanis/janus/internal/safehttp"
 	"github.com/torvanis/janus/internal/store"
 )
 
@@ -160,7 +161,7 @@ func (mi *mediaInline) fetch(ctx context.Context, target *url.URL) ([]byte, stri
 	}
 	resp, err := mi.client.Do(req)
 	if err != nil {
-		return nil, "", err
+		return nil, "", safehttp.WithoutURL(err) // the link can be signed
 	}
 	defer func() { _ = resp.Body.Close() }()
 	if resp.StatusCode != http.StatusOK {

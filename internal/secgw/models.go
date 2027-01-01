@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"slices"
 	"strings"
 	"sync"
 	"time"
@@ -200,8 +201,39 @@ type ModelStats struct {
 type checkOutcome struct {
 	vs     []Violation
 	failed bool
-	err    error
-	ran    bool
+	// stop: it failed, and a check that blocks says that stops the request.
+	stop bool
+	err  error
+	ran  bool
+}
+
+// modelPlan is one question of a check to its classifier, and the answer.
+// Combined policies are asked about together unless they ask by different
+// methods or about different parts of the conversation.
+type modelPlan struct {
+	check ResolvedCheck
+	// cats and ask are what a categories question names.
+	cats []*store.SecgwCategory
+	ask  string
+	dc   *decisionCheck
+	out  checkOutcome
+}
+
+func (p *modelPlan) fail(err error) { p.out = checkOutcome{failed: true, err: err, ran: true} }
+
+// outcomeOf joins the plans of one kind of check.
+func outcomeOf(plans []*modelPlan) (all checkOutcome) {
+	for _, p := range plans {
+		all.ran = true
+		all.failed = all.failed || p.out.failed
+		all.stop = all.stop || (p.out.failed && FailsClosed(p.check))
+		if all.err == nil {
+			all.err = p.out.err
+		}
+		all.vs = append(all.vs, p.out.vs...)
+	}
+	all.vs = strictestPerItem(all.vs)
+	return all
 }
 
 // decisionGroup is one call to a decision model: every question bound for
@@ -253,12 +285,11 @@ func (e *Engine) runModelChecks(ctx context.Context, eff *Effective, msgs []Mess
 	started := time.Now()
 	defer func() { stats.Elapsed = time.Since(started) }()
 	if e.classify == nil {
-		fail := checkOutcome{failed: true, err: errNoResolver, ran: true}
 		if hasInj {
-			inj = fail
+			inj = checkOutcome{failed: true, stop: FailsClosed(injC), err: errNoResolver, ran: true}
 		}
 		if hasSafe {
-			safe = fail
+			safe = checkOutcome{failed: true, stop: FailsClosed(safeC), err: errNoResolver, ran: true}
 		}
 		return
 	}
@@ -273,9 +304,11 @@ func (e *Engine) runModelChecks(ctx context.Context, eff *Effective, msgs []Mess
 			groups[key] = g
 			order = append(order, key)
 		}
-		g.questions = append(g.questions, q)
-		g.features = append(g.features, feature)
-		g.byID[q.ID] = feature
+		if _, asked := g.byID[q.ID]; !asked {
+			g.questions = append(g.questions, q)
+			g.features = append(g.features, feature)
+			g.byID[q.ID] = feature
+		}
 		if timeout > g.timeout {
 			g.timeout = timeout
 		}
@@ -305,68 +338,67 @@ func (e *Engine) runModelChecks(ctx context.Context, eff *Effective, msgs []Mess
 		return dc, nil
 	}
 	var wg sync.WaitGroup
-	var mu sync.Mutex
 	legacyCalls := 0
-	var injDec, safeDec *decisionCheck
-	if hasInj {
-		inj.ran = true
-		cl, err := e.classify.For(ctx, injC.ClassifierModelID)
+	// start asks about one check: in the decision calls made below, or, for
+	// a guard that judges messages itself, in a call of its own.
+	start := func(c ResolvedCheck, kind store.SecgwCheckKind, timeout time.Duration, own func(context.Context) ([]Violation, bool, error)) (plans []*modelPlan) {
+		opts := contentSafetyOptions(c)
+		categories := kind == store.SecgwCheckContentSafety && opts.usesCategories()
+		only := &modelPlan{check: c, ask: opts.Ask}
+		cl, err := e.classify.For(ctx, c.ClassifierModelID)
 		d, isDec := cl.(decisionClassifier)
-		switch {
-		case err != nil:
-			inj = checkOutcome{failed: true, err: err, ran: true}
-		case isDec && d.IsDecision():
-			if injDec, err = planDecision(d, injC, []dec.Question{dec.InjectionQuestion()}, injectionTimeout(injC), store.SecgwCheckPromptInjection); err != nil {
-				inj = checkOutcome{failed: true, err: err, ran: true}
-			}
-		default:
-			wg.Add(1)
-			go func() {
-				defer wg.Done()
-				vs, failed, err := e.classifyInjection(dec.WithFeature(ctx, string(store.SecgwCheckPromptInjection), "inline"), injC, msgs)
-				mu.Lock()
-				inj = checkOutcome{vs: vs, failed: failed, err: err, ran: true}
-				legacyCalls++
-				mu.Unlock()
-			}()
-		}
-	}
-	// A content-safety check with method "categories" asks its security
-	// categories instead of the hazard question; it needs a decision model.
-	safeOpts := contentSafetyOptions(safeC)
-	var safeCats []*store.SecgwCategory
-	if hasSafe {
-		safe.ran = true
-		cl, err := e.classify.For(ctx, safeC.ClassifierModelID)
-		d, isDec := cl.(decisionClassifier)
-		if err == nil && safeOpts.usesCategories() {
-			if safeCats = e.checkCategories(safeOpts); len(safeCats) == 0 {
+		isDec = isDec && err == nil && d.IsDecision()
+		if err == nil && categories {
+			// A content-safety check with method "categories" asks its
+			// security categories instead of the hazard question; it needs
+			// a decision model.
+			if only.cats = e.checkCategories(opts); len(only.cats) == 0 {
 				err = errNoCategories
-			} else if !isDec || !d.IsDecision() {
+			} else if !isDec {
 				err = errCategoriesNeedDecision
 			}
 		}
-		switch {
-		case err != nil:
-			safe = checkOutcome{failed: true, err: err, ran: true}
-		case isDec && d.IsDecision():
-			qs := []dec.Question{dec.HarmQuestion()}
-			if safeOpts.usesCategories() {
-				qs = CategoryQuestions(safeCats, safeOpts.Ask, false)
-			}
-			if safeDec, err = planDecision(d, safeC, qs, safetyTimeout(safeC), store.SecgwCheckContentSafety); err != nil {
-				safe = checkOutcome{failed: true, err: err, ran: true}
-			}
-		default:
+		if err != nil {
+			only.fail(err)
+			return []*modelPlan{only}
+		}
+		if !isDec {
 			wg.Add(1)
 			go func() {
 				defer wg.Done()
-				vs, failed, err := e.judgeContentSafety(dec.WithFeature(ctx, string(store.SecgwCheckContentSafety), "inline"), safeC, store.SecgwDirectionIngress, msgs)
-				mu.Lock()
-				safe = checkOutcome{vs: vs, failed: failed, err: err, ran: true}
-				legacyCalls++
-				mu.Unlock()
+				vs, failed, err := own(dec.WithFeature(ctx, string(kind), "inline"))
+				only.out = checkOutcome{vs: vs, failed: failed, err: err, ran: true}
 			}()
+			legacyCalls++
+			return []*modelPlan{only}
+		}
+		qs := []dec.Question{dec.InjectionQuestion()}
+		if kind == store.SecgwCheckContentSafety {
+			qs = []dec.Question{dec.HarmQuestion()}
+		}
+		if categories {
+			qs = CategoryQuestions(only.cats, opts.Ask, false)
+		}
+		for _, part := range c.byCoverage(false) {
+			p := &modelPlan{check: part, cats: only.cats, ask: opts.Ask}
+			if p.dc, err = planDecision(d, part, qs, timeout, kind); err != nil {
+				p.fail(err)
+			}
+			plans = append(plans, p)
+		}
+		return plans
+	}
+	var injPlans, safePlans []*modelPlan
+	if hasInj {
+		injPlans = start(injC, store.SecgwCheckPromptInjection, injectionTimeout(injC), func(ctx context.Context) ([]Violation, bool, error) {
+			return e.classifyInjection(ctx, injC, msgs)
+		})
+	}
+	if hasSafe {
+		for _, c := range safeC.ModelChecks() {
+			safePlans = append(safePlans, start(c, store.SecgwCheckContentSafety, safetyTimeout(c), func(ctx context.Context) ([]Violation, bool, error) {
+				return e.judgeContentSafety(ctx, c, store.SecgwDirectionIngress, msgs)
+			})...)
 		}
 	}
 	// Another feature's questions ride along when they are for a decision
@@ -438,16 +470,21 @@ func (e *Engine) runModelChecks(ctx context.Context, eff *Effective, msgs []Mess
 			}
 		}
 	}
-	if injDec != nil {
-		inj = e.injectionFromDecision(injC, msgs, injDec)
-	}
-	if safeDec != nil {
-		if safeOpts.usesCategories() {
-			safe = e.categoriesFromDecision(safeC, store.SecgwDirectionIngress, msgs, safeDec, safeCats, safeOpts.Ask)
-		} else {
-			safe = e.safetyFromDecision(safeC, store.SecgwDirectionIngress, msgs, safeDec)
+	for _, p := range injPlans {
+		if p.dc != nil {
+			p.out = e.injectionFromDecision(p.check, msgs, p.dc)
 		}
 	}
+	for _, p := range safePlans {
+		switch {
+		case p.dc == nil:
+		case contentSafetyOptions(p.check).usesCategories():
+			p.out = e.categoriesFromDecision(p.check, store.SecgwDirectionIngress, msgs, p.dc, p.cats, p.ask)
+		default:
+			p.out = e.safetyFromDecision(p.check, store.SecgwDirectionIngress, msgs, p.dc)
+		}
+	}
+	inj, safe = outcomeOf(injPlans), outcomeOf(safePlans)
 	for _, o := range []checkOutcome{inj, safe} {
 		if o.failed {
 			stats.Failed++
@@ -505,11 +542,9 @@ func GuardTimeout(c ResolvedCheck) time.Duration {
 // long. Callers use it to decide up front whether to ride or ask on their
 // own; the engine applies the same rule.
 func CanCarry(c ResolvedCheck, timeout time.Duration) bool {
-	cov := coverageOf(c)
-	if cov.JudgeScope == store.SecgwJudgeConversation {
-		return false
-	}
-	return timeout <= GuardTimeout(c)
+	return timeout <= GuardTimeout(c) && slices.ContainsFunc(c.byCoverage(false), func(p ResolvedCheck) bool {
+		return coverageOf(p).JudgeScope != store.SecgwJudgeConversation
+	})
 }
 
 // lastNewMessage is the message a decision-model verdict is attributed to:
@@ -566,22 +601,16 @@ func (e *Engine) injectionFromDecision(c ResolvedCheck, msgs []Message, dc *deci
 	for _, a := range answers {
 		yes = max(yes, a.Yes)
 	}
-	threshold := DecisionThresholdDefault
-	var o struct {
-		Threshold float64 `json:"threshold"`
-	}
-	if len(c.Options) > 0 && json.Unmarshal(c.Options, &o) == nil && o.Threshold > 0 {
-		threshold = o.Threshold
-	}
-	if yes < threshold {
+	p, over := c.reachedBy(yes, DecisionThresholdDefault)
+	if !over {
 		return checkOutcome{ran: true}
 	}
 	m, ok := lastNewMessage(msgs)
 	if !ok {
 		return checkOutcome{ran: true}
 	}
-	return checkOutcome{ran: true, vs: []Violation{{Kind: c.Kind, RuleID: "INJECTION", Severity: string(detect.SeverityHigh), Direction: ingressDirection(m),
-		MessageIndex: m.Index, Text: m.Text, Length: len(m.Text), PolicyID: c.PolicyID, BindingID: c.BindingID, Record: true,
+	return checkOutcome{ran: true, vs: []Violation{{Kind: c.Kind, RuleID: "INJECTION", Mode: p.Mode, Severity: string(detect.SeverityHigh), Direction: ingressDirection(m),
+		MessageIndex: m.Index, Text: m.Text, Length: len(m.Text), PolicyID: p.PolicyID, BindingID: p.BindingID, Record: true,
 		ClassifierScore: yes, ClassifierModel: c.ClassifierModelID}}}
 }
 
@@ -608,10 +637,6 @@ func (e *Engine) safetyFromDecision(c ResolvedCheck, direction string, msgs []Me
 	if pUnsafe < HarmThresholdDefault || len(codes) == 0 {
 		return checkOutcome{ran: true}
 	}
-	var opts ContentSafetyOptions
-	if len(c.Options) > 0 {
-		_ = json.Unmarshal(c.Options, &opts)
-	}
 	var m Message
 	if direction == store.SecgwDirectionEgress {
 		// The judged text is the response, appended as the last message.
@@ -625,16 +650,8 @@ func (e *Engine) safetyFromDecision(c ResolvedCheck, direction string, msgs []Me
 			return checkOutcome{ran: true}
 		}
 	}
-	action := store.SecgwActionObserved
-	if direction == store.SecgwDirectionIngress && c.Mode == store.SecgwModeBlock && opts.Enforces(codes) {
-		action = store.SecgwActionBlocked
-	}
-	if direction == store.SecgwDirectionIngress {
-		direction = ingressDirection(m)
-	}
-	return checkOutcome{ran: true, vs: []Violation{{Kind: c.Kind, RuleID: strings.Join(codes, ","), Severity: string(detect.SeverityHigh),
-		Direction: direction, Action: action, MessageIndex: m.Index, Text: m.Text, Length: len(m.Text), Record: true,
-		PolicyID: c.PolicyID, BindingID: c.BindingID, ClassifierScore: pUnsafe, ClassifierModel: c.ClassifierModelID}}}
+	return checkOutcome{ran: true, vs: harmViolations(c, direction, codes, Violation{Direction: foundIn(direction, m),
+		MessageIndex: m.Index, Text: m.Text, Length: len(m.Text), ClassifierScore: pUnsafe, ClassifierModel: c.ClassifierModelID})}
 }
 
 // responseHarmQuestion is the harm question asked about an assistant's
@@ -650,7 +667,7 @@ func responseHarmQuestion() dec.Question {
 // harm question about the assistant's reply (in windows when the check's
 // long_text option asks for it, else its last 12,000 characters).
 // Observe-only like every egress content-safety verdict.
-func (e *Engine) egressSafetyFromDecision(ctx context.Context, c ResolvedCheck, d decisionClassifier, msgs []Message) ([]Violation, error) {
+func (e *Engine) egressSafetyFromDecision(ctx context.Context, c ResolvedCheck, d decisionClassifier, msgs []Message, timeout time.Duration) ([]Violation, error) {
 	reply := msgs[len(msgs)-1].Text
 	texts := []string{dec.TrimText(reply, guardTextMaxChars)}
 	if coverageOf(c).LongText == store.SecgwLongTextWindows {
@@ -659,7 +676,6 @@ func (e *Engine) egressSafetyFromDecision(ctx context.Context, c ResolvedCheck, 
 			return nil, errTextTooLong
 		}
 	}
-	timeout := safetyTimeout(c)
 	q := responseHarmQuestion()
 	dc := &decisionCheck{timeout: timeout}
 	var wg sync.WaitGroup

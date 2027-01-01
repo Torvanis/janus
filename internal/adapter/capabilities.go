@@ -107,8 +107,7 @@ func CarriesThinkingOff(adapterType, off string) bool {
 // learned through it:
 //   - anthropic and the ChatGPT-plan (codex) adapter refuse both parts
 //     before sending;
-//   - bedrock's Converse mapping flattens every part to text, so the model
-//     would get the base64 as words.
+//   - bedrock's Converse mapping refuses every part but text.
 //
 // Every other adapter passes the parts through (gemini turns them into
 // native inlineData), and the provider's answer is the evidence.

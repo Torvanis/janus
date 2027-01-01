@@ -489,6 +489,11 @@ func reportDimension(f *reportFact, dim string, loc *time.Location) []string {
 		v = strconv.Itoa(e.HTTPStatus)
 	case "error":
 		v = e.ErrorCode
+	case reportHandledDim:
+		v = reportHandledNo
+		if reportProviderHandled(e.HTTPStatus, e.ErrorCode) {
+			v = reportHandledYes
+		}
 	case "endpoint":
 		v = e.EndpointPath
 	case "day", "week", "month":
@@ -508,7 +513,7 @@ func reportDimension(f *reportFact, dim string, loc *time.Location) []string {
 	return []string{v}
 }
 func reportAggregate(facts []*reportFact, dims, metrics []string, loc *time.Location) ([]reporting.Row, error) {
-	buckets, err := reportBuckets(facts, dims, loc)
+	buckets, err := reportBuckets(reportFactsFor(facts, metrics), dims, loc)
 	if err != nil {
 		return nil, err
 	}
@@ -572,6 +577,8 @@ func reportMetrics(facts []*reportFact, metrics []string) map[string]*float64 {
 	var nano, in, out, cached int64
 	var errors, complete, success, quota, security, fallback, estimated, unpriced int
 	known := true
+	var requests, runs int
+	var runNano, runIn, runOut int64
 	users := map[string]bool{}
 	lat, ttfb := []float64{}, []float64{}
 	for _, f := range facts {
@@ -584,6 +591,16 @@ func reportMetrics(facts []*reportFact, metrics []string) map[string]*float64 {
 		in += e.TokensIn
 		out += e.TokensOut
 		cached += e.TokensCached
+		if IsInternalClientApp(e.ClientApp) {
+			// A classifier run: its tokens and cost count, but it is not a
+			// request, so it says nothing about success or speed.
+			runs++
+			runNano += e.CostNano
+			runIn += e.TokensIn
+			runOut += e.TokensOut
+			continue
+		}
+		requests++
 		if IsErrorStatus(e.HTTPStatus) {
 			errors++
 		}
@@ -624,7 +641,7 @@ func reportMetrics(facts []*reportFact, metrics []string) map[string]*float64 {
 		var v *float64
 		switch m {
 		case "requests":
-			v = reportNumber(float64(len(facts)))
+			v = reportNumber(float64(requests))
 		case "tokens_in":
 			v = reportNumber(float64(in))
 		case "tokens_out":
@@ -659,6 +676,14 @@ func reportMetrics(facts []*reportFact, metrics []string) map[string]*float64 {
 			v = reportNumber(float64(estimated))
 		case "unpriced_requests":
 			v = reportNumber(float64(unpriced))
+		case "classifier_runs":
+			v = reportNumber(float64(runs))
+		case "classifier_cost_usd":
+			v = reportNumber(float64(runNano) / 1e9)
+		case reportRunTokensIn:
+			v = reportNumber(float64(runIn))
+		case reportRunTokensOut:
+			v = reportNumber(float64(runOut))
 		}
 		vals[m] = v
 	}
@@ -703,7 +728,7 @@ func reportMetricLabel(key, fallback string) string {
 }
 func reportCostsKnown(facts []*reportFact) bool {
 	for _, f := range facts {
-		if f.costStatus != "priced" && f.costStatus != "known_free" {
+		if !IsInternalClientApp(f.e.ClientApp) && f.costStatus != "priced" && f.costStatus != "known_free" {
 			return false
 		}
 	}
@@ -788,6 +813,13 @@ func (s *Store) reportLabels(ctx context.Context, r *reporting.Result) error {
 		}
 		ids = reportUnique(ids)
 		names[dim] = map[string]string{}
+		if dim == "model" {
+			var err error
+			if names[dim], err = s.reportModelNames(ctx, ids); err != nil {
+				return err
+			}
+			continue
+		}
 		for begin := 0; begin < len(ids); begin += 500 {
 			end := begin + 500
 			if end > len(ids) {

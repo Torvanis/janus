@@ -110,9 +110,9 @@ func IsTimeMetric(metric string) bool {
 func quotaMetricSQL(metric string) (expr, mediaKind string, ok bool) {
 	switch metric {
 	case MetricTokensIn:
-		return "COALESCE(SUM(tokens_in),0)", "", true
+		return "COALESCE(SUM(CASE WHEN " + runSQL("client_app") + " THEN 0 ELSE tokens_in END),0)", "", true
 	case MetricTokensOut:
-		return "COALESCE(SUM(tokens_out),0)", "", true
+		return "COALESCE(SUM(CASE WHEN " + runSQL("client_app") + " THEN 0 ELSE tokens_out END),0)", "", true
 	case MetricCostUSD:
 		return "COALESCE(SUM(cost_nanousd),0)", "", true
 	case MetricRequests:

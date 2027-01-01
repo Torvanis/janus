@@ -5,8 +5,11 @@ import (
 	"database/sql"
 	"errors"
 	"fmt"
+	"slices"
+	"sort"
 	"strings"
 	"time"
+	"unicode"
 	"unicode/utf8"
 )
 
@@ -19,8 +22,8 @@ const usageColumns = `id, created_at, user_id, service_token_id, token_id, team_
 	blocking_rule_id, request_id, tokens_in_per_second, tokens_out_per_second, throughput_source, fallback_reason,
 	secgw_action, secgw_violations, subscription_id, reasoning_adjustment, pool_reason, pool_attempts,
 	classifier_ms, classifier_calls, classification, managed_model_id, route_reason, served_managed_model_id,
-	chat_message_id, chat_subcall, billed_unit, billed_quantity, billed_line, estimated_cost_nanousd,
-	media_kind, media_count, media_seconds, billing_detail`
+	chat_message_id, chat_subcall, voice_call_id, billed_unit, billed_quantity, billed_line, estimated_cost_nanousd,
+	media_kind, media_count, media_seconds, billing_detail, refused, run_model_id, run_model_name`
 
 // InsertUsageEvent appends a metering record with the team context admitted
 // for the request (empty = Personal). The current roster is never consulted,
@@ -60,9 +63,20 @@ func storableArgs(args []any) []any {
 	return args
 }
 
+// recordedName drops control characters from a model name a caller chose:
+// they show as nothing on a page and break files.
+func recordedName(v string) string {
+	return strings.Map(func(r rune) rune {
+		if unicode.IsControl(r) {
+			return -1
+		}
+		return r
+	}, v)
+}
+
 func usageArgsRaw(e *UsageEvent) []any {
-	return []any{e.ID, FormatTime(e.CreatedAt), e.UserID, e.ServiceTokenID, e.TokenID, e.TeamIDs, e.UpstreamID, e.ModelID, e.ModelName,
-		e.RequestedModelName, e.EndpointPath, e.HTTPMethod, e.Modality, boolInt(e.Streaming), e.RequestBytes, e.ResponseBytes,
+	return []any{e.ID, FormatTime(e.CreatedAt), e.UserID, e.ServiceTokenID, e.TokenID, e.TeamIDs, e.UpstreamID, e.ModelID, recordedName(e.ModelName),
+		recordedName(e.RequestedModelName), e.EndpointPath, e.HTTPMethod, e.Modality, boolInt(e.Streaming), e.RequestBytes, e.ResponseBytes,
 		e.AttachmentCount, e.TokensIn, e.TokensOut, e.TokensCached, e.TokensCacheWrite5m, e.TokensCacheWrite1h,
 		e.AccountingMode, e.CostNano, e.FinishReason,
 		e.HTTPStatus, e.LatencyMs, e.TTFBMs, e.UpstreamMs, e.UserAgent, e.ClientIP, e.XForwardedFor, e.Referer,
@@ -70,8 +84,9 @@ func usageArgsRaw(e *UsageEvent) []any {
 		e.TokensInPerSecond, e.TokensOutPerSecond, e.ThroughputSource, e.FallbackReason,
 		e.SecgwAction, e.SecgwViolations, e.SubscriptionID, e.ReasoningAdjustment, e.PoolReason, e.PoolAttempts,
 		e.ClassifierMs, e.ClassifierCalls, e.Classification, e.ManagedModelID, e.RouteReason, e.ServedManagedModelID,
-		e.ChatMessageID, boolInt(e.ChatSubcall), e.BilledUnit, e.BilledQuantity, e.BilledLine, nullableInt64(e.EstimatedCostNano),
-		e.MediaKind, e.MediaCount, e.MediaSeconds, billingDetailText(e.BillingDetail)}
+		e.ChatMessageID, boolInt(e.ChatSubcall), e.VoiceCallID, e.BilledUnit, e.BilledQuantity, e.BilledLine, nullableInt64(e.EstimatedCostNano),
+		e.MediaKind, e.MediaCount, e.MediaSeconds, billingDetailText(e.BillingDetail), boolInt(e.Refused),
+		e.RunModelID, recordedName(e.RunModelName)}
 }
 
 // nullableInt64 stores a nil pointer as SQL NULL.
@@ -83,13 +98,24 @@ func nullableInt64(v *int64) any {
 }
 
 func (s *Store) insertUsageEvent(ctx context.Context, e *UsageEvent) error {
-	return s.writeTx(ctx, func(s *Store) error {
+	var written func()
+	err := s.writeTx(ctx, func(s *Store) error {
 		args := usageArgs(e)
 		if err := s.exec(ctx, `INSERT INTO usage_event (`+usageColumns+`) VALUES (`+placeholders(len(args))+`)`, args...); err != nil {
 			return err
 		}
-		return s.insertReportingFact(ctx, e)
+		if err := s.insertReportingFact(ctx, e); err != nil {
+			return err
+		}
+		// Last, so the shared counter rows are locked only for the commit.
+		var err error
+		written, err = s.addLedgers(ctx, e)
+		return err
 	})
+	if err == nil {
+		written()
+	}
+	return err
 }
 
 // InsertUsageEventIfAbsent writes a metering record unless a row with the same
@@ -98,8 +124,10 @@ func (s *Store) insertUsageEvent(ctx context.Context, e *UsageEvent) error {
 // commit may or may not have happened, and re-running a plain INSERT would
 // either fail on the primary key or, worse, be retried with a new ID and count
 // the request twice. The event's ID is fixed before the first attempt, so
-// "already there" means that attempt committed; usage_event and its reporting
-// snapshot are written in one transaction, so the snapshot exists too.
+// "already there" means that attempt committed; usage_event, its reporting
+// snapshot and its quota counters are written in one transaction, so those
+// exist too (the counters' new values are then not known here: Ledger stays
+// unwritten).
 func (s *Store) InsertUsageEventIfAbsent(ctx context.Context, e *UsageEvent) (bool, error) {
 	if e.ID == "" {
 		e.ID = NewID()
@@ -108,6 +136,7 @@ func (s *Store) InsertUsageEventIfAbsent(ctx context.Context, e *UsageEvent) (bo
 		e.CreatedAt = nowUTC()
 	}
 	inserted := false
+	written := func() {}
 	err := s.writeTx(ctx, func(s *Store) error {
 		args := usageArgs(e)
 		res, err := s.runner(ctx).ExecContext(ctx, s.rebind(`INSERT INTO usage_event (`+usageColumns+`) VALUES (`+placeholders(len(args))+`) ON CONFLICT (id) DO NOTHING`), args...)
@@ -122,11 +151,16 @@ func (s *Store) InsertUsageEventIfAbsent(ctx context.Context, e *UsageEvent) (bo
 			return nil
 		}
 		inserted = true
-		return s.insertReportingFact(ctx, e)
+		if err := s.insertReportingFact(ctx, e); err != nil {
+			return err
+		}
+		written, err = s.addLedgers(ctx, e)
+		return err
 	})
 	if err != nil {
 		return false, err
 	}
+	written()
 	return inserted, nil
 }
 
@@ -151,7 +185,8 @@ func (s *Store) InsertUsageEvents(ctx context.Context, events []*UsageEvent, asy
 			e.CreatedAt = nowUTC()
 		}
 	}
-	return s.writeTx(ctx, func(s *Store) error {
+	var written func()
+	err := s.writeTx(ctx, func(s *Store) error {
 		if asyncCommit && s.dialect == DialectPostgres {
 			if err := s.exec(ctx, `SET LOCAL synchronous_commit TO OFF`); err != nil {
 				return err
@@ -179,14 +214,20 @@ func (s *Store) InsertUsageEvents(ctx context.Context, events []*UsageEvent, asy
 				return fmt.Errorf("insert reporting snapshot: %w", err)
 			}
 		}
-		return nil
+		var err error
+		written, err = s.addLedgers(ctx, events...)
+		return err
 	})
+	if err == nil {
+		written()
+	}
+	return err
 }
 
 func scanUsage(scan func(...any) error) (*UsageEvent, error) {
 	var e UsageEvent
 	var created string
-	var streaming, violated, subcall int
+	var streaming, violated, subcall, refused int
 	var estimate sql.NullInt64
 	var billingDetail string
 	if err := scan(&e.ID, &created, &e.UserID, &e.ServiceTokenID, &e.TokenID, &e.TeamIDs, &e.UpstreamID, &e.ModelID, &e.ModelName,
@@ -198,8 +239,9 @@ func scanUsage(scan func(...any) error) (*UsageEvent, error) {
 		&e.TokensInPerSecond, &e.TokensOutPerSecond, &e.ThroughputSource, &e.FallbackReason,
 		&e.SecgwAction, &e.SecgwViolations, &e.SubscriptionID, &e.ReasoningAdjustment, &e.PoolReason, &e.PoolAttempts,
 		&e.ClassifierMs, &e.ClassifierCalls, &e.Classification, &e.ManagedModelID, &e.RouteReason, &e.ServedManagedModelID,
-		&e.ChatMessageID, &subcall, &e.BilledUnit, &e.BilledQuantity, &e.BilledLine, &estimate,
-		&e.MediaKind, &e.MediaCount, &e.MediaSeconds, &billingDetail); err != nil {
+		&e.ChatMessageID, &subcall, &e.VoiceCallID, &e.BilledUnit, &e.BilledQuantity, &e.BilledLine, &estimate,
+		&e.MediaKind, &e.MediaCount, &e.MediaSeconds, &billingDetail, &refused,
+		&e.RunModelID, &e.RunModelName); err != nil {
 		return nil, err
 	}
 	e.BillingDetail = readBillingDetail(billingDetail)
@@ -210,6 +252,7 @@ func scanUsage(scan func(...any) error) (*UsageEvent, error) {
 	e.Streaming = streaming == 1
 	e.QuotaViolated = violated == 1
 	e.ChatSubcall = subcall == 1
+	e.Refused = refused == 1
 	return &e, nil
 }
 
@@ -266,11 +309,17 @@ type RequestFilter struct {
 	// total; counting every matching event to show five was the slow part
 	// of the dashboards on a cold database cache.
 	SkipTotal bool
+	// CountUpTo stops the count one past this number, which then stands for
+	// "more than CountUpTo" (0: count them all).
+	CountUpTo int
 	// ServiceTokenID narrows to one integration credential's traffic.
 	ServiceTokenID string
 	// RequestID narrows to one request: the caller's row and the calls
 	// Janus made for it (which share its request_id).
 	RequestID string
+	// VoiceCallID narrows to one voice call: its own row and the requests
+	// made for it.
+	VoiceCallID string
 	// Principal restricts the log to one kind of principal. The default
 	// (PrincipalAny) shows everything the other filters allow.
 	Principal PrincipalFilter
@@ -444,6 +493,11 @@ func (f RequestFilter) clause() (string, []any) {
 		where = append(where, "request_id = ?")
 		args = append(args, f.RequestID)
 	}
+	if f.VoiceCallID != "" {
+		// "<> ''" lets PostgreSQL use the index of requests in a call.
+		where = append(where, "voice_call_id = ? AND voice_call_id <> ''")
+		args = append(args, f.VoiceCallID)
+	}
 	if f.Model != "" {
 		where = append(where, "model_name = ?")
 		args = append(args, f.Model)
@@ -457,8 +511,7 @@ func (f RequestFilter) clause() (string, []any) {
 		args = append(args, f.Modality)
 	}
 	if !f.IncludeInternal {
-		where = append(where, "(client_app IS NULL OR client_app NOT IN (?, ?, ?))")
-		args = append(args, InternalClientApp, InternalRoutingClientApp, InternalProbeClientApp)
+		where = append(where, "NOT ("+runSQL("client_app")+")")
 	}
 	switch f.Source {
 	case "subscription":
@@ -476,7 +529,8 @@ func (f RequestFilter) clause() (string, []any) {
 	}
 	switch f.Status {
 	case "success":
-		where = append(where, "http_status >= 200 AND http_status < 300")
+		// 101 is a voice call that took place.
+		where = append(where, "((http_status >= 200 AND http_status < 300) OR (http_status = 101 AND error_code = ''))")
 	case "error":
 		where = append(where, ErrorStatusSQL)
 	case "stopped":
@@ -519,7 +573,12 @@ func (s *Store) ListRequests(ctx context.Context, f RequestFilter) ([]*UsageEven
 	clause, args := f.clause()
 	total := -1
 	if !f.SkipTotal {
-		if err := s.queryRow(ctx, `SELECT COUNT(*) FROM usage_event WHERE `+clause, args...).Scan(&total); err != nil {
+		count, countArgs := `SELECT COUNT(*) FROM usage_event WHERE `+clause, slices.Clone(args)
+		if f.CountUpTo > 0 {
+			count = `SELECT COUNT(*) FROM (SELECT 1 FROM usage_event WHERE ` + clause + ` LIMIT ?) AS counted`
+			countArgs = append(countArgs, f.CountUpTo+1)
+		}
+		if err := s.queryRow(ctx, count, countArgs...).Scan(&total); err != nil {
 			return nil, 0, fmt.Errorf("count requests: %w", err)
 		}
 	}
@@ -591,6 +650,10 @@ type Totals struct {
 	CostNano           int64 `json:"cost_nanousd"`
 	Requests           int64 `json:"request_count"`
 	ErrorCount         int64 `json:"error_count"`
+	// ClassifierRuns counts the calls Janus made for itself in the scope;
+	// they are in the tokens and the cost, never in Requests or ErrorCount.
+	ClassifierRuns     int64 `json:"classifier_runs"`
+	ClassifierCostNano int64 `json:"classifier_cost_nanousd"`
 }
 
 // Ranking metrics accepted by BreakdownUsage. Token volume (tokens_out) is
@@ -681,10 +744,6 @@ func (u UsageScope) dimClause() (string, []any) {
 	return strings.Join(where, " AND "), args
 }
 
-const totalsExpr = `COALESCE(SUM(tokens_in),0), COALESCE(SUM(tokens_out),0), COALESCE(SUM(tokens_cached),0),
-	COALESCE(SUM(tokens_cache_write_5m),0), COALESCE(SUM(tokens_cache_write_1h),0),
-	COALESCE(SUM(cost_nanousd),0), COUNT(*), COALESCE(SUM(CASE WHEN ` + ErrorStatusSQL + ` THEN 1 ELSE 0 END),0)`
-
 // CountDistinctPrincipals reports how many distinct principals generated
 // traffic in a scope. A service-token event carries an empty user_id and a
 // non-empty service_token_id (and vice versa), so counting distinct non-empty
@@ -715,7 +774,7 @@ func (s *Store) AggregateUsage(ctx context.Context, scope UsageScope) (Totals, e
 	}
 	err = s.queryRow(ctx, `SELECT `+srcTotalsExpr+` FROM `+src, args...).
 		Scan(&t.TokensIn, &t.TokensOut, &t.TokensCached, &t.TokensCacheWrite5m, &t.TokensCacheWrite1h,
-			&t.CostNano, &t.Requests, &t.ErrorCount)
+			&t.CostNano, &t.Requests, &t.ErrorCount, &t.ClassifierRuns, &t.ClassifierCostNano)
 	if err != nil {
 		return t, fmt.Errorf("aggregate usage: %w", err)
 	}
@@ -725,7 +784,20 @@ func (s *Store) AggregateUsage(ctx context.Context, scope UsageScope) (Totals, e
 // BreakdownUsage groups a scope by one dimension: model, modality, token,
 // upstream, or user. The optional metric parameter controls the ranking:
 // "tokens_out" (the default when omitted or empty), "cost", or "requests".
+//
+// It returns the 50 largest rows; BreakdownUsageAll returns every one.
 func (s *Store) BreakdownUsage(ctx context.Context, scope UsageScope, dimension string, metric ...string) ([]Breakdown, error) {
+	return s.breakdownUsage(ctx, scope, dimension, " LIMIT 50", metric...)
+}
+
+// BreakdownUsageAll is BreakdownUsage without the cut at 50 rows, for a scope
+// that bounds the answer itself (the members of one team): a page that fills
+// missing rows with zero must not be given a cut list.
+func (s *Store) BreakdownUsageAll(ctx context.Context, scope UsageScope, dimension string, metric ...string) ([]Breakdown, error) {
+	return s.breakdownUsage(ctx, scope, dimension, "", metric...)
+}
+
+func (s *Store) breakdownUsage(ctx context.Context, scope UsageScope, dimension, limit string, metric ...string) ([]Breakdown, error) {
 	column := map[string]string{
 		"model":         "model_name",
 		"modality":      "modality",
@@ -762,33 +834,28 @@ func (s *Store) BreakdownUsage(ctx context.Context, scope UsageScope, dimension 
 		rank = metric[0]
 	}
 	_, rolled := rollupDimension[dimension]
-	countExpr := "COUNT(*)"
-	if rolled {
-		countExpr = "SUM(request_count)"
-	}
 	orderExpr := map[string]string{
 		BreakdownMetricTokensOut: "SUM(tokens_out)",
 		BreakdownMetricCost:      "SUM(cost_nanousd)",
-		BreakdownMetricRequests:  countExpr,
+		BreakdownMetricRequests:  "SUM(request_count)",
 	}[rank]
 	if orderExpr == "" {
 		return nil, fmt.Errorf("unsupported breakdown metric %q", rank)
 	}
-	var rows *sql.Rows
+	var src string
+	var args []any
 	var err error
 	if rolled {
 		// The rollup carries this dimension: aggregate settled hours from it.
-		src, args, serr := s.usageSource(ctx, scope, false)
-		if serr != nil {
-			return nil, serr
-		}
-		rows, err = s.query(ctx, `SELECT `+column+`, `+srcTotalsExpr+` FROM `+src+
-			` GROUP BY `+column+` ORDER BY `+orderExpr+` DESC, `+countExpr+` DESC LIMIT 50`, args...)
+		src, args, err = s.usageSource(ctx, scope, false)
 	} else {
-		clause, args := scope.clause()
-		rows, err = s.query(ctx, `SELECT `+column+`, `+totalsExpr+` FROM usage_event WHERE `+clause+
-			` GROUP BY `+column+` ORDER BY `+orderExpr+` DESC, COUNT(*) DESC LIMIT 50`, args...)
+		src, args, err = s.breakdownSource(ctx, scope, column)
 	}
+	if err != nil {
+		return nil, err
+	}
+	rows, err := s.query(ctx, `SELECT `+column+`, `+srcTotalsExpr+` FROM `+src+
+		` GROUP BY `+column+` ORDER BY `+orderExpr+` DESC, SUM(request_count) DESC`+limit, args...)
 	if err != nil {
 		return nil, err
 	}
@@ -799,7 +866,8 @@ func (s *Store) BreakdownUsage(ctx context.Context, scope UsageScope, dimension 
 		var key any
 		if err := rows.Scan(&key, &b.Totals.TokensIn, &b.Totals.TokensOut, &b.Totals.TokensCached,
 			&b.Totals.TokensCacheWrite5m, &b.Totals.TokensCacheWrite1h,
-			&b.Totals.CostNano, &b.Totals.Requests, &b.Totals.ErrorCount); err != nil {
+			&b.Totals.CostNano, &b.Totals.Requests, &b.Totals.ErrorCount,
+			&b.Totals.ClassifierRuns, &b.Totals.ClassifierCostNano); err != nil {
 			return nil, fmt.Errorf("scan breakdown: %w", err)
 		}
 		b.Key = fmt.Sprintf("%v", key)
@@ -809,16 +877,27 @@ func (s *Store) BreakdownUsage(ctx context.Context, scope UsageScope, dimension 
 	if err := rows.Err(); err != nil {
 		return nil, err
 	}
-	return s.labelBreakdown(ctx, dimension, scope, out), nil
+	_ = rows.Close()
+	return s.labelBreakdown(ctx, dimension, scope, rank, out), nil
 }
 
 // labelBreakdown resolves human-readable labels for a breakdown. For the model
 // dimension it additionally filters the rows against the model catalog: usage
 // events keep whatever model name the caller sent (including invalid ones),
 // and those must never surface on usage graphs — they are logged instead.
-func (s *Store) labelBreakdown(ctx context.Context, dimension string, scope UsageScope, items []Breakdown) []Breakdown {
+func (s *Store) labelBreakdown(ctx context.Context, dimension string, scope UsageScope, rank string, items []Breakdown) []Breakdown {
 	if dimension == "model" {
-		return s.filterModelBreakdown(ctx, scope, items)
+		return s.filterModelBreakdown(ctx, scope, rank, items)
+	}
+	var userNames map[string]string
+	if dimension == "user" {
+		ids := make([]string, 0, len(items))
+		for _, b := range items {
+			ids = append(ids, b.Key)
+		}
+		if names, err := s.userDisplayNames(ctx, ids); err == nil {
+			userNames = names
+		}
 	}
 	// Service-token names are resolved in one query rather than per row: a
 	// leaderboard of 50 integrations should not issue 50 lookups.
@@ -832,8 +911,8 @@ func (s *Store) labelBreakdown(ctx context.Context, dimension string, scope Usag
 	for i := range items {
 		switch dimension {
 		case "user":
-			if u, err := s.UserByID(ctx, items[i].Key); err == nil {
-				items[i].Label = displayName(u)
+			if name, ok := userNames[items[i].Key]; ok {
+				items[i].Label = name
 			} else {
 				items[i].Label = "Unknown user"
 			}
@@ -930,21 +1009,37 @@ func (s *Store) catalogModelNames(ctx context.Context) (map[string]struct{}, err
 }
 
 // filterModelBreakdown keeps only breakdown rows whose model name exists in
-// the model catalog. Requests made with invalid model identifiers are stored
+// the model catalog, or was served under that name before the model was
+// renamed or its provider removed (those rows are shown under the model's
+// current name). Requests made with invalid model identifiers are stored
 // in usage_event verbatim for auditing, but they must never appear on usage
 // graphs — each dropped name is logged at warn level with its scope context
 // instead. When the catalog itself cannot be read the rows pass through
 // unfiltered: a transient catalog error must not blank every dashboard.
-func (s *Store) filterModelBreakdown(ctx context.Context, scope UsageScope, items []Breakdown) []Breakdown {
+func (s *Store) filterModelBreakdown(ctx context.Context, scope UsageScope, rank string, items []Breakdown) []Breakdown {
 	valid, err := s.catalogModelNames(ctx)
 	if err != nil {
 		s.logger().WarnContext(ctx, "model breakdown: could not load the model catalog; returning unfiltered results",
 			"error", err.Error())
 		return items
 	}
+	served := s.servedNamesOf(ctx, valid, items)
 	out := items[:0]
+	at := map[string]int{}
+	folded := false
 	for _, item := range items {
-		if _, ok := valid[item.Key]; ok {
+		name, ok := item.Key, true
+		if _, known := valid[item.Key]; !known {
+			name, ok = served[item.Key]
+		}
+		if ok {
+			if i, dup := at[name]; dup {
+				out[i].Totals = out[i].Totals.plus(item.Totals)
+				folded = true
+				continue
+			}
+			at[name] = len(out)
+			item.Key, item.Label = name, name
 			out = append(out, item)
 			continue
 		}
@@ -957,7 +1052,44 @@ func (s *Store) filterModelBreakdown(ctx context.Context, scope UsageScope, item
 			"window_end", formatOptionalTime(scope.End),
 		)
 	}
+	if folded {
+		sortBreakdown(out, rank)
+	}
 	return out
+}
+
+func (t Totals) plus(b Totals) Totals {
+	t.TokensIn += b.TokensIn
+	t.TokensOut += b.TokensOut
+	t.TokensCached += b.TokensCached
+	t.TokensCacheWrite5m += b.TokensCacheWrite5m
+	t.TokensCacheWrite1h += b.TokensCacheWrite1h
+	t.CostNano += b.CostNano
+	t.Requests += b.Requests
+	t.ErrorCount += b.ErrorCount
+	t.ClassifierRuns += b.ClassifierRuns
+	t.ClassifierCostNano += b.ClassifierCostNano
+	return t
+}
+
+// sortBreakdown ranks rows like BreakdownUsage's ORDER BY.
+func sortBreakdown(items []Breakdown, rank string) {
+	value := func(t Totals) int64 {
+		switch rank {
+		case BreakdownMetricCost:
+			return t.CostNano
+		case BreakdownMetricRequests:
+			return t.Requests
+		}
+		return t.TokensOut
+	}
+	sort.SliceStable(items, func(i, j int) bool {
+		a, b := items[i].Totals, items[j].Totals
+		if value(a) != value(b) {
+			return value(a) > value(b)
+		}
+		return a.Requests > b.Requests
+	})
 }
 
 // formatOptionalTime renders a scope bound, keeping zero values readable.
@@ -973,6 +1105,21 @@ func displayName(u *User) string {
 		return u.Name
 	}
 	return u.Email
+}
+
+// userDisplayNames is displayName for many people in one read.
+func (s *Store) userDisplayNames(ctx context.Context, ids []string) (map[string]string, error) {
+	out := make(map[string]string, len(ids))
+	err := s.scanIn(ctx, ids, func(scan func(...any) error) error {
+		var id string
+		var u User
+		if err := scan(&id, &u.Name, &u.Email); err != nil {
+			return err
+		}
+		out[id] = displayName(&u)
+		return nil
+	}, `SELECT id, name, email FROM app_user WHERE id IN (`, ``)
+	return out, err
 }
 
 // TimePoint is one bucket in a time series.
@@ -1009,7 +1156,8 @@ func (s *Store) UsageSeries(ctx context.Context, scope UsageScope, bucket time.D
 		return nil, err
 	}
 	rows, err := s.query(ctx, `SELECT t, SUM(tokens_in), SUM(tokens_out), SUM(tokens_cached),
-		SUM(tokens_cache_write_5m), SUM(tokens_cache_write_1h), SUM(cost_nanousd), SUM(request_count), SUM(error_count)
+		SUM(tokens_cache_write_5m), SUM(tokens_cache_write_1h), SUM(cost_nanousd), SUM(request_count), SUM(error_count),
+		SUM(run_count), SUM(run_cost_nanousd)
 		FROM `+src+` GROUP BY t`, args...)
 	if err != nil {
 		return nil, err
@@ -1022,8 +1170,8 @@ func (s *Store) UsageSeries(ctx context.Context, scope UsageScope, bucket time.D
 	}
 	for rows.Next() {
 		var created string
-		var in, out, cached, cacheWrite5m, cacheWrite1h, cost, requests, errs int64
-		if err := rows.Scan(&created, &in, &out, &cached, &cacheWrite5m, &cacheWrite1h, &cost, &requests, &errs); err != nil {
+		var in, out, cached, cacheWrite5m, cacheWrite1h, cost, requests, errs, runs, runCost int64
+		if err := rows.Scan(&created, &in, &out, &cached, &cacheWrite5m, &cacheWrite1h, &cost, &requests, &errs, &runs, &runCost); err != nil {
 			return nil, fmt.Errorf("scan series row: %w", err)
 		}
 		ts := ParseTime(created)
@@ -1045,6 +1193,8 @@ func (s *Store) UsageSeries(ctx context.Context, scope UsageScope, bucket time.D
 		p.CostNano += cost
 		p.Requests += requests
 		p.ErrorCount += errs
+		p.ClassifierRuns += runs
+		p.ClassifierCostNano += runCost
 	}
 	return series, rows.Err()
 }
@@ -1052,9 +1202,22 @@ func (s *Store) UsageSeries(ctx context.Context, scope UsageScope, bucket time.D
 // SumMetricSince computes the value of a quota metric over a window. It is the
 // durable fallback used when the in-memory ledger is unavailable.
 func (s *Store) SumMetricSince(ctx context.Context, subjectType, subjectID, modelID, metric string, since time.Time) (int64, error) {
+	query, args, err := s.metricSumSQL(ctx, subjectType, subjectID, modelID, metric, since)
+	if err != nil || query == "" {
+		return 0, err
+	}
+	var total int64
+	if err := s.queryRow(ctx, query, args...).Scan(&total); err != nil {
+		return 0, fmt.Errorf("sum quota metric: %w", err)
+	}
+	return total, nil
+}
+
+// metricSumSQL is SumMetricSince's statement; "" for a team without members.
+func (s *Store) metricSumSQL(ctx context.Context, subjectType, subjectID, modelID, metric string, since time.Time) (string, []any, error) {
 	expr, mediaKind, ok := quotaMetricSQL(metric)
 	if !ok {
-		return 0, fmt.Errorf("unsupported quota metric %q", metric)
+		return "", nil, fmt.Errorf("unsupported quota metric %q", metric)
 	}
 	where := []string{"created_at >= ?"}
 	args := []any{FormatTime(since)}
@@ -1074,11 +1237,8 @@ func (s *Store) SumMetricSince(ctx context.Context, subjectType, subjectID, mode
 		args = append(args, subjectID)
 	case "team":
 		members, err := s.TeamMemberIDs(ctx, subjectID)
-		if err != nil {
-			return 0, err
-		}
-		if len(members) == 0 {
-			return 0, nil
+		if err != nil || len(members) == 0 {
+			return "", nil, err
 		}
 		where = append(where, "user_id IN ("+placeholders(len(members))+")")
 		args = append(args, toArgs(members)...)
@@ -1091,11 +1251,7 @@ func (s *Store) SumMetricSince(ctx context.Context, subjectType, subjectID, mode
 		where = append(where, "(model_id = ? OR managed_model_id = ? OR served_managed_model_id = ?)")
 		args = append(args, modelID, modelID, modelID)
 	}
-	var total int64
-	if err := s.queryRow(ctx, `SELECT `+expr+` FROM usage_event WHERE `+strings.Join(where, " AND "), args...).Scan(&total); err != nil {
-		return 0, fmt.Errorf("sum quota metric: %w", err)
-	}
-	return total, nil
+	return `SELECT ` + expr + ` FROM usage_event WHERE ` + strings.Join(where, " AND "), args, nil
 }
 
 // PurgeUsageEvents deletes metering records older than the retention window.
@@ -1110,7 +1266,9 @@ func (s *Store) PurgeUsageEvents(ctx context.Context, before time.Time) (int64, 
 		if err != nil {
 			return err
 		}
-		if err := s.exec(ctx, `DELETE FROM reporting_usage_snapshot WHERE NOT EXISTS (SELECT 1 FROM usage_event WHERE usage_event.id = reporting_usage_snapshot.usage_id)`); err != nil {
+		// recorded_at is the event's created_at (reportingFactArgs), so the
+		// same cutoff picks the snapshots of the events deleted above.
+		if err := s.exec(ctx, `DELETE FROM reporting_usage_snapshot WHERE recorded_at < ?`, FormatTime(before)); err != nil {
 			return err
 		}
 		if err := s.purgeRollupBefore(ctx, before); err != nil {
@@ -1162,19 +1320,31 @@ type AccountingSummary struct {
 // requests since the given time.
 func (s *Store) AccountingSummarySince(ctx context.Context, since time.Time) (AccountingSummary, error) {
 	var out AccountingSummary
-	rows, err := s.query(ctx, `SELECT token_accounting_method, COUNT(*) FROM usage_event
-		WHERE created_at >= ? AND http_status < 300 GROUP BY token_accounting_method`, FormatTime(since))
+	// One read answers both parts: the counts per method, and per model for
+	// the two methods that are gaps.
+	const gap = `token_accounting_method IN ('unmetered_modality', 'measured_unpriced')`
+	rows, err := s.query(ctx, `SELECT e.method, e.model_name, e.upstream_id, COALESCE(u.name, ''), e.modality, e.n, e.last FROM (
+			SELECT token_accounting_method AS method, model_name, upstream_id, modality, SUM(n) AS n, MAX(last) AS last FROM (
+				SELECT token_accounting_method, CASE WHEN `+gap+` THEN model_name ELSE '' END AS model_name,
+					CASE WHEN `+gap+` THEN upstream_id ELSE '' END AS upstream_id,
+					CASE WHEN `+gap+` THEN modality ELSE '' END AS modality, 1 AS n, created_at AS last
+				FROM usage_event WHERE created_at >= ? AND http_status < 300) x
+			GROUP BY token_accounting_method, model_name, upstream_id, modality) e
+		LEFT JOIN upstream u ON u.id = e.upstream_id
+		ORDER BY e.n DESC, e.model_name ASC`, FormatTime(since))
 	if err != nil {
 		return out, fmt.Errorf("accounting summary: %w", err)
 	}
+	defer rows.Close()
+	out.Gaps = []AccountingGap{}
 	for rows.Next() {
-		var method string
-		var n int64
-		if err := rows.Scan(&method, &n); err != nil {
-			rows.Close()
+		var g AccountingGap
+		var last string
+		if err := rows.Scan(&g.Accounting, &g.ModelName, &g.UpstreamID, &g.UpstreamName, &g.Modality, &g.Requests, &last); err != nil {
 			return out, err
 		}
-		switch method {
+		n := g.Requests
+		switch g.Accounting {
 		case "upstream_reported":
 			out.UpstreamReported = n
 		case "upstream_reported_cost":
@@ -1182,38 +1352,16 @@ func (s *Store) AccountingSummarySince(ctx context.Context, since time.Time) (Ac
 		case "byte_count_fallback":
 			out.ByteEstimated = n
 		case "unmetered_modality":
-			out.Unmetered = n
+			out.Unmetered += n
 		case "request_measured":
 			out.Measured = n
 		case "measured_unpriced":
-			out.MeasuredUnpriced = n
+			out.MeasuredUnpriced += n
+		}
+		if (g.Accounting == "unmetered_modality" || g.Accounting == "measured_unpriced") && len(out.Gaps) < 20 {
+			g.LastSeenAt = ParseTime(last)
+			out.Gaps = append(out.Gaps, g)
 		}
 	}
-	rows.Close()
-	if err := rows.Err(); err != nil {
-		return out, err
-	}
-	out.Gaps = []AccountingGap{}
-	if out.Unmetered == 0 && out.MeasuredUnpriced == 0 {
-		return out, nil
-	}
-	gaps, err := s.query(ctx, `SELECT e.model_name, e.upstream_id, COALESCE(u.name, ''), e.modality, e.token_accounting_method, COUNT(*), MAX(e.created_at)
-		FROM usage_event e LEFT JOIN upstream u ON u.id = e.upstream_id
-		WHERE e.created_at >= ? AND e.http_status < 300 AND e.token_accounting_method IN ('unmetered_modality', 'measured_unpriced')
-		GROUP BY e.model_name, e.upstream_id, u.name, e.modality, e.token_accounting_method
-		ORDER BY COUNT(*) DESC, e.model_name ASC LIMIT 20`, FormatTime(since))
-	if err != nil {
-		return out, fmt.Errorf("accounting gaps: %w", err)
-	}
-	defer gaps.Close()
-	for gaps.Next() {
-		var g AccountingGap
-		var last string
-		if err := gaps.Scan(&g.ModelName, &g.UpstreamID, &g.UpstreamName, &g.Modality, &g.Accounting, &g.Requests, &last); err != nil {
-			return out, err
-		}
-		g.LastSeenAt = ParseTime(last)
-		out.Gaps = append(out.Gaps, g)
-	}
-	return out, gaps.Err()
+	return out, rows.Err()
 }

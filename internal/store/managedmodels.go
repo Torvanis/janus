@@ -372,8 +372,14 @@ func (s *Store) ListManagedModels(ctx context.Context, f ManagedModelFilter) ([]
 	if err := rows.Err(); err != nil {
 		return nil, err
 	}
+	// One set of reads for the whole list, not several per managed model:
+	// /v1/models and the user catalog read this on every call.
+	reads, err := s.bulkManagedReads(ctx, out)
+	if err != nil {
+		return nil, err
+	}
 	for _, m := range out {
-		if _, err := s.decorateManagedModel(ctx, m); err != nil {
+		if _, err := reads.decorate(ctx, m); err != nil {
 			return nil, err
 		}
 	}
@@ -412,21 +418,24 @@ func (s *Store) ManagedModelByName(ctx context.Context, name string) (*ManagedMo
 // persisted; every field is derived at read time so a target change is
 // reflected immediately.
 func (s *Store) decorateManagedModel(ctx context.Context, m *ManagedModel) (*ManagedModel, error) {
-	if err := s.queryRow(ctx,
-		`SELECT COUNT(*) FROM model_grant WHERE model_id = ? AND model_kind = ?`,
-		m.ID, ModelKindManaged).Scan(&m.GrantCount); err != nil {
-		return nil, fmt.Errorf("count managed model grants: %w", err)
+	return (&managedReads{s: s}).decorate(ctx, m)
+}
+
+func (r *managedReads) decorate(ctx context.Context, m *ManagedModel) (*ManagedModel, error) {
+	var err error
+	if m.GrantCount, err = r.grantCount(ctx, m.ID); err != nil {
+		return nil, err
 	}
-	if err := s.loadPool(ctx, m); err != nil {
+	if err := r.loadPool(ctx, m); err != nil {
 		return nil, err
 	}
 	if m.Kind == "" {
 		m.Kind = ManagedKindAlias
 	}
 	if m.Kind == ManagedKindRouter {
-		return s.decorateRouterModel(ctx, m)
+		return r.decorateRouter(ctx, m)
 	}
-	target, err := s.ModelByID(ctx, m.TargetModelID)
+	target, err := r.model(ctx, m.TargetModelID)
 	if errors.Is(err, ErrNotFound) {
 		m.Broken = true
 		m.BrokenReason = "the underlying model no longer exists in the catalog"
@@ -459,7 +468,7 @@ func (s *Store) decorateManagedModel(ctx context.Context, m *ManagedModel) (*Man
 		m.Broken, m.BrokenReason = false, ""
 	}
 	m.Servable = m.Status == ManagedModelEnabled && !m.Broken
-	if err := s.decorateManagedModelFallback(ctx, m); err != nil {
+	if err := r.decorateFallback(ctx, m); err != nil {
 		return nil, err
 	}
 	return m, nil
@@ -469,36 +478,33 @@ func (s *Store) decorateManagedModel(ctx context.Context, m *ManagedModel) (*Man
 // or nil when the default is a catalog model. A default that is itself a
 // router (refused on save) is reported as an error rather than followed, so
 // two routers can never decorate each other in a loop.
-func (s *Store) routerDefaultAlias(ctx context.Context, id string) (*ManagedModel, error) {
-	raw, err := scanManagedModel(s.queryRow(ctx, `SELECT `+managedModelColumns+` FROM managed_model WHERE id = ?`, id).Scan)
-	if errors.Is(err, sql.ErrNoRows) {
-		return nil, nil
-	}
-	if err != nil {
-		return nil, fmt.Errorf("load router default: %w", err)
+func (r *managedReads) routerDefaultAlias(ctx context.Context, id string) (*ManagedModel, error) {
+	raw, err := r.managed(ctx, id)
+	if raw == nil || err != nil {
+		return nil, err
 	}
 	if raw.Kind == ManagedKindRouter {
 		return nil, errRouterDefaultIsRouter
 	}
-	return s.decorateManagedModel(ctx, raw)
+	return r.decorate(ctx, raw)
 }
 
 var errRouterDefaultIsRouter = errors.New("the default points at another router")
 
-// decorateRouterModel judges a router by what its default serves TODAY. The
+// decorateRouter judges a router by what its default serves TODAY. The
 // router row keeps a snapshot of its default's target (target_model_id and
 // one pool member) for older readers, but an alias or pool default can be
 // repointed, lose its target to its fallback, or keep serving from other
 // pool members after the snapshot was taken: the router serves whenever
 // calling that alias would serve.
-func (s *Store) decorateRouterModel(ctx context.Context, m *ManagedModel) (*ManagedModel, error) {
+func (r *managedReads) decorateRouter(ctx context.Context, m *ManagedModel) (*ManagedModel, error) {
 	defaultID := m.TargetModelID
-	if _, cfg, err := s.RouterConfigFor(ctx, m.ID); err == nil && cfg.Default.ModelID != "" {
+	if _, cfg, err := r.routerConfig(ctx, m.ID); err == nil && cfg.Default.ModelID != "" {
 		defaultID = cfg.Default.ModelID
 	} else if err != nil && !errors.Is(err, ErrNotFound) {
 		return nil, err
 	}
-	alias, err := s.routerDefaultAlias(ctx, defaultID)
+	alias, err := r.routerDefaultAlias(ctx, defaultID)
 	switch {
 	case errors.Is(err, errRouterDefaultIsRouter):
 		m.Broken, m.BrokenReason = true, "its default model points at another router"
@@ -522,7 +528,7 @@ func (s *Store) decorateRouterModel(ctx context.Context, m *ManagedModel) (*Mana
 			m.Broken, m.BrokenReason = true, fmt.Sprintf("its default model %q cannot serve: %s", alias.Name, reason)
 		}
 	default:
-		target, err := s.ModelByID(ctx, defaultID)
+		target, err := r.model(ctx, defaultID)
 		if errors.Is(err, ErrNotFound) {
 			m.Broken, m.BrokenReason = true, "its default model no longer exists in the catalog"
 			break
@@ -541,14 +547,14 @@ func (s *Store) decorateRouterModel(ctx context.Context, m *ManagedModel) (*Mana
 	return m, nil
 }
 
-// decorateManagedModelFallback resolves the fallback's presentation fields.
+// decorateFallback resolves the fallback's presentation fields.
 // A usable fallback also rescues Servable when the target is broken, because
 // that is precisely the situation a fallback exists for.
-func (s *Store) decorateManagedModelFallback(ctx context.Context, m *ManagedModel) error {
+func (r *managedReads) decorateFallback(ctx context.Context, m *ManagedModel) error {
 	if m.FallbackModelID == "" {
 		return nil
 	}
-	fb, err := s.ModelByID(ctx, m.FallbackModelID)
+	fb, err := r.model(ctx, m.FallbackModelID)
 	if errors.Is(err, ErrNotFound) {
 		m.FallbackBroken = true
 		m.FallbackBrokenReason = "the fallback model no longer exists in the catalog"

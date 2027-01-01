@@ -1,11 +1,16 @@
 package httpapi
 
 import (
+	"bytes"
 	"context"
 	"crypto/sha256"
 	"encoding/hex"
+	"encoding/json"
+	"io"
+	"maps"
 	"net/http"
 	"net/url"
+	"reflect"
 	"slices"
 	"strings"
 	"time"
@@ -159,6 +164,16 @@ type chatCatalogModel struct {
 	// reason) and ignore the person's own switches (their settings).
 	Tools  []string `json:"tools,omitempty"`
 	Assist []string `json:"assist,omitempty"`
+	// SearchBy names the providers whose own web search a chat with this
+	// model could use ("Grok"); empty when it is not allowed or none has one.
+	SearchBy []string `json:"search_by,omitempty"`
+	// NotResponding: its provider fails check after check. The picker shows
+	// the model and does not let anyone choose it.
+	NotResponding bool `json:"not_responding,omitempty"`
+	// Research: deep research works with it (it can search the web), and
+	// Sound: it hears attached sound itself.
+	Research bool `json:"research,omitempty"`
+	Sound    bool `json:"sound,omitempty"`
 }
 
 // handleChatCatalog returns what the picker needs beyond /api/v1/models:
@@ -166,7 +181,8 @@ type chatCatalogModel struct {
 // current "Working under" context), categories, order, recommendations,
 // hidden models, the default, starter prompts and which features are on.
 func (s *Server) handleChatCatalog(w http.ResponseWriter, r *http.Request) {
-	ctx := r.Context()
+	// Every feature below asks which models the person may use: read them once.
+	ctx := withLookups(r.Context())
 	user := UserFrom(ctx)
 	cfg := s.chatAdmin(ctx)
 	groupIDs, teamIDs, err := s.principalContext(ctx, user)
@@ -190,23 +206,45 @@ func (s *Server) handleChatCatalog(w http.ResponseWriter, r *http.Request) {
 	}
 	models := []chatCatalogModel{}
 	hidden := []string{}
+	offers := s.chatOffers(ctx, user)
+	down, usable := map[string]bool{}, map[string]bool{}
+	for _, o := range offers {
+		down[o.Name], usable[o.Name] = !o.Responding, o.Responding
+	}
+	// A default this person cannot use now is passed over. The setting stays,
+	// so it is the default again once it can be used.
+	usual := func(name string) string {
+		if !usable[name] {
+			return ""
+		}
+		return name
+	}
 	// create_image is listed only when this person has an image model.
 	imageModels := s.chatImageModels(ctx, user)
 	hasImage := len(imageModels) > 0
 	// What each model could use with nothing turned off: the tray lists
 	// it and shows the administrator's and the person's switches on it.
 	none := func(string) bool { return false }
+	providerSearch, unread := s.chatProviderSearch(ctx, user, chatPrefs{}), s.chatSearchMustBeRead(ctx, user)
+	// searchBy names the providers that could search for a model.
+	searchBy := func(name string) []string {
+		if !providerSearch || s.chatImageModel(ctx, name) || chatPlanImageModel(name) {
+			return nil
+		}
+		by, _ := s.chatSearchers(ctx, name)
+		return by
+	}
 	assist := s.chatAssistWith(ctx, user, nil, "", false, none)
 	hasVideo, hasMusic := len(s.chatMediaModels(ctx, user, store.ChatToolVideo)) > 0, len(s.chatMediaModels(ctx, user, store.ChatToolMusic)) > 0
 	toolsFor := func(name string) []string {
-		t := s.chatToolsWith(ctx, name, none)
+		t := chatWithoutUnread(s.chatToolsWith(ctx, name, providerSearch, none), unread)
 		if !hasImage || s.chatImageModel(ctx, name) || chatPlanImageModel(name) {
 			t = slices.DeleteFunc(t, func(id string) bool { return id == store.ChatToolImage })
 		}
 		// A model known to take no function tools is sent none of
 		// Janus's (runChat's functionsOff): only its provider's own stay.
 		if s.chatModelRefusesTools(ctx, user, name) {
-			janusSearch := s.chatJanusSearch(ctx, name, t)
+			janusSearch := s.chatOnlyJanusSearches(ctx, name, providerSearch)
 			t = slices.DeleteFunc(t, func(id string) bool {
 				return id == store.ChatToolImage || (id == store.ChatToolWebSearch && janusSearch)
 			})
@@ -235,8 +273,8 @@ func (s *Server) handleChatCatalog(w http.ResponseWriter, r *http.Request) {
 		if assist.History {
 			t = append(t, store.ChatToolHistory)
 		}
-		// Janus reads pages for models whose provider does not.
-		if assist.ReadPage && !s.chatModelTools(ctx, name)[store.ChatToolWebFetch] {
+		// Janus reads pages for models whose provider does not, or may not.
+		if assist.ReadPage && (unread || !s.chatModelTools(ctx, name)[store.ChatToolWebFetch]) {
 			t = append(t, store.ChatToolWebFetch)
 		}
 		if assist.Ask {
@@ -264,7 +302,8 @@ func (s *Server) handleChatCatalog(w http.ResponseWriter, r *http.Request) {
 		}
 		l := labels[id]
 		models = append(models, chatCatalogModel{Name: name, ChatName: l.Name, Description: l.Description,
-			Category: set.Category, Order: set.Order, Recommended: set.Recommended, Tools: toolsFor(name), Assist: assistFor(name)})
+			Category: set.Category, Order: set.Order, Recommended: set.Recommended, Tools: toolsFor(name), Assist: assistFor(name), SearchBy: searchBy(name),
+			NotResponding: down[name], Research: s.chatCanSearch(ctx, user, name), Sound: s.chatTakes(ctx, user, name, store.ChatAttachmentAudio)})
 	}
 	for _, m := range catalog.Models {
 		add(m.ID, m.PublicName())
@@ -277,7 +316,8 @@ func (s *Server) handleChatCatalog(w http.ResponseWriter, r *http.Request) {
 		if plans, err := s.personalModelNames(ctx, user); err == nil {
 			for _, name := range plans {
 				if t, a := toolsFor(name), assistFor(name); len(t) > 0 || len(a) > 0 {
-					models = append(models, chatCatalogModel{Name: name, Tools: t, Assist: a})
+					models = append(models, chatCatalogModel{Name: name, Tools: t, Assist: a, SearchBy: searchBy(name), Research: s.chatCanSearch(ctx, user, name),
+						Sound: s.chatTakes(ctx, user, name, store.ChatAttachmentAudio)})
 				}
 			}
 		}
@@ -285,14 +325,14 @@ func (s *Server) handleChatCatalog(w http.ResponseWriter, r *http.Request) {
 	WriteJSON(w, http.StatusOK, map[string]any{
 		"models":          models,
 		"hidden":          hidden,
-		"default_model":   cfg.DefaultModel,
+		"default_model":   usual(cfg.DefaultModel),
 		"starter_prompts": cfg.StarterPrompts,
 		"categories":      store.ChatCategories,
 		"tools":           chatToolCatalog,
 		// The image models create_image can use for this person (their
 		// plan's first, then granted), and the admin's default.
 		"image_models":        imageModels,
-		"default_image_model": cfg.ImageModel,
+		"default_image_model": usual(cfg.ImageModel),
 		// Video and music models create_video / create_music can use.
 		"video_models": s.chatMediaModels(ctx, user, store.ChatToolVideo),
 		"music_models": s.chatMediaModels(ctx, user, store.ChatToolMusic),
@@ -306,7 +346,13 @@ func (s *Server) handleChatCatalog(w http.ResponseWriter, r *http.Request) {
 			"compare":        cfg.CompareEnabled,
 			"instructions":   cfg.InstructionsEnabled,
 			"effort":         cfg.EffortEnabled,
+			// Models may use their provider's own web search.
+			"provider_search": providerSearch,
+			"janus_search":    s.chatSearchReady(ctx),
 		},
+		// What nothing can serve for this person now, and why: the page does
+		// not show it. (Features turned off are in features and admin_off.)
+		"unavailable": s.chatUnavailable(ctx, user, offers),
 		// Tools the administrator turned off for everyone: shown in the
 		// chat as switched off "by your administrator", never offered.
 		"admin_off": cfg.ToolsOff,
@@ -315,6 +361,8 @@ func (s *Server) handleChatCatalog(w http.ResponseWriter, r *http.Request) {
 		// The media tools Child Safety keeps from this person (image,
 		// video, music, transcription), so Chat can say why they are gone.
 		"child_media_off": s.childMediaOffListNow(ctx, child),
+		"voice":           s.chatVoiceFor(ctx, user, labels),
+		"read_aloud":      s.chatReaderView(ctx, user),
 	})
 }
 
@@ -344,6 +392,46 @@ type chatAdminView struct {
 	// removes it. Write-only (it may hold a password).
 	WebProxy      string `json:"web_proxy,omitempty"`
 	WebProxyClear bool   `json:"web_proxy_clear,omitempty"`
+	// VoiceChoices are the voice models Chat could offer and the voices of
+	// each kind. Read-only.
+	VoiceChoices chatVoiceChoices `json:"voice_choices"`
+	// Base, on PUT, holds what the fields being changed were when the client
+	// read them. If one is different by now, somebody else changed it: the
+	// answer is 409 and nothing is saved. Write-only.
+	Base map[string]any `json:"base,omitempty"`
+}
+
+// chatAdminBaseByEntry are the settings compared with Base one entry at a time:
+// two administrators can change different models, or different rules.
+var chatAdminBaseByEntry = map[string]bool{"models": true, "web_pages": true}
+
+// changedSince is the first field that is not what base says it was, "" when
+// all of them are. A field or entry that was not there is null in base.
+func (v chatAdminView) changedSince(base map[string]any) (string, error) {
+	raw, err := json.Marshal(v)
+	if err != nil {
+		return "", err
+	}
+	var now map[string]any
+	if err := json.Unmarshal(raw, &now); err != nil {
+		return "", err
+	}
+	for _, field := range slices.Sorted(maps.Keys(base)) {
+		was, entries := base[field].(map[string]any)
+		if !entries || !chatAdminBaseByEntry[field] {
+			if !reflect.DeepEqual(base[field], now[field]) {
+				return field, nil
+			}
+			continue
+		}
+		is, _ := now[field].(map[string]any)
+		for name := range was {
+			if !reflect.DeepEqual(was[name], is[name]) {
+				return field, nil
+			}
+		}
+	}
+	return "", nil
 }
 
 // adminChatView is the settings as the console sees them: keys hidden.
@@ -371,7 +459,7 @@ func (s *Server) adminChatView(cfg store.ChatAdminSettings) chatAdminView {
 		}
 	}
 	return chatAdminView{ChatAdminSettings: cfg, AccessLicensed: s.chatAccessLicensed(), SearchKeysSet: set,
-		WebPagePolicy: websearch.CurrentPagePolicy().Summary(), WebPageLocks: websearch.PageLocks(), WebPageProxy: proxy}
+		WebPagePolicy: websearch.CurrentPagePolicy().Summary(), WebPageLocks: websearch.PageLocks(), WebPageProxy: proxy, VoiceChoices: s.chatVoiceChoices(context.Background())}
 }
 
 func (s *Server) handleAdminChatGet(w http.ResponseWriter, r *http.Request) {
@@ -384,6 +472,26 @@ func (s *Server) handleAdminChatGet(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *Server) handleAdminChatPut(w http.ResponseWriter, r *http.Request) {
+	body, err := io.ReadAll(io.LimitReader(r.Body, 4<<20))
+	if err != nil {
+		WriteError(w, r, ErrInvalidRequest("The request body could not be read."))
+		return
+	}
+	// Somebody else may save between the reading and the writing: the change is
+	// then applied to what they saved.
+	for range 5 {
+		r.Body = io.NopCloser(bytes.NewReader(body))
+		if s.putAdminChat(w, r) {
+			return
+		}
+	}
+	WriteError(w, r, ErrConflict("The Chat settings are being changed by somebody else. Try again."))
+}
+
+// putAdminChat applies a PUT to the settings as they are now. It reports false,
+// and has answered nothing, when they changed while it did.
+func (s *Server) putAdminChat(w http.ResponseWriter, r *http.Request) (answered bool) {
+	answered = true
 	ctx := r.Context()
 	before, err := s.Store.ChatAdminSettings(ctx)
 	if err != nil {
@@ -392,12 +500,36 @@ func (s *Server) handleAdminChatPut(w http.ResponseWriter, r *http.Request) {
 	}
 	// Accept exactly what GET returns (its read-only fields are ignored), so
 	// a client can edit and send the document back.
-	view := chatAdminView{ChatAdminSettings: before}
+	// Decoded over a copy: before must go on saying what was stored.
+	edited, err := before.Clone()
+	if err != nil {
+		WriteError(w, r, err)
+		return
+	}
+	view := chatAdminView{ChatAdminSettings: edited}
+	view.VoiceSteps = nil // left out means unchanged
 	if err := decodeJSON(r, &view); err != nil {
 		WriteError(w, r, err)
 		return
 	}
+	if len(view.Base) > 0 {
+		field, err := s.adminChatView(before).changedSince(view.Base)
+		if err != nil {
+			WriteError(w, r, err)
+			return
+		}
+		if field != "" {
+			WriteError(w, r, ErrConflict("Somebody else changed these settings after you opened them. Nothing was saved.").WithParam(field))
+			return
+		}
+	}
 	next := view.ChatAdminSettings
+	if next.VoiceSteps == nil {
+		next.VoiceSteps = before.VoiceSteps
+	} else if err := s.saveVoiceSteps(ctx, before.VoiceSteps, next.VoiceSteps); err != nil {
+		WriteError(w, r, err)
+		return
+	}
 	// Which address the deployment applied is Janus's own record, not an
 	// editable setting (see ApplyDeploymentChatSearch).
 	next.Search.Deployed = before.Search.Deployed
@@ -465,9 +597,13 @@ func (s *Server) handleAdminChatPut(w http.ResponseWriter, r *http.Request) {
 		WriteError(w, r, ErrInvalidRequest(err.Error()).WithParam("web_pages"))
 		return
 	}
-	if err := s.Store.SetChatAdminSettings(ctx, next); err != nil {
+	ok, err := s.Store.ReplaceChatAdminSettings(ctx, before, next)
+	if err != nil {
 		writeValidation(w, r, err)
 		return
+	}
+	if !ok {
+		return false
 	}
 	s.invalidateChatAdmin()
 	saved, _ := s.Store.ChatAdminSettings(ctx)
@@ -475,6 +611,7 @@ func (s *Server) handleAdminChatPut(w http.ResponseWriter, r *http.Request) {
 	// encrypted).
 	s.audit(r, "chat_settings_updated", "chat_settings", store.SettingChat, auditChatSettings(before), auditChatSettings(saved))
 	WriteJSON(w, http.StatusOK, s.adminChatView(saved))
+	return
 }
 
 // auditChatSettings is the settings with each search key replaced by

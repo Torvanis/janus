@@ -4,8 +4,8 @@ import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import { Link, useParams, useNavigate, useLocation } from 'react-router-dom';
 import { api, qs } from '../../lib/api';
 import { isLongRevoked, type ServiceTokenRow } from '../../lib/types';
-import { formatNumber, formatRelative } from '../../lib/format';
-import { AsyncSection, Badge, ConfirmDialog, EmptyState, Field, Modal, useToast } from '../../components/ui';
+import { endOfLocalDay, formatDateTime, formatNumber, formatRelative, localDay } from '../../lib/format';
+import { AsyncSection, Badge, ConfirmDialog, CopyButton, EmptyState, Field, Modal, useToast } from '../../components/ui';
 import { IconButton, RowActions } from '../../components/IconButton';
 import { TopModel, Truncate } from '../../components/TableText';
 import { useDebounced, useUrlState, useUrlStateBatch } from '../../lib/hooks';
@@ -429,7 +429,7 @@ function IssueTokenModal({ open, onClose }: { open: boolean; onClose: () => void
       api.post<{ value: string; service_token: ServiceTokenRow }>('/api/v1/admin/service-tokens', {
         name,
         description,
-        expires_at: expiresAt ? new Date(expiresAt).toISOString() : '',
+        expires_at: expiresAt ? endOfLocalDay(expiresAt) : '',
       }),
     onSuccess: (data) => {
       setIssued({ value: data.value, name: data.service_token.name });
@@ -473,16 +473,9 @@ function IssueTokenModal({ open, onClose }: { open: boolean; onClose: () => void
           {issued.value}
         </pre>
         <p className="small muted">{t('adminServiceTokens.issuedHint')}</p>
-        <button
-          type="button"
-          className="btn btn-sm"
-          onClick={() => {
-            void navigator.clipboard?.writeText(issued.value);
-            toast(t('adminServiceTokens.copied'));
-          }}
-        >
-          {t('adminServiceTokens.copy')}
-        </button>
+        <div>
+          <CopyButton value={issued.value} label={t('adminServiceTokens.copy')} />
+        </div>
       </Modal>
     );
   }
@@ -528,9 +521,23 @@ function EditTokenModal({ token, onClose }: { token: ServiceTokenRow | null; onC
   const queryClient = useQueryClient();
   const [name, setName] = useState(token?.name ?? '');
   const [description, setDescription] = useState(token?.description ?? '');
+  // No expiry arrives as '' or as the year-1 zero time.
+  const stored = localDay(token?.expires_at) ? token!.expires_at : '';
+  const [expiresAt, setExpiresAt] = useState(localDay(stored));
+  const [never, setNever] = useState(!stored);
+  // Sent only when it was changed here: a rename must not move the expiry, and
+  // removing one takes the "Never expires" box, not just an empty date.
+  const expiryMissing = !never && !expiresAt;
+  const expiryPatch = never
+    ? stored
+      ? { expires_at: '' }
+      : {}
+    : expiresAt && expiresAt !== localDay(stored)
+      ? { expires_at: endOfLocalDay(expiresAt) }
+      : {};
 
   const save = useMutation({
-    mutationFn: () => api.patch(`/api/v1/admin/service-tokens/${token?.id}`, { name, description }),
+    mutationFn: () => api.patch(`/api/v1/admin/service-tokens/${token?.id}`, { name, description, ...expiryPatch }),
     onSuccess: () => {
       toast(t('adminServiceTokens.updatedToast'));
       void queryClient.invalidateQueries({ queryKey: ['admin', 'service-tokens'] });
@@ -552,7 +559,12 @@ function EditTokenModal({ token, onClose }: { token: ServiceTokenRow | null; onC
           <button type="button" className="btn" onClick={onClose} disabled={save.isPending}>
             {t('common.cancel')}
           </button>
-          <button type="button" className="btn btn-primary" onClick={() => save.mutate()} disabled={save.isPending}>
+          <button
+            type="button"
+            className="btn btn-primary"
+            onClick={() => save.mutate()}
+            disabled={save.isPending || expiryMissing}
+          >
             {save.isPending ? t('tables.saving') : t('adminServiceTokens.save')}
           </button>
         </>
@@ -564,6 +576,32 @@ function EditTokenModal({ token, onClose }: { token: ServiceTokenRow | null; onC
       <Field label={t('adminServiceTokens.descriptionLabel')}>
         <input className="input" defaultValue={token.description} onChange={(event) => setDescription(event.target.value)} />
       </Field>
+      <Field
+        label={t('adminServiceTokens.expiresLabel')}
+        hint={
+          never
+            ? stored
+              ? t('adminServiceTokens.expiresRemoved', { time: formatDateTime(stored) })
+              : t('adminServiceTokens.expiresNever')
+            : stored && expiresAt === localDay(stored)
+              ? t('adminServiceTokens.expiresCurrent', { time: formatDateTime(stored) })
+              : t('adminServiceTokens.expiresEndOfDay')
+        }
+        error={expiryMissing ? t('adminServiceTokens.expiresMissing') : undefined}
+      >
+        <input
+          className="input"
+          type="date"
+          aria-label={t('adminServiceTokens.expiresLabel')}
+          value={never ? '' : expiresAt}
+          disabled={never}
+          onChange={(event) => setExpiresAt(event.target.value)}
+        />
+      </Field>
+      <label className="row" style={{ gap: 'var(--janus-space-2)' }}>
+        <input type="checkbox" checked={never} onChange={(event) => setNever(event.target.checked)} />
+        <span>{t('adminServiceTokens.neverExpires')}</span>
+      </label>
     </Modal>
   );
 }

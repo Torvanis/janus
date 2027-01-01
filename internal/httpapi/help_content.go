@@ -194,6 +194,8 @@ func helpTopic(topic, endpoint, token, model string) (map[string]any, bool) {
 				{"code": "policy.model_not_granted", "status": "403", "fix": "You have not been granted this model. Call /v1/models to see what you can use."},
 				{"code": "policy.endpoint_blocked", "status": "403", "fix": "A gateway policy rule matched this request. The reason field explains which signal fired."},
 				{"code": "policy.quota_exceeded", "status": "429", "fix": "You reached a limit. Wait until reset_at, or ask for a higher quota."},
+				{"code": "policy.voice_limit", "status": "429, 409 for a second call in one chat, or on the open call", "fix": "A voice call limit was reached: calls at once, one call per chat, the longest call, or a long silence. End another call, or start a new one."},
+				{"code": "policy.voice_event_refused", "status": "on the open call", "fix": "An event was not passed on during a voice call, for example a change of model or a tool that runs at the provider. The call goes on; error.message says what to change."},
 				{"code": "upstream.unavailable", "status": "503", "fix": "The provider could not be reached, or an administrator turned its upstream off (the message says which). Retry shortly, or pick a model /v1/models lists."},
 				{"code": "upstream.rate_limit", "status": "429", "fix": "The provider throttled the gateway. Back off and retry."},
 				{"code": "upstream.stream_interrupted", "status": "502 (in-band, after 200)", "fix": "The provider ended the stream early; the answer is incomplete. Retry."},

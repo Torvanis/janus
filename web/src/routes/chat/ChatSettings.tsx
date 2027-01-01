@@ -13,6 +13,10 @@ import { MemorySettings } from './ChatExtras';
 /** Why a switch is off and cannot be turned on. */
 export const ADMIN_OFF = 'Turned off by your administrator';
 
+/** What to know about talking on one's own ChatGPT plan. */
+export const PLAN_VOICE =
+  'Experimental: OpenAI does not document this use of your ChatGPT plan and its terms do not cover it, so it can stop working at any time.';
+
 export interface ChatUserSettings {
   instructions: string;
   default_model: string;
@@ -22,8 +26,15 @@ export interface ChatUserSettings {
   music_model?: string;
   /** Tools turned off for every chat (the tray's switches; memory too). */
   tools_off?: string[];
+  /** Models may use their provider's own web search (default true). */
+  provider_search?: boolean;
   /** Thinking effort for every chat ('' = the model's default). */
   reasoning_effort?: string;
+  /** Who answers in a voice call ('' = the organization's default). */
+  voice_model?: string;
+  voice_name?: string;
+  /** How long to wait in a pause before answering: '' = normal, short, long. */
+  voice_pause?: string;
 }
 
 export const CHAT_SETTINGS_KEY = ['chat', 'settings'] as const;
@@ -150,9 +161,12 @@ export function ChatSettingsDrawer({
     setEff(effort);
     setError(null);
   }, [open, instructions, effort]);
+  // The saved text only: the settings are read again when a switch in this
+  // panel is used, and that must not undo what is being typed.
+  const savedMine = settings.data?.instructions;
   useEffect(() => {
-    if (open && settings.data) setMine(settings.data.instructions);
-  }, [open, settings.data]);
+    if (open && savedMine !== undefined) setMine(savedMine);
+  }, [open, savedMine]);
 
   async function save(): Promise<void> {
     setSaving(true);
@@ -310,7 +324,9 @@ export function ConversationMenu({
   useEffect(() => {
     if (!open) return;
     const close = (e: MouseEvent | KeyboardEvent) => {
-      if (e instanceof KeyboardEvent ? e.key === 'Escape' : !ref.current?.contains(e.target as Node)) setOpen(false);
+      if (e instanceof KeyboardEvent ? e.key !== 'Escape' : ref.current?.contains(e.target as Node)) return;
+      if (e instanceof KeyboardEvent) e.preventDefault(); // used here: it does not stop a reply too
+      setOpen(false);
     };
     document.addEventListener('mousedown', close);
     document.addEventListener('keydown', close);
@@ -374,7 +390,10 @@ export function RenameField({ initial, onDone }: { initial: string; onDone: (tit
       onBlur={() => onDone(v.trim() && v.trim() !== initial ? v.trim() : null)}
       onKeyDown={(e) => {
         if (e.key === 'Enter') onDone(v.trim() && v.trim() !== initial ? v.trim() : null);
-        if (e.key === 'Escape') onDone(null);
+        if (e.key === 'Escape') {
+          e.preventDefault();
+          onDone(null);
+        }
       }}
     />
   );

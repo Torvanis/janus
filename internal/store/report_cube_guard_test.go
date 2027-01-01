@@ -70,8 +70,9 @@ func TestReportCubeCardinalityGuard(t *testing.T) {
 	if got, want := strings.Join(cubeOverflowList(t, s), ";"), bh+" client_app;"+bh+" endpoint_path"; got != want {
 		t.Fatalf("overflow = %q, want %q", got, want)
 	}
+	// The gateway's own four apps are kept: reports tell runs by them.
 	var leaked, other int
-	if err := s.queryRow(ctx, `SELECT COUNT(*) FROM report_cube_hourly WHERE bucket = ? AND (endpoint_path <> ? OR client_app <> ?)`, bh, cubeOtherValue, cubeOtherValue).Scan(&leaked); err != nil {
+	if err := s.queryRow(ctx, `SELECT COUNT(*) FROM report_cube_hourly WHERE bucket = ? AND (endpoint_path <> ? OR (client_app <> ? AND NOT (`+runSQL("client_app")+`)))`, bh, cubeOtherValue, cubeOtherValue).Scan(&leaked); err != nil {
 		t.Fatal(err)
 	}
 	if err := s.queryRow(ctx, `SELECT COUNT(*) FROM report_cube_hourly WHERE bucket <> ? AND (endpoint_path = ? OR client_app = ?)`, bh, cubeOtherValue, cubeOtherValue).Scan(&other); err != nil {
@@ -180,7 +181,7 @@ func TestReportCubeCardinalityGuard(t *testing.T) {
 	}
 	gotBy, wantBy := map[string]int64{}, map[string]int64{}
 	for _, pt := range parts {
-		gotBy[pt.vals[0]] += pt.agg.n
+		gotBy[pt.vals[0]] += pt.agg.n + pt.agg.runs
 	}
 	for _, e := range events {
 		if !e.CreatedAt.Before(window[0]) && e.CreatedAt.Before(window[1]) {

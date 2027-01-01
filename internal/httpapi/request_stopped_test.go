@@ -203,7 +203,7 @@ func TestStoppedPoolRequestsDoNotFailTheMember(t *testing.T) {
 			"model": "qwen-pool", "messages": []map[string]string{{"role": "user", "content": "slow"}},
 		}, started)
 	}
-	h.server.pending.Wait()
+	h.server.pending.Wait(context.Background())
 	if total := engines[0].count() + engines[1].count(); total != n {
 		t.Fatalf("%d stopped requests reached the members %d times: a stop must not be retried", n, total)
 	}

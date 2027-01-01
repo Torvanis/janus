@@ -15,6 +15,7 @@ import (
 
 	"github.com/torvanis/janus/internal/adapter"
 	"github.com/torvanis/janus/internal/balancer"
+	"github.com/torvanis/janus/internal/quota"
 	"github.com/torvanis/janus/internal/store"
 	"github.com/torvanis/janus/internal/subscription"
 )
@@ -369,7 +370,12 @@ func TestRouterOverRouterQuotaMakesNoClassifierCall(t *testing.T) {
 		t.Fatalf("first: %d", rec.Code)
 	}
 	rig.h.waitForUsageEvents(1)
-	time.Sleep(150 * time.Millisecond)
+	// The count is kept for up to five seconds, and is brought up to date only
+	// after the usage event was written.
+	voiceWait(t, "the quota to be used up", func() bool {
+		d, err := rig.h.server.Quota.Check(context.Background(), quota.UserSubject(rig.h.user.ID, nil), "", rig.router.ID)
+		return err == nil && !d.Allowed
+	})
 	rig.decider.reset()
 	if rec := rig.chat(t, "Review this other contract", nil); rec.Code != http.StatusTooManyRequests {
 		t.Fatalf("router quota: %d", rec.Code)

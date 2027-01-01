@@ -1,6 +1,7 @@
 package secgw
 
 import (
+	"bytes"
 	"context"
 	"crypto/hmac"
 	"crypto/sha256"
@@ -10,6 +11,7 @@ import (
 	lru "github.com/hashicorp/golang-lru/v2"
 	"github.com/torvanis/janus/internal/secgw/jsontext"
 	"log/slog"
+	"slices"
 	"strings"
 	"time"
 	"unicode/utf8"
@@ -23,9 +25,12 @@ import (
 // checks against requests and responses. It is rebuilt whenever the
 // snapshot changes (the config-cache cadence) and is safe for concurrent use.
 type Engine struct {
-	snap     *store.SecgwSnapshot
-	secrets  *detect.SecretsDetector
-	pii      *detect.PIIDetector
+	snap *store.SecgwSnapshot
+	// secrets and pii are compiled once per distinct set of options (extra
+	// rules, nine-digit SSNs), so one policy's options never reach the
+	// traffic of another.
+	secrets  map[string]*detect.SecretsDetector
+	pii      map[bool]*detect.PIIDetector
 	terms    *detect.TermsDetector
 	classify classify.Resolver
 	logger   *slog.Logger
@@ -60,9 +65,17 @@ type Violation struct {
 	Direction      string
 	Action         string
 	Offset, Length int
-	Text           string
-	Replacement    string
-	MessageIndex   int
+	// Until is where the text ends that the match needed, when that is
+	// behind it (the label after a provider number); 0 otherwise.
+	Until       int
+	Text        string
+	Replacement string
+	// Mode is the mode of the policy it is attributed to: the strictest one
+	// that looks for it.
+	Mode string
+	// beside are the rules in RuleID that no policy asked for.
+	beside       []string
+	MessageIndex int
 	// Record is false for a hit in a message the client is REPLAYING
 	// (everything before the final user turn). Chat clients resend the
 	// whole history every turn, so a term in turn 1 is matched again on
@@ -75,6 +88,9 @@ type Violation struct {
 	ClassifierScore float64
 	ClassifierModel string
 }
+
+// End is how far the text had to go for the match to be found.
+func (v Violation) End() int { return max(v.Offset+v.Length, v.Until) }
 
 // MatchHashPrefix marks a keyed match hash. Rows written before the hash
 // was keyed carry a bare SHA-256 and do not link to these.
@@ -131,9 +147,35 @@ func (v Violation) ToStore(cfg store.SecgwCaptureConfig, encrypt func(string) (s
 	return out
 }
 
-// NewEngine compiles detectors for every check kind any policy in the
-// snapshot references. Options are the union across policies: a
-// policy-specific subset is applied at scan time.
+// secretsOptions and piiOptions are the options of the two checks that
+// change what their detector looks for, and those applied to what it found.
+type secretsOptions struct {
+	DisableRules   []string `json:"disable_rules"`
+	ExtraRulesTOML string   `json:"extra_rules_toml"`
+}
+
+type termsOptions struct {
+	TermListIDs []string `json:"term_list_ids"`
+}
+
+type piiOptions struct {
+	AllowBareSSN bool     `json:"allow_bare_ssn"`
+	Classes      []string `json:"classes"`
+}
+
+// readOptions decodes a check's options; missing or unreadable ones are the
+// defaults.
+func readOptions[T any](c store.SecgwCheck) (o T) {
+	if len(c.Options) > 0 && json.Unmarshal(c.Options, &o) != nil {
+		var none T
+		return none
+	}
+	return o
+}
+
+// NewEngine compiles detectors for every check an enabled, bound policy of
+// the snapshot switches on. A policy that is switched off or not bound
+// anywhere affects nothing.
 func NewEngine(snap *store.SecgwSnapshot, resolver classify.Resolver, logger *slog.Logger) (*Engine, error) {
 	if logger == nil {
 		logger = slog.Default()
@@ -142,14 +184,17 @@ func NewEngine(snap *store.SecgwSnapshot, resolver classify.Resolver, logger *sl
 	if err != nil {
 		return nil, fmt.Errorf("verdict cache: %w", err)
 	}
-	e := &Engine{snap: snap, classify: resolver, logger: logger, verdictCache: cache}
+	e := &Engine{snap: snap, classify: resolver, logger: logger, verdictCache: cache,
+		secrets: map[string]*detect.SecretsDetector{}, pii: map[bool]*detect.PIIDetector{}}
 	if snap.Empty() {
 		return e, nil
 	}
 	needs := map[store.SecgwCheckKind]bool{}
-	var secretsOpts detect.SecretsOptions
-	piiOpts := detect.PIIOptions{}
-	for _, p := range snap.Policies {
+	for _, b := range snap.Bindings {
+		p := snap.Policies[b.PolicyID]
+		if p == nil || !p.Enabled {
+			continue
+		}
 		for _, c := range p.Checks {
 			if !c.Enabled {
 				continue
@@ -157,35 +202,24 @@ func NewEngine(snap *store.SecgwSnapshot, resolver classify.Resolver, logger *sl
 			needs[c.Kind] = true
 			switch c.Kind {
 			case store.SecgwCheckSecrets:
-				var o struct {
-					DisableRules   []string `json:"disable_rules"`
-					ExtraRulesTOML string   `json:"extra_rules_toml"`
-				}
-				_ = json.Unmarshal(c.Options, &o)
-				secretsOpts.DisableRules = append(secretsOpts.DisableRules, o.DisableRules...)
-				if o.ExtraRulesTOML != "" {
-					secretsOpts.ExtraRulesTOML += "\n" + o.ExtraRulesTOML
+				extra := readOptions[secretsOptions](c).ExtraRulesTOML
+				if e.secrets[extra] == nil {
+					// Disabled rules are left out at scan time.
+					d, err := detect.NewSecretsDetector(detect.SecretsOptions{ExtraRulesTOML: extra})
+					if err != nil {
+						return nil, fmt.Errorf("secrets detector: %w", err)
+					}
+					e.secrets[extra] = d
+					e.maxSpan = max(e.maxSpan, d.MaxSpan())
 				}
 			case store.SecgwCheckPII:
-				var o struct {
-					AllowBareSSN bool `json:"allow_bare_ssn"`
+				bare := readOptions[piiOptions](c).AllowBareSSN
+				if e.pii[bare] == nil {
+					e.pii[bare] = detect.NewPIIDetector(detect.PIIOptions{AllowBareSSN: bare})
+					e.maxSpan = max(e.maxSpan, e.pii[bare].MaxSpan())
 				}
-				_ = json.Unmarshal(c.Options, &o)
-				piiOpts.AllowBareSSN = piiOpts.AllowBareSSN || o.AllowBareSSN
 			}
 		}
-	}
-	if needs[store.SecgwCheckSecrets] {
-		// Disable rules are policy-scoped at scan time; the compiled
-		// detector carries the union of extra rules only.
-		if e.secrets, err = detect.NewSecretsDetector(detect.SecretsOptions{ExtraRulesTOML: secretsOpts.ExtraRulesTOML}); err != nil {
-			return nil, fmt.Errorf("secrets detector: %w", err)
-		}
-		e.maxSpan = max(e.maxSpan, e.secrets.MaxSpan())
-	}
-	if needs[store.SecgwCheckPII] {
-		e.pii = detect.NewPIIDetector(piiOpts)
-		e.maxSpan = max(e.maxSpan, e.pii.MaxSpan())
 	}
 	if needs[store.SecgwCheckTerms] && len(snap.TermLists) > 0 {
 		lists := make([]detect.TermList, 0, len(snap.TermLists))
@@ -212,77 +246,144 @@ func (e *Engine) MaxSpan() int { return e.maxSpan }
 func (e *Engine) Resolve(sub Subject) *Effective { return Resolve(e.snap, sub) }
 
 // scanText runs the deterministic detectors named by eff over one text in
-// the given direction. It never runs classifiers.
-func (e *Engine) scanText(eff *Effective, direction, text string) []Violation {
+// the given direction. It never runs classifiers. around is what stands
+// before and after the text where it came from.
+func (e *Engine) scanText(eff *Effective, direction, text string, around detect.Around) []Violation {
+	return e.scanNew(eff, direction, text, 0, around)
+}
+
+// scanNew is scanText for a text that was scanned before up to from. Each
+// check begins as far before that as its own longest match, and a little
+// more, so that it sees what stands before a match and does not take the cut
+// for the start of a word.
+//
+// Where policies are combined, each match belongs to the strictest one that
+// looks for it.
+func (e *Engine) scanNew(eff *Effective, direction, full string, from int, around detect.Around) []Violation {
 	var out []Violation
-	add := func(check ResolvedCheck, ms []detect.Match) {
-		for _, m := range ms {
-			out = append(out, Violation{Kind: check.Kind, RuleID: m.RuleID, Severity: string(m.Severity), Direction: direction,
-				Offset: m.Offset, Length: m.Length, Text: m.Text, Replacement: m.Replacement,
-				PolicyID: check.PolicyID, BindingID: check.BindingID})
+	add := func(check ResolvedCheck, at int, find func(ResolvedCheck) []detect.Match) {
+		parts, first := check.Each(), len(out)
+		var seen map[detect.Match]bool
+		if len(parts) > 1 {
+			seen = map[detect.Match]bool{}
+		}
+		for _, p := range parts {
+			for _, m := range find(p) {
+				if seen != nil {
+					if seen[m] {
+						continue
+					}
+					seen[m] = true
+				}
+				v := Violation{Kind: p.Kind, RuleID: m.RuleID, Severity: string(m.Severity), Direction: direction, Mode: p.Mode,
+					Offset: at + m.Offset, Length: m.Length, Text: m.Text, Replacement: m.Replacement,
+					PolicyID: p.PolicyID, BindingID: p.BindingID}
+				if m.Until > 0 {
+					v.Until = at + m.Until
+				}
+				out = append(out, v)
+			}
+		}
+		if seen != nil {
+			slices.SortStableFunc(out[first:], func(a, b Violation) int { return a.Offset - b.Offset })
 		}
 	}
-	if c, ok := eff.Has(store.SecgwCheckSecrets, direction); ok && e.secrets != nil {
-		ms := e.secrets.Detect(text)
-		if len(c.Options) > 0 {
-			var o struct {
-				DisableRules []string `json:"disable_rules"`
+	if c, ok := eff.Has(store.SecgwCheckSecrets, direction); ok {
+		at := scanStart(full, from, e.maxSpan)
+		found := map[string][]detect.Match{}
+		add(c, at, func(p ResolvedCheck) []detect.Match {
+			o := readOptions[secretsOptions](p.SecgwCheck)
+			d := e.secrets[o.ExtraRulesTOML]
+			if d == nil {
+				return nil
 			}
-			if json.Unmarshal(c.Options, &o) == nil && len(o.DisableRules) > 0 {
-				ms = filterRules(ms, o.DisableRules)
+			ms, done := found[o.ExtraRulesTOML]
+			if !done {
+				ms = d.Detect(full[at:])
+				found[o.ExtraRulesTOML] = ms
 			}
-		}
-		add(c, ms)
+			return filterRules(ms, o.DisableRules)
+		})
 	}
-	if c, ok := eff.Has(store.SecgwCheckPII, direction); ok && e.pii != nil {
-		ms := e.pii.Detect(text)
-		if len(c.Options) > 0 {
-			var o struct {
-				Classes []string `json:"classes"`
-			}
-			if json.Unmarshal(c.Options, &o) == nil && len(o.Classes) > 0 {
-				ms = keepRules(ms, o.Classes)
+	if c, ok := eff.Has(store.SecgwCheckPII, direction); ok {
+		span := 0
+		for _, p := range c.Each() {
+			if d := e.pii[readOptions[piiOptions](p.SecgwCheck).AllowBareSSN]; d != nil {
+				span = max(span, d.MaxSpan())
 			}
 		}
-		add(c, ms)
+		// Not from the middle of a row of numbers: where it begins
+		// decides which of them are read together.
+		at := scanStart(full, from, span)
+		for least := scanStart(full, from, e.maxSpan); at > least && inNumbers(full[at-1]); {
+			at--
+		}
+		if at > 0 {
+			around.Before = full[:at]
+		}
+		found := map[bool][]detect.Match{}
+		add(c, at, func(p ResolvedCheck) []detect.Match {
+			o := readOptions[piiOptions](p.SecgwCheck)
+			d := e.pii[o.AllowBareSSN]
+			if d == nil {
+				return nil
+			}
+			ms, done := found[o.AllowBareSSN]
+			if !done {
+				ms = d.DetectIn(full[at:], around)
+				found[o.AllowBareSSN] = ms
+			}
+			return keepRules(ms, o.Classes)
+		})
 	}
 	if c, ok := eff.Has(store.SecgwCheckTerms, direction); ok && e.terms != nil {
-		ms := e.terms.Detect(text)
-		if len(c.Options) > 0 {
-			var o struct {
-				TermListIDs []string `json:"term_list_ids"`
-			}
-			if json.Unmarshal(c.Options, &o) == nil && len(o.TermListIDs) > 0 {
-				ms = keepRules(ms, o.TermListIDs)
-			}
+		span := e.maxSpan
+		if n, ok := e.terms.LookBack(); ok {
+			span = min(span, n)
 		}
-		add(c, ms)
+		at := scanStart(full, from, span)
+		ms := e.terms.Detect(full[at:])
+		add(c, at, func(p ResolvedCheck) []detect.Match {
+			return keepRules(ms, readOptions[termsOptions](p.SecgwCheck).TermListIDs)
+		})
 	}
 	return out
 }
 
-func filterRules(ms []detect.Match, drop []string) []detect.Match {
-	set := map[string]bool{}
-	for _, d := range drop {
-		set[d] = true
+// scanStart is where a check whose longest match is span begins to read text
+// that was scanned up to from: at a character, never inside one.
+func scanStart(text string, from, span int) int {
+	at := max(0, from-span-utf8.UTFMax)
+	for at > 0 && !utf8.RuneStart(text[at]) {
+		at--
 	}
-	out := ms[:0]
+	return at
+}
+
+func inNumbers(c byte) bool { return c >= '0' && c <= '9' || c == ' ' || c == '-' }
+
+// filterRules leaves out the matches of the rules in drop.
+func filterRules(ms []detect.Match, drop []string) []detect.Match {
+	if len(drop) == 0 || len(ms) == 0 {
+		return ms
+	}
+	out := make([]detect.Match, 0, len(ms))
 	for _, m := range ms {
-		if !set[m.RuleID] {
+		if !slices.Contains(drop, m.RuleID) {
 			out = append(out, m)
 		}
 	}
 	return out
 }
 
+// keepRules leaves only the matches of the rules in keep; none named is all.
 func keepRules(ms []detect.Match, keep []string) []detect.Match {
-	set := map[string]bool{}
-	for _, k := range keep {
-		set[k] = true
+	if len(keep) == 0 || len(ms) == 0 {
+		return ms
 	}
-	out := ms[:0]
+	out := make([]detect.Match, 0, len(ms))
 	for _, m := range ms {
-		if set[m.RuleID] {
+		if slices.Contains(keep, m.RuleID) {
 			out = append(out, m)
 		}
 	}
@@ -290,17 +391,17 @@ func keepRules(ms []detect.Match, keep []string) []detect.Match {
 }
 
 // ScanCached memoises scanText per (role, content, direction, policy set).
-func (e *Engine) scanCached(eff *Effective, direction, role, text string) []Violation {
-	key := cacheKey(eff, direction, role, text)
+func (e *Engine) scanCached(eff *Effective, direction, role, text string, around detect.Around) []Violation {
+	key := cacheKey(eff, direction, role, text, around)
 	if v, ok := e.verdictCache.Get(key); ok {
 		return cloneViolations(v)
 	}
-	vs := e.scanText(eff, direction, text)
+	vs := e.scanText(eff, direction, text, around)
 	e.verdictCache.Add(key, cloneViolations(vs))
 	return vs
 }
 
-func cacheKey(eff *Effective, direction, role, text string) string {
+func cacheKey(eff *Effective, direction, role, text string, around detect.Around) string {
 	h := sha256.New()
 	h.Write([]byte(direction))
 	h.Write([]byte{0})
@@ -309,13 +410,23 @@ func cacheKey(eff *Effective, direction, role, text string) string {
 	// The policy identity matters: the same text under a different check
 	// set yields a different verdict.
 	for _, k := range store.SecgwCheckKinds() {
-		if c, ok := eff.Checks[k]; ok {
-			h.Write([]byte(c.PolicyID))
-			h.Write([]byte(c.Mode))
-			h.Write(c.Options)
+		if check, ok := eff.Checks[k]; ok {
+			for _, c := range check.Each() {
+				h.Write([]byte(c.PolicyID))
+				h.Write([]byte(c.Mode))
+				h.Write([]byte{0})
+				h.Write([]byte(c.Direction))
+				h.Write([]byte{0})
+				h.Write(c.Options)
+				h.Write([]byte{0})
+			}
 		}
 		h.Write([]byte{0})
 	}
+	h.Write([]byte(around.Before))
+	h.Write([]byte{0})
+	h.Write([]byte(around.After))
+	h.Write([]byte{0})
 	h.Write([]byte(text))
 	return hex.EncodeToString(h.Sum(nil))
 }
@@ -339,19 +450,24 @@ type Message struct {
 	// Tool marks tool output (role "tool"/"function"): what a tool fed
 	// the model, not what the person wrote.
 	Tool bool
-	// contentPath is how to write a redacted string back: "string" when
-	// content was a plain string, "parts" when it was a content array.
-	contentPath string
-	// ref is the document value this text was read from, for text found
-	// outside the chat messages (see readRequest).
-	ref *jsontext.Text
+	// refs are the document values Text is made of, in order (none when the
+	// body is not JSON). key is the place of a fixed text.
+	refs []*jsontext.Text
+	key  *jsontext.Text
 	// outside marks text that is not part of a conversation turn.
 	outside bool
+	// fixed marks text no redaction can be written to (a key): where one
+	// would be, the request is stopped. unjudged text is not anyone's words
+	// (a key, a number), so only the pattern checks read it.
+	fixed, unjudged bool
 }
 
 // Request is a downstream call awaiting inspection.
 type Request struct {
-	Body           []byte
+	Body []byte
+	// ContentType is the request's Content-Type. It names the boundary of a
+	// form; without it the form's first line is taken for it.
+	ContentType    string
 	IsServiceToken bool
 	Subject        Subject
 	// Extra is another feature's questions that may share a decision-model
@@ -407,6 +523,12 @@ type Decision struct {
 	// request is blocked because the judge was unavailable, not because
 	// anything matched. Distinguishable in the audit trail.
 	ClassifierFailed bool
+	// RepeatedKey is set on a request that was refused because one of its
+	// objects has this key twice (see jsontext.Doc.Repeated).
+	RepeatedKey string
+	// Tokens is set on a request that was refused because its text was sent
+	// as token numbers, which no check can read.
+	Tokens bool
 	// Model is what the model-backed checks cost this request.
 	Model ModelStats
 }
@@ -421,32 +543,79 @@ func (e *Engine) Ingress(ctx context.Context, eff *Effective, req Request) (Deci
 
 	// 1. shape — cheapest, no text scan.
 	if c, ok := eff.Has(store.SecgwCheckShape, direction); ok {
-		var lim detect.ShapeLimits
-		_ = json.Unmarshal(c.Options, &shapeOptions{&lim})
-		for _, m := range detect.CheckShape(detect.ShapeInput{Body: req.Body, IsServiceToken: req.IsServiceToken}, lim) {
-			dec.Violations = append(dec.Violations, Violation{Kind: c.Kind, RuleID: m.RuleID, Severity: string(m.Severity), Record: true,
-				Direction: direction, Text: m.Text, PolicyID: c.PolicyID, BindingID: c.BindingID, MessageIndex: -1})
+		seen, stop := map[string]bool{}, false
+		for _, p := range c.Each() {
+			var lim detect.ShapeLimits
+			_ = json.Unmarshal(p.Options, &shapeOptions{&lim})
+			for _, m := range detect.CheckShape(detect.ShapeInput{Body: req.Body, IsServiceToken: req.IsServiceToken}, lim) {
+				if seen[m.RuleID] {
+					continue // over the limit of a stricter policy already
+				}
+				seen[m.RuleID] = true
+				v := Violation{Kind: p.Kind, RuleID: m.RuleID, Severity: string(m.Severity), Record: true, Mode: p.Mode, Action: store.SecgwActionObserved,
+					Direction: direction, Text: m.Text, PolicyID: p.PolicyID, BindingID: p.BindingID, MessageIndex: -1}
+				if p.Mode == store.SecgwModeBlock {
+					v.Action, stop = store.SecgwActionBlocked, true
+				}
+				dec.Violations = append(dec.Violations, v)
+			}
 		}
-		if len(dec.Violations) > 0 && c.Mode == store.SecgwModeBlock {
+		if stop {
 			return e.block(dec, c.Kind), nil
 		}
 	}
 
 	// 2. deterministic text checks, per message.
 	// Every string of the body is read, whatever its layout (readRequest).
-	read := readRequest(req.Body)
+	read := readBody(req.Body, req.ContentType)
+	if key := read.repeatedKey(); key != "" {
+		// Every copy is read below, but which one the provider reads is
+		// unknown: the limits above may have counted the other one, and a
+		// redaction could leave it in place.
+		if c, stop := eff.refusesUnclear(direction); c.Kind != "" {
+			v := Violation{Kind: store.SecgwCheckShape, RuleID: RuleRepeatedKey, Mode: c.Mode, Severity: string(detect.SeverityMedium), Record: true,
+				Direction: direction, Action: store.SecgwActionObserved, PolicyID: c.PolicyID, BindingID: c.BindingID, MessageIndex: -1}
+			if stop {
+				v.Action = store.SecgwActionBlocked
+			}
+			dec.Violations = append(dec.Violations, v)
+			if stop {
+				dec.RepeatedKey = key
+				return e.block(dec, store.SecgwCheckShape), nil
+			}
+		}
+	}
+	if read.doc != nil && read.doc.Tokens != "" {
+		if c, stop := eff.refusesUnread(direction); c.Kind != "" {
+			v := Violation{Kind: c.Kind, RuleID: RuleTokenNumbers, Mode: c.Mode, Severity: string(detect.SeverityMedium), Record: true,
+				Direction: direction, Action: store.SecgwActionObserved, PolicyID: c.PolicyID, BindingID: c.BindingID, MessageIndex: -1}
+			if stop {
+				v.Action = store.SecgwActionBlocked
+			}
+			dec.Violations = append(dec.Violations, v)
+			if stop {
+				dec.Tokens = true
+				return e.block(dec, c.Kind), nil
+			}
+		}
+	}
 	msgs := read.msgs
 	var blockKind store.SecgwCheckKind
 	redacted := false
 	newFrom := newTurnStart(msgs)
 	for i := range msgs {
 		var vs []Violation
-		if msgs[i].ref != nil && len(msgs[i].Text) < uncachedBelow {
+		text, locate := msgs[i].plain()
+		around := msgs[i].around(read.doc)
+		if read.doc != nil && i >= read.chat && len(text) < uncachedBelow {
 			// A document has many short values (names, enum values); they
 			// cost nothing to scan and would crowd the verdict cache.
-			vs = e.scanText(eff, direction, msgs[i].Text)
+			vs = e.scanText(eff, direction, text, around)
 		} else {
-			vs = e.scanCached(eff, direction, msgs[i].Role, msgs[i].Text)
+			vs = e.scanCached(eff, direction, msgs[i].Role, text, around)
+		}
+		if locate != nil {
+			locate(vs)
 		}
 		if req.ClientAccountContext && i < read.chat && msgs[i].Role == "user" && !msgs[i].Tool {
 			// The client's own declaration of its signed-in account,
@@ -468,14 +637,13 @@ func (e *Engine) Ingress(ctx context.Context, eff *Effective, req Request) (Deci
 				// person wrote: say so on the record.
 				vs[j].Direction = store.SecgwDirectionToolOutput
 			}
-			c := eff.Checks[vs[j].Kind]
-			switch c.Mode {
-			case store.SecgwModeBlock:
+			switch mode := vs[j].Mode; {
+			case mode == store.SecgwModeBlock, msgs[i].fixed && mode == store.SecgwModeRedact:
 				vs[j].Action = store.SecgwActionBlocked
 				if blockKind == "" {
 					blockKind = vs[j].Kind
 				}
-			case store.SecgwModeRedact:
+			case mode == store.SecgwModeRedact:
 				vs[j].Action = store.SecgwActionRedacted
 				spans = append(spans, detect.Match{Offset: vs[j].Offset, Length: vs[j].Length, RuleID: vs[j].RuleID, Replacement: vs[j].Replacement})
 			default:
@@ -484,7 +652,7 @@ func (e *Engine) Ingress(ctx context.Context, eff *Effective, req Request) (Deci
 		}
 		dec.Violations = append(dec.Violations, vs...)
 		if len(spans) > 0 && blockKind == "" {
-			msgs[i].Text = detect.Redact(msgs[i].Text, spans)
+			msgs[i].redact(read.doc, spans)
 			dec.Redactions += len(spans)
 			redacted = true
 		}
@@ -519,20 +687,19 @@ func (e *Engine) Ingress(ctx context.Context, eff *Effective, req Request) (Deci
 		}
 		// Fail-closed applies to blocking checks only: an observe-mode
 		// check never blocks, whatever its fail setting says.
-		if inj.failed && FailsClosed(c) {
+		if inj.stop {
 			dec.ClassifierFailed = true
 			return e.block(dec, c.Kind), nil
 		}
-		vs := inj.vs
+		vs, stop := inj.vs, false
 		for j := range vs {
-			if c.Mode == store.SecgwModeBlock {
-				vs[j].Action = store.SecgwActionBlocked
-			} else {
-				vs[j].Action = store.SecgwActionObserved
+			vs[j].Action = store.SecgwActionObserved
+			if vs[j].Mode == store.SecgwModeBlock {
+				vs[j].Action, stop = store.SecgwActionBlocked, true
 			}
 		}
 		dec.Violations = append(dec.Violations, vs...)
-		if len(vs) > 0 && c.Mode == store.SecgwModeBlock {
+		if stop {
 			return e.block(dec, c.Kind), nil
 		}
 	}
@@ -541,7 +708,7 @@ func (e *Engine) Ingress(ctx context.Context, eff *Effective, req Request) (Deci
 		if safe.err != nil {
 			e.logger.WarnContext(ctx, "secgw: content guard call failed", "error", safe.err.Error(), "model", c.ClassifierModelID, "fail", c.Fail)
 		}
-		if safe.failed && FailsClosed(c) {
+		if safe.stop {
 			dec.ClassifierFailed = true
 			return e.block(dec, c.Kind), nil
 		}
@@ -582,9 +749,52 @@ func (e *Engine) Ingress(ctx context.Context, eff *Effective, req Request) (Deci
 // FailsClosed reports whether a check's classifier failure blocks the
 // request: only a blocking check set to fail closed. An observe-mode check
 // only reports, so it must never block, even when its stored fail stance
-// is "closed" (the default written for every model-backed check).
+// is "closed" (the default written for every model-backed check). Of combined
+// policies, one that says both is enough.
 func FailsClosed(c ResolvedCheck) bool {
-	return c.Mode == store.SecgwModeBlock && c.Fail == store.SecgwFailClosed
+	return slices.ContainsFunc(c.Each(), func(p ResolvedCheck) bool {
+		return p.Mode == store.SecgwModeBlock && p.Fail == store.SecgwFailClosed
+	})
+}
+
+// RuleRepeatedKey is the rule id of a request that has a key twice.
+const RuleRepeatedKey = "repeated_key"
+
+// RuleTokenNumbers is the rule id of a request whose text is token numbers.
+const RuleTokenNumbers = "token_numbers"
+
+// refusesUnclear is the check that speaks for a request whose content cannot
+// be known for sure, and whether it stops it: one that blocks or redacts
+// does; checks that only observe never stop anything.
+func (e *Effective) refusesUnclear(direction string) (check ResolvedCheck, stop bool) {
+	for _, kind := range store.SecgwCheckKinds() {
+		c, ok := e.Has(kind, direction)
+		if !ok {
+			continue
+		}
+		if c.Mode == store.SecgwModeBlock || c.Mode == store.SecgwModeRedact {
+			return c, true
+		}
+		if check.Kind == "" {
+			check = c
+		}
+	}
+	return check, false
+}
+
+// refusesUnread is the check that speaks for text no check can read, and
+// whether it stops the request: one that reads text and blocks or redacts.
+func (e *Effective) refusesUnread(direction string) (check ResolvedCheck, stop bool) {
+	for _, kind := range []store.SecgwCheckKind{store.SecgwCheckSecrets, store.SecgwCheckPII, store.SecgwCheckTerms, store.SecgwCheckPromptInjection, store.SecgwCheckContentSafety} {
+		c, ok := e.Has(kind, direction)
+		if ok && c.Mode != store.SecgwModeObserve {
+			return c, true
+		}
+		if ok && check.Kind == "" {
+			check = c
+		}
+	}
+	return check, false
 }
 
 func (e *Engine) block(dec Decision, kind store.SecgwCheckKind) Decision {
@@ -624,14 +834,10 @@ func (e *Engine) classifyInjection(ctx context.Context, c ResolvedCheck, msgs []
 	opts := classify.InjectionOptions{Threshold: 0.9, ChunkChars: 1500, OverlapChars: 200, Timeout: 250 * time.Millisecond}
 	if len(c.Options) > 0 {
 		var o struct {
-			Threshold  float64 `json:"threshold"`
-			ChunkChars int     `json:"chunk_chars"`
-			TimeoutMs  int     `json:"timeout_ms"`
+			ChunkChars int `json:"chunk_chars"`
+			TimeoutMs  int `json:"timeout_ms"`
 		}
 		if json.Unmarshal(c.Options, &o) == nil {
-			if o.Threshold > 0 {
-				opts.Threshold = o.Threshold
-			}
 			if o.ChunkChars > 0 {
 				opts.ChunkChars = o.ChunkChars
 			}
@@ -678,11 +884,12 @@ func (e *Engine) classifyInjection(ctx context.Context, c ResolvedCheck, msgs []
 		}
 	}
 	for mi, s := range best {
-		if s.Score < opts.Threshold {
+		p, over := c.reachedBy(s.Score, opts.Threshold)
+		if !over {
 			continue
 		}
-		vs = append(vs, Violation{Kind: c.Kind, RuleID: s.Label, Severity: string(detect.SeverityHigh), Direction: ingressDirection(msgs[mi]),
-			MessageIndex: msgs[mi].Index, Text: msgs[mi].Text, Length: len(msgs[mi].Text), PolicyID: c.PolicyID, BindingID: c.BindingID,
+		vs = append(vs, Violation{Kind: c.Kind, RuleID: s.Label, Mode: p.Mode, Severity: string(detect.SeverityHigh), Direction: ingressDirection(msgs[mi]),
+			MessageIndex: msgs[mi].Index, Text: msgs[mi].Text, Length: len(msgs[mi].Text), PolicyID: p.PolicyID, BindingID: p.BindingID,
 			Record:          msgs[mi].Index >= newTurnStart(msgs),
 			ClassifierScore: s.Score, ClassifierModel: c.ClassifierModelID})
 	}
@@ -706,14 +913,7 @@ func (e *Engine) judgeContentSafety(ctx context.Context, c ResolvedCheck, direct
 	if e.classify == nil {
 		return nil, true, fmt.Errorf("no classifier resolver configured")
 	}
-	var opts ContentSafetyOptions
-	if len(c.Options) > 0 {
-		_ = json.Unmarshal(c.Options, &opts)
-	}
-	timeout := 5 * time.Second
-	if opts.TimeoutMs > 0 {
-		timeout = time.Duration(opts.TimeoutMs) * time.Millisecond
-	}
+	timeout := safetyTimeout(c)
 	cl, err := e.classify.For(ctx, c.ClassifierModelID)
 	if err != nil {
 		return nil, true, err
@@ -745,20 +945,13 @@ func (e *Engine) judgeContentSafety(ctx context.Context, c ResolvedCheck, direct
 	if v.Safe {
 		return nil, false, nil
 	}
-	action := store.SecgwActionObserved
-	if direction == store.SecgwDirectionIngress && c.Mode == store.SecgwModeBlock && opts.Enforces(v.Categories) {
-		action = store.SecgwActionBlocked
-	}
-	// One violation per verdict, RuleID = the category list ("S9,S2") so
-	// the violations page can render each code as a chip. Always recorded:
-	// the guard judges the NEW turn (the last message), never a replayed
-	// one, so the replay de-duplication that applies to span matches does
-	// not apply here.
-	return []Violation{{
-		Kind: c.Kind, RuleID: strings.Join(v.Categories, ","), Severity: string(detect.SeverityHigh), Direction: direction,
-		Action: action, MessageIndex: msgs[last].Index, Text: msgs[last].Text, Length: len(msgs[last].Text), Record: true,
-		PolicyID: c.PolicyID, BindingID: c.BindingID, ClassifierScore: 1, ClassifierModel: c.ClassifierModelID,
-	}}, false, nil
+	// Always recorded: the guard judges the NEW turn (the last message),
+	// never a replayed one, so the replay de-duplication that applies to
+	// span matches does not apply here.
+	return harmViolations(c, direction, v.Categories, Violation{
+		Direction: direction, MessageIndex: msgs[last].Index, Text: msgs[last].Text, Length: len(msgs[last].Text),
+		ClassifierScore: 1, ClassifierModel: c.ClassifierModelID,
+	}), false, nil
 }
 
 // EgressContentSafety judges a buffered response in the context of the
@@ -791,60 +984,81 @@ func (e *Engine) EgressContentSafety(ctx context.Context, eff *Effective, reqBod
 		}
 	}
 	msgs = append(msgs, Message{Index: next, Role: "assistant", Text: answer})
+	var vs []Violation
+	for _, m := range c.ModelChecks() {
+		vs = append(vs, e.judgeReply(ctx, m, msgs)...)
+	}
+	return strictestPerItem(vs)
+}
+
+// judgeReply asks one content-safety check about the last message, a reply.
+func (e *Engine) judgeReply(ctx context.Context, c ResolvedCheck, msgs []Message) []Violation {
+	failed := func(err error) {
+		e.logger.WarnContext(ctx, "secgw: egress content guard call failed", "error", err.Error(), "model", c.ClassifierModelID)
+	}
+	categories := contentSafetyOptions(c).usesCategories()
 	if e.classify != nil {
 		// A decision model is asked the harm question about the reply;
 		// a generative guard judges the conversation (below).
 		if cl, err := e.classify.For(ctx, c.ClassifierModelID); err == nil {
 			if d, ok := cl.(decisionClassifier); ok && d.IsDecision() {
-				if len(msgs) == 0 || msgs[len(msgs)-1].Role != "assistant" {
-					return nil // no answer text to judge
+				var out []Violation
+				for _, p := range c.byCoverage(true) {
+					ask := e.egressSafetyFromDecision
+					if categories {
+						ask = e.egressCategoriesFromDecision
+					}
+					vs, err := ask(ctx, p, d, msgs, safetyTimeout(c))
+					if err != nil {
+						failed(err)
+					}
+					out = append(out, vs...)
 				}
-				var vs []Violation
-				var err error
-				if o := contentSafetyOptions(c); o.usesCategories() {
-					vs, err = e.egressCategoriesFromDecision(ctx, c, d, msgs, o)
-				} else {
-					vs, err = e.egressSafetyFromDecision(ctx, c, d, msgs)
-				}
-				if err != nil {
-					e.logger.WarnContext(ctx, "secgw: egress content guard call failed", "error", err.Error(), "model", c.ClassifierModelID)
-				}
-				return vs
+				return out
 			}
 		}
 	}
-	if contentSafetyOptions(c).usesCategories() {
+	if categories {
 		// Security categories are asked of decision models only; the
 		// policy API refuses anything else, so this is a model whose role
 		// changed after the policy was saved.
-		e.logger.WarnContext(ctx, "secgw: egress content guard call failed", "error", errCategoriesNeedDecision.Error(), "model", c.ClassifierModelID)
+		failed(errCategoriesNeedDecision)
 		return nil
 	}
 	vs, _, err := e.judgeContentSafety(ctx, c, store.SecgwDirectionEgress, msgs)
 	if err != nil {
-		e.logger.WarnContext(ctx, "secgw: egress content guard call failed", "error", err.Error(), "model", c.ClassifierModelID)
+		failed(err)
 	}
 	return vs
 }
 
 // ScanEgressText runs the deterministic egress detectors over the tail of a
-// streaming channel's accumulated text, from offset `from` (which the
-// hold-back buffer has already stepped back by the overlap). Offsets in
-// the returned violations are into the full text.
+// streaming channel's accumulated text. from is where the text not scanned
+// before begins; each check looks back from there as far as it needs, so a
+// match that lies wholly before it (End) can be returned again. Offsets in the
+// returned violations are into the full text.
 func (e *Engine) ScanEgressText(eff *Effective, full string, from int) []Violation {
-	if from < 0 {
-		from = 0
+	return e.ScanTextFrom(eff, store.SecgwDirectionEgress, full, from)
+}
+
+// ScanEgressValue is ScanEgressText for one value of a streamed frame, with
+// what stands around it there.
+func (e *Engine) ScanEgressValue(eff *Effective, value, before, after string) []Violation {
+	vs := e.scanText(eff, store.SecgwDirectionEgress, value, detect.Around{Before: before, After: after})
+	for i := range vs {
+		vs[i].Record = true
 	}
+	return vs
+}
+
+// ScanTextFrom is ScanEgressText for either direction: what someone says on
+// a voice call arrives in pieces too.
+func (e *Engine) ScanTextFrom(eff *Effective, direction, full string, from int) []Violation {
 	if from > len(full) {
 		return nil
 	}
-	// Step back to a rune boundary so a multi-byte character is never split.
-	for from > 0 && from < len(full) && !utf8.RuneStart(full[from]) {
-		from--
-	}
-	vs := e.scanText(eff, store.SecgwDirectionEgress, full[from:])
+	vs := e.scanNew(eff, direction, full, from, detect.Around{})
 	for i := range vs {
-		vs[i].Offset += from
 		vs[i].Record = true
 	}
 	return vs
@@ -857,47 +1071,41 @@ type EgressResult struct {
 	Violations []Violation
 	Redactions int
 	BlockKind  store.SecgwCheckKind
+	// Unread reports a part of the reply that holds no text a check can read
+	// (a picture, sound, a binary file). Such a reply is not "checked".
+	Unread bool
 }
 
-// Egress scans a non-streaming response body. A chat completion is read
-// channel by channel (content, reasoning, tool arguments); every other
-// string of the reply, and every string of a reply in any other JSON layout
-// (a Responses output, a completion, a provider's own format), is read too.
+// Egress scans a non-streaming response body. Every string of a JSON reply
+// is read, whatever API it came from (a chat completion, a Responses output,
+// a provider's own format); a file of JSON lines (a batch's output) is read
+// line by line; any other text (a transcript as text or subtitles) as one
+// text.
 func (e *Engine) Egress(eff *Effective, body []byte) EgressResult {
 	res := EgressResult{Body: body}
 	if eff.Empty() {
 		return res
 	}
-	direction := store.SecgwDirectionEgress
-	texts, isChat := responseTexts(body)
-	doc, _ := jsontext.Parse(body)
-	var rest []*jsontext.Text
-	if doc != nil {
-		for _, t := range doc.Texts {
-			if !isChat || !responseCovered(t) {
-				rest = append(rest, t)
-			}
-		}
-	}
 	var blockKind store.SecgwCheckKind
-	// scan applies the checks to one text and returns it, redacted when a
-	// redact-mode check matched.
-	scan := func(text string) string {
-		vs := e.scanText(eff, direction, text)
-		if len(vs) == 0 {
-			return text
+	// scan applies the checks to one text and returns the spans a
+	// redact-mode check matched. A match in a fixed text, which cannot be
+	// rewritten, blocks instead.
+	scan := func(m Message, doc *jsontext.Doc) []detect.Match {
+		text, locate := m.plain()
+		vs := e.scanText(eff, store.SecgwDirectionEgress, text, m.around(doc))
+		if locate != nil {
+			locate(vs)
 		}
 		var spans []detect.Match
 		for j := range vs {
 			vs[j].Record = true // a response is always new content
-			c := eff.Checks[vs[j].Kind]
-			switch c.Mode {
-			case store.SecgwModeBlock:
+			switch mode := vs[j].Mode; {
+			case mode == store.SecgwModeBlock, m.fixed && mode == store.SecgwModeRedact:
 				vs[j].Action = store.SecgwActionBlocked
 				if blockKind == "" {
 					blockKind = vs[j].Kind
 				}
-			case store.SecgwModeRedact:
+			case mode == store.SecgwModeRedact:
 				vs[j].Action = store.SecgwActionRedacted
 				spans = append(spans, detect.Match{Offset: vs[j].Offset, Length: vs[j].Length, RuleID: vs[j].RuleID, Replacement: vs[j].Replacement})
 			default:
@@ -905,40 +1113,64 @@ func (e *Engine) Egress(eff *Effective, body []byte) EgressResult {
 			}
 		}
 		res.Violations = append(res.Violations, vs...)
-		if len(spans) > 0 && blockKind == "" {
-			res.Redactions += len(spans)
-			return detect.Redact(text, spans)
+		if blockKind != "" {
+			return nil
 		}
-		return text
+		res.Redactions += len(spans)
+		return spans
 	}
-	chatChanged := false
-	for i := range texts {
-		if out := scan(texts[i].Text); out != texts[i].Text {
-			texts[i].Text = out
-			chatChanged = true
+	changed, failed := false, false
+	// read scans one piece of the body and returns it as it may be sent.
+	read := func(raw []byte) []byte {
+		doc, ok := jsontext.Parse(raw)
+		if !ok {
+			text, ok := decodeText(raw)
+			if !ok {
+				res.Unread = true
+				return raw
+			}
+			spans := scan(Message{Text: text}, nil)
+			if len(spans) == 0 {
+				return raw
+			}
+			changed = true
+			failed = failed || !utf8.Valid(raw) // offsets are not the body's
+			return []byte(redactText(text, spans))
 		}
+		for _, t := range doc.Media {
+			res.Unread = res.Unread || t.At(len(t.Path)-1) != "embedding" // numbers, not text
+		}
+		texts := replyTexts(doc)
+		for i := range texts {
+			if spans := scan(texts[i], doc); len(spans) > 0 {
+				texts[i].redact(doc, spans)
+			}
+		}
+		for _, t := range doc.Fixed {
+			scan(Message{Text: t.Value, fixed: true, key: t}, doc)
+		}
+		if !doc.Changed() {
+			return raw
+		}
+		changed = true
+		out, err := doc.Marshal()
+		failed = failed || err != nil
+		return out
 	}
-	for _, t := range rest {
-		doc.Set(t, scan(t.Value))
+	out := body
+	if lines, ok := jsonLines(body); ok {
+		out = nil
+		for _, line := range lines {
+			out = append(out, read(line)...)
+		}
+	} else if len(bytes.TrimSpace(body)) > 0 {
+		out = read(body)
 	}
-	if blockKind != "" {
+	switch {
+	case blockKind != "":
 		res.Action = store.SecgwActionBlocked
 		res.BlockKind = blockKind
-		return res
-	}
-	if chatChanged || (doc != nil && doc.Changed()) {
-		out, err := body, error(nil)
-		if doc != nil && doc.Changed() {
-			out, err = doc.Marshal()
-		}
-		if err == nil && chatChanged {
-			out, err = rewriteResponseTexts(out, texts)
-		}
-		if err == nil {
-			res.Body = out
-			res.Action = store.SecgwActionRedacted
-			return res
-		}
+	case failed:
 		// The reply could not be rewritten: withhold it rather than send
 		// what a redact-mode check matched.
 		res.Action = store.SecgwActionBlocked
@@ -948,12 +1180,27 @@ func (e *Engine) Egress(eff *Effective, body []byte) EgressResult {
 				break
 			}
 		}
-		return res
-	}
-	if len(res.Violations) > 0 {
+	case changed:
+		res.Body = out
+		res.Action = store.SecgwActionRedacted
+	case len(res.Violations) > 0:
 		res.Action = store.SecgwActionObserved
 	}
 	return res
+}
+
+// jsonLines splits a file of JSON lines, each with its line end. ok is false
+// for one JSON document and for a text that does not begin with a JSON line.
+// A line that is not JSON is kept: it is read as text.
+func jsonLines(body []byte) (lines [][]byte, ok bool) {
+	first, rest, more := bytes.Cut(bytes.TrimLeft(body, " \t\r\n"), []byte("\n"))
+	if !more || len(bytes.TrimSpace(rest)) == 0 {
+		return nil, false
+	}
+	if _, isJSON := jsontext.Parse(first); !isJSON {
+		return nil, false
+	}
+	return bytes.SplitAfter(body, []byte("\n")), true
 }
 
 // BuiltinSecretRules lists the embedded secret rules for the admin UI.

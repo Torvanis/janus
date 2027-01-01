@@ -16,14 +16,31 @@ const (
 // Grants on real models and grants on managed models (aliases) both appear;
 // ModelKind tells them apart and the name resolution follows the kind.
 func (s *Store) ListGrants(ctx context.Context, modelID string) ([]*Grant, error) {
-	query := `SELECT g.id, g.model_id, g.model_kind, g.grantee_type, g.grantee_id, g.created_at, g.chat_name, g.chat_description
-		FROM model_grant g`
+	query := grantSelect
 	args := []any{}
 	if modelID != "" {
 		query += ` WHERE g.model_id = ?`
 		args = append(args, modelID)
 	}
-	query += ` ORDER BY g.model_kind, g.grantee_type`
+	return s.readGrants(ctx, query+` ORDER BY g.model_kind, g.grantee_type`, args...)
+}
+
+// GrantByID returns one grant with its display names.
+func (s *Store) GrantByID(ctx context.Context, id string) (*Grant, error) {
+	grants, err := s.readGrants(ctx, grantSelect+` WHERE g.id = ?`, id)
+	if err != nil {
+		return nil, err
+	}
+	if len(grants) == 0 {
+		return nil, ErrNotFound
+	}
+	return grants[0], nil
+}
+
+const grantSelect = `SELECT g.id, g.model_id, g.model_kind, g.grantee_type, g.grantee_id, g.created_at, g.chat_name, g.chat_description
+	FROM model_grant g`
+
+func (s *Store) readGrants(ctx context.Context, query string, args ...any) ([]*Grant, error) {
 	rows, err := s.query(ctx, query, args...)
 	if err != nil {
 		return nil, err
@@ -42,65 +59,74 @@ func (s *Store) ListGrants(ctx context.Context, modelID string) ([]*Grant, error
 	if err := rows.Err(); err != nil {
 		return nil, err
 	}
-	for _, g := range out {
-		g.GranteeName = s.granteeLabel(ctx, g.GranteeType, g.GranteeID)
-		g.ModelName = s.grantedModelLabel(ctx, g.ModelKind, g.ModelID)
-		if g.ModelKind != ModelKindManaged {
-			_ = s.queryRow(ctx, `SELECT u.name FROM model m JOIN upstream u ON u.id = m.upstream_id WHERE m.id = ?`, g.ModelID).Scan(&g.UpstreamName)
-		}
-	}
+	s.labelGrants(ctx, out)
 	return out, nil
 }
 
-// grantedModelLabel resolves the display label for a grant's target, whether
-// that is a real catalog model or a managed alias.
-func (s *Store) grantedModelLabel(ctx context.Context, modelKind, modelID string) string {
-	if modelKind == ModelKindManaged {
-		var name string
-		if err := s.queryRow(ctx, `SELECT name FROM managed_model WHERE id = ?`, modelID).Scan(&name); err == nil {
-			return name
+// labelGrants fills in the display names: one read per kind of thing, not
+// several per grant. What no longer exists, or cannot be read, keeps its id.
+func (s *Store) labelGrants(ctx context.Context, grants []*Grant) {
+	const model, managed = "\x00model", "\x00managed"
+	ids := map[string][]string{}
+	for _, g := range grants {
+		if g.ModelKind == ModelKindManaged {
+			ids[managed] = append(ids[managed], g.ModelID)
+		} else {
+			ids[model] = append(ids[model], g.ModelID)
 		}
-		return modelID
+		ids[g.GranteeType] = append(ids[g.GranteeType], g.GranteeID)
 	}
-	var name string
-	if err := s.queryRow(ctx, `SELECT name FROM model WHERE id = ?`, modelID).Scan(&name); err == nil {
-		return name
-	}
-	return modelID
-}
-
-func (s *Store) granteeLabel(ctx context.Context, granteeType, granteeID string) string {
-	switch granteeType {
-	case GranteeAllTeams:
-		return "All teams (including future teams)"
-	case GranteeTeam:
-		var name string
-		if err := s.queryRow(ctx, `SELECT name FROM team WHERE id = ?`, granteeID).Scan(&name); err == nil {
-			return name
-		}
-	case GranteeAllUsers:
-		return "All authenticated users"
-	case GranteeAllServiceTokens:
-		return "Every service token"
-	case GranteeServiceToken:
-		var name string
-		if err := s.queryRow(ctx, `SELECT name FROM service_token WHERE id = ?`, granteeID).Scan(&name); err == nil {
-			return name
-		}
-	case GranteeUser:
-		if u, err := s.UserByID(ctx, granteeID); err == nil {
-			if u.Name != "" {
-				return u.Name
+	names := map[string]map[string]string{}
+	for kind, query := range map[string]string{
+		model:               `SELECT id, name, '' FROM model WHERE id IN (`,
+		managed:             `SELECT id, name, '' FROM managed_model WHERE id IN (`,
+		GranteeTeam:         `SELECT id, name, '' FROM team WHERE id IN (`,
+		GranteeServiceToken: `SELECT id, name, '' FROM service_token WHERE id IN (`,
+		GranteeUser:         `SELECT id, name, email FROM app_user WHERE id IN (`,
+		GranteeGroup:        `SELECT id, name, '' FROM user_group WHERE id IN (`,
+	} {
+		names[kind] = map[string]string{}
+		_ = s.scanIn(ctx, reportUnique(ids[kind]), func(scan func(...any) error) error {
+			var id string
+			var u User
+			if err := scan(&id, &u.Name, &u.Email); err != nil {
+				return err
 			}
-			return u.Email
-		}
-	case GranteeGroup:
-		var name string
-		if err := s.queryRow(ctx, `SELECT name FROM user_group WHERE id = ?`, granteeID).Scan(&name); err == nil {
+			names[kind][id] = displayName(&u)
+			return nil
+		}, query, ``)
+	}
+	upstreams := map[string]string{}
+	_ = s.scanIn(ctx, reportUnique(ids[model]), func(scan func(...any) error) error {
+		var id, name string
+		err := scan(&id, &name)
+		upstreams[id] = name
+		return err
+	}, `SELECT m.id, u.name FROM model m JOIN upstream u ON u.id = m.upstream_id WHERE m.id IN (`, ``)
+
+	label := func(kind, id string) string {
+		if name, ok := names[kind][id]; ok {
 			return name
 		}
+		return id
 	}
-	return granteeID
+	for _, g := range grants {
+		if g.ModelKind == ModelKindManaged {
+			g.ModelName = label(managed, g.ModelID)
+		} else {
+			g.ModelName, g.UpstreamName = label(model, g.ModelID), upstreams[g.ModelID]
+		}
+		switch g.GranteeType {
+		case GranteeAllTeams:
+			g.GranteeName = "All teams (including future teams)"
+		case GranteeAllUsers:
+			g.GranteeName = "All authenticated users"
+		case GranteeAllServiceTokens:
+			g.GranteeName = "Every service token"
+		default:
+			g.GranteeName = label(g.GranteeType, g.GranteeID)
+		}
+	}
 }
 
 // CreateGrant adds an access grant, treating a repeat as a no-op. modelKind
@@ -145,7 +171,7 @@ func (s *Store) CreateGrant(ctx context.Context, modelID, modelKind, granteeType
 
 // DeleteGrant removes an access grant.
 func (s *Store) DeleteGrant(ctx context.Context, id string) error {
-	return s.exec(ctx, `DELETE FROM model_grant WHERE id = ?`, id)
+	return s.execOne(ctx, `DELETE FROM model_grant WHERE id = ?`, id)
 }
 
 // DeleteGrantsForServiceToken removes every grant held by a service token.

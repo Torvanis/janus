@@ -7,10 +7,13 @@ import (
 	"log/slog"
 	"net"
 	"net/http"
+	"runtime/debug"
+	"slices"
 	"strings"
 	"time"
 
 	"github.com/torvanis/janus/internal/auth"
+	"github.com/torvanis/janus/internal/authz"
 	"github.com/torvanis/janus/internal/store"
 )
 
@@ -25,7 +28,19 @@ const (
 	// ctxAuthUnavailable carries the *APIError for a credential that could
 	// not be checked because the database was unreachable.
 	ctxAuthUnavailable ctxKey = "auth_unavailable"
+	ctxAccessInfo      ctxKey = "access_info"
 )
+
+// accessInfo is what the handlers further in learn about a request and the
+// access log, which wraps them, reports.
+type accessInfo struct{ userID string }
+
+// noteAccessUser names the signed-in person on the request's access-log line.
+func noteAccessUser(ctx context.Context, userID string) {
+	if info, ok := ctx.Value(ctxAccessInfo).(*accessInfo); ok {
+		info.userID = userID
+	}
+}
 
 // withAuthUnavailable records that the request's credential could not be
 // checked because the database was unreachable, so route guards answer with
@@ -119,6 +134,9 @@ func (r *responseRecorder) Flush() {
 	}
 }
 
+// Unwrap gives access to the connection itself, which a WebSocket takes over.
+func (r *responseRecorder) Unwrap() http.ResponseWriter { return r.ResponseWriter }
+
 // RequestContext assigns a correlation id and echoes it on the response.
 func RequestContext() func(http.Handler) http.Handler {
 	return func(next http.Handler) http.Handler {
@@ -166,48 +184,56 @@ func AccessLog(logger *slog.Logger) func(http.Handler) http.Handler {
 		return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 			start := time.Now()
 			rec := &responseRecorder{ResponseWriter: w}
+			info := &accessInfo{}
+			r = r.WithContext(context.WithValue(r.Context(), ctxAccessInfo, info))
+			finished := false
+			// Deferred, so a request that panics leaves its line too. The
+			// Recoverer outside answers it with a 500 unless a response had
+			// already begun.
+			defer func() {
+				if rec.status == 0 {
+					rec.status = http.StatusOK
+					if !finished {
+						rec.status = http.StatusInternalServerError
+					}
+				}
+				if r.URL.Path == clientProbePath && rec.status == http.StatusOK {
+					// A coding tool's startup reachability probe: one per CLI
+					// launch, nothing worth a log line.
+					return
+				}
+				level := slog.LevelInfo
+				if rec.status >= 500 || !finished {
+					level = slog.LevelError
+				} else if rec.status >= 400 && rec.status != StatusClientClosedRequest {
+					level = slog.LevelWarn
+				}
+				logger.LogAttrs(r.Context(), level, "http request",
+					slog.String("method", r.Method),
+					slog.String("path", r.URL.Path),
+					slog.Int("status", rec.status),
+					slog.Int64("bytes", rec.bytes),
+					slog.Int64("duration_ms", time.Since(start).Milliseconds()),
+					slog.String("request_id", RequestIDFrom(r.Context())),
+					slog.String("user_id", info.userID),
+				)
+			}()
 			next.ServeHTTP(rec, r)
-			if rec.status == 0 {
-				rec.status = http.StatusOK
-			}
-			if r.URL.Path == clientProbePath && rec.status == http.StatusOK {
-				// A coding tool's startup reachability probe: one per CLI
-				// launch, nothing worth a log line.
-				return
-			}
-			level := slog.LevelInfo
-			if rec.status >= 500 {
-				level = slog.LevelError
-			} else if rec.status >= 400 {
-				level = slog.LevelWarn
-			}
-			user := UserFrom(r.Context())
-			userID := ""
-			if user != nil {
-				userID = user.ID
-			}
-			logger.LogAttrs(r.Context(), level, "http request",
-				slog.String("method", r.Method),
-				slog.String("path", r.URL.Path),
-				slog.Int("status", rec.status),
-				slog.Int64("bytes", rec.bytes),
-				slog.Int64("duration_ms", time.Since(start).Milliseconds()),
-				slog.String("request_id", RequestIDFrom(r.Context())),
-				slog.String("user_id", userID),
-			)
+			finished = true
 		})
 	}
 }
 
 // Recoverer converts a panic into the standard 500 envelope so a single bad
-// request can never take the process down or leak a stack trace.
+// request can never take the process down or leak a stack trace to the client.
+// The stack goes to the log: without it the fault cannot be located.
 func Recoverer() func(http.Handler) http.Handler {
 	return func(next http.Handler) http.Handler {
 		return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 			defer func() {
 				if rec := recover(); rec != nil {
 					slog.ErrorContext(r.Context(), "panic recovered",
-						"panic", rec, "path", r.URL.Path, "request_id", RequestIDFrom(r.Context()))
+						"panic", rec, "path", r.URL.Path, "request_id", RequestIDFrom(r.Context()), "stack", string(debug.Stack()))
 					WriteError(w, r, ErrInternal())
 				}
 			}()
@@ -217,7 +243,10 @@ func Recoverer() func(http.Handler) http.Handler {
 }
 
 // ClientIP resolves the caller address, honoring X-Forwarded-For only when the
-// immediate peer is a configured trusted proxy.
+// immediate peer is a configured trusted proxy. Each proxy appends the address
+// it was called from, and whatever comes before that was written by the caller,
+// so the list is read from the right: the first address that is not itself a
+// trusted proxy is the caller.
 func ClientIP(r *http.Request, trusted []*net.IPNet) string {
 	host, _, err := net.SplitHostPort(r.RemoteAddr)
 	if err != nil {
@@ -227,19 +256,26 @@ func ClientIP(r *http.Request, trusted []*net.IPNet) string {
 	if peer == nil {
 		return host
 	}
-	for _, network := range trusted {
-		if network.Contains(peer) {
-			if fwd := r.Header.Get("X-Forwarded-For"); fwd != "" {
-				parts := strings.Split(fwd, ",")
-				candidate := strings.TrimSpace(parts[0])
-				if net.ParseIP(candidate) != nil {
-					return candidate
-				}
-			}
+	isTrusted := func(ip net.IP) bool {
+		return slices.ContainsFunc(trusted, func(n *net.IPNet) bool { return n.Contains(ip) })
+	}
+	if !isTrusted(peer) {
+		return host
+	}
+	caller := host
+	chain := strings.Split(strings.Join(r.Header.Values("X-Forwarded-For"), ","), ",")
+	for _, entry := range slices.Backward(chain) {
+		entry = authz.ForwardedAddress(entry)
+		ip := net.ParseIP(entry)
+		if ip == nil {
+			break
+		}
+		caller = entry
+		if !isTrusted(ip) {
 			break
 		}
 	}
-	return host
+	return caller
 }
 
 // RequireUser rejects unauthenticated callers.

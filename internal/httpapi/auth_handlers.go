@@ -55,7 +55,7 @@ func (s *Server) handleLogin(w http.ResponseWriter, r *http.Request) {
 	}
 	target, err := s.OIDC.AuthCodeURL(r.Context(), redirectTo)
 	if err != nil {
-		s.renderLoginError(w, r, "Sign-in could not be started. Try again.")
+		s.providerSignInError(w, r, "", err)
 		return
 	}
 	s.bindLoginToBrowser(w, target)
@@ -89,8 +89,7 @@ func (s *Server) handleCallback(w http.ResponseWriter, r *http.Request) {
 	}
 	identity, redirectTo, err := s.OIDC.Exchange(r.Context(), code, state)
 	if err != nil {
-		s.Logger.WarnContext(r.Context(), "oidc exchange failed", "error", err.Error())
-		s.renderLoginError(w, r, err.Error())
+		s.providerSignInError(w, r, "", err)
 		return
 	}
 	s.completeSignIn(w, r, identity, redirectTo)
@@ -118,14 +117,16 @@ func (s *Server) completeSignInWith(w http.ResponseWriter, r *http.Request, iden
 	// the admin UI (sticky role), and IdP admin-group membership (re-evaluated
 	// on every sign-in). The dev-auth `groups` query parameter flows through
 	// identity.Groups, so evaluation deployments follow the same rules.
-	bootstrap := s.isBootstrapAdmin(identity.Email)
+	// The list names addresses, so it only holds for an address that is the
+	// person's own. When a provider does not say, the main one is trusted.
+	bootstrap := s.isBootstrapAdmin(identity.Email) && !identity.EmailRefuted && (identity.EmailVerified || identity.Provider == "")
 	groupAdmin := s.isAdminGroupMember(ctx, identity.Groups) || groupsIntersect(identity.Groups, providerAdminGroups)
 
 	// Preserve existing immutable subject bindings. Only a genuinely unknown
 	// subject may claim a directory identity before just-in-time provisioning.
 	before, err := s.Store.UserByAuthID(ctx, identity.Subject)
 	if errors.Is(err, store.ErrNotFound) {
-		before, err = s.Store.ClaimSCIMIdentity(ctx, identity.Subject, identity.Email, identity.Name, identity.EmailVerified)
+		before, err = s.Store.ClaimSCIMIdentity(ctx, identity.Provider, identity.Subject, identity.Email, identity.EmailVerified, identity.DN)
 		if errors.Is(err, store.ErrNotFound) {
 			err = nil // No directory match: ordinary first-login provisioning.
 		}
@@ -164,7 +165,13 @@ func (s *Server) completeSignInWith(w http.ResponseWriter, r *http.Request, iden
 		}
 	}
 
-	user, created, err := s.Store.UpsertUserFromIdentity(ctx, identity.Subject, identity.Email, identity.Name, bootstrap, groupAdmin)
+	var user *store.User
+	created := false
+	if identity.GroupsUnknown && before != nil {
+		user, err = s.Store.RecordSignIn(ctx, before.ID, bootstrap)
+	} else {
+		user, created, err = s.Store.UpsertUserFromIdentity(ctx, identity.Subject, identity.Email, identity.Name, bootstrap, groupAdmin)
+	}
 	if err != nil {
 		s.Logger.ErrorContext(ctx, "provision user on sign-in", "error", err.Error())
 		s.renderLoginError(w, r, "Your account could not be prepared. Contact a Janus administrator.")
@@ -179,15 +186,17 @@ func (s *Server) completeSignInWith(w http.ResponseWriter, r *http.Request, iden
 		s.renderLoginError(w, r, "Administrators must sign in with a smart card (CAC/PIV).")
 		return
 	}
-	// IdP groups are replaced wholesale on every sign-in; in-app groups are left
-	// untouched so admin-curated membership survives.
-	covered := s.childCoveredNow(ctx)
-	if err := s.Store.ReplaceIDPGroupsForUser(ctx, user.ID, identity.Groups); err != nil {
-		s.Logger.ErrorContext(ctx, "synchronize identity-provider groups", "error", err.Error())
-		s.renderLoginError(w, r, "Your directory groups could not be synchronized. Try signing in again; if this continues, contact a Janus administrator.")
-		return
+	// IdP groups are replaced wholesale on every sign-in that carries them;
+	// in-app groups are left untouched so admin-curated membership survives.
+	if !identity.GroupsUnknown {
+		covered := s.childCoveredNow(ctx)
+		if err := s.Store.ReplaceIDPGroupsForUser(ctx, user.ID, identity.Groups); err != nil {
+			s.Logger.ErrorContext(ctx, "synchronize identity-provider groups", "error", err.Error())
+			s.renderLoginError(w, r, "Your directory groups could not be synchronized. Try signing in again; if this continues, contact a Janus administrator.")
+			return
+		}
+		s.childCoverageLost(ctx, covered, "their sign-in groups from the identity provider changed")
 	}
-	s.childCoverageLost(ctx, covered, "their sign-in groups from the identity provider changed")
 	switch {
 	case created:
 		// First login: one entry records the account and the capability it
@@ -240,6 +249,25 @@ func (s *Server) completeSignInWith(w http.ResponseWriter, r *http.Request, iden
 func sessionRef(id string) string {
 	h := sha256.Sum256([]byte(id))
 	return hex.EncodeToString(h[:6])
+}
+
+// accountIdentity is the identity of someone who proved who they are to Janus
+// itself (a password, a smart card) and has an account already. Whether the
+// address is really theirs is known for an account made here; for one that came
+// from a sign-in provider only the provider can say, and it was not asked.
+func accountIdentity(u *store.User) *auth.Identity {
+	here := strings.HasPrefix(u.AuthID, store.LocalAuthPrefix) || strings.HasPrefix(u.AuthID, "scim:") || strings.HasPrefix(u.AuthID, cardSubjectPrefix)
+	return &auth.Identity{Subject: u.AuthID, Email: u.Email, EmailVerified: here, EmailRefuted: !here, Name: u.Name, GroupsUnknown: true}
+}
+
+// breakGlass is what directory sync gets to know the break-glass
+// administrators by. An address on the list counts under the sign-in's own
+// rule. For an account of a sign-in provider only the provider can say that the
+// address is the person's, which it did if the account became an administrator.
+func (s *Server) breakGlass() *store.BreakGlass {
+	return &store.BreakGlass{Listed: func(u *store.User) bool {
+		return s.isBootstrapAdmin(u.Email) && (accountIdentity(u).EmailVerified || u.Role == store.RoleAdmin)
+	}}
 }
 
 func (s *Server) isBootstrapAdmin(email string) bool {
@@ -305,7 +333,12 @@ func effectiveRole(u *store.User) string {
 func (s *Server) handleLogout(w http.ResponseWriter, r *http.Request) {
 	if session := SessionFrom(r.Context()); session != nil {
 		if err := s.Sessions.Delete(r.Context(), session.ID); err != nil {
+			// The session still works, so say so and keep the cookie: the
+			// person can try again.
 			s.Logger.WarnContext(r.Context(), "delete session", "error", err.Error())
+			WriteError(w, r, newError(http.StatusServiceUnavailable, "sign_out_failed", "auth_error",
+				"You are still signed in: Janus could not end your session. Try again in a few seconds."))
+			return
 		}
 		s.authAudit(r, "sign_out", UserFrom(r.Context()), "", store.AuditSuccess, map[string]any{"session": sessionRef(session.ID)})
 	}
@@ -332,7 +365,9 @@ func (s *Server) handleAuthHealth(w http.ResponseWriter, r *http.Request) {
 		}
 		WriteJSON(w, http.StatusServiceUnavailable, map[string]any{
 			"status": "unavailable", "provider": s.Config.OIDCProviderURL,
-			"detail": "The identity provider is not configured.",
+			// Without a provider local accounts are always offered, unless
+			// the database cannot say so.
+			"detail": "Janus cannot reach its database. Try again in a minute.",
 		})
 		return
 	}
@@ -344,6 +379,21 @@ func (s *Server) handleAuthHealth(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	WriteJSON(w, http.StatusOK, s.signInNameHints(r, map[string]any{"status": "ok", "provider": s.providerLabel(), "dev_auth": false, "local_auth": local, "needs_setup": false}))
+}
+
+// providerSignInError sends the browser back to the sign-in page after a
+// sign-in through an identity provider failed. The detail, which can name
+// hosts or carry database text, goes to the log only.
+func (s *Server) providerSignInError(w http.ResponseWriter, r *http.Request, provider string, err error) {
+	s.Logger.WarnContext(r.Context(), "identity provider sign-in failed", "provider", provider, "error", err.Error())
+	message := "Sign-in could not be completed. Start again from the sign-in page; if this continues, ask a Janus administrator to check the Janus log."
+	switch {
+	case errors.Is(err, auth.ErrStateNotFound):
+		message = "The sign-in request has expired or was already used. Start again from the sign-in page."
+	case errors.Is(err, auth.ErrProviderUnavailable):
+		message = "The identity provider is not responding. Try again in a few minutes."
+	}
+	s.renderLoginError(w, r, message)
 }
 
 // renderLoginError sends the browser back to the sign-in page carrying a

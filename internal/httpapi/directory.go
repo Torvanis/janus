@@ -5,6 +5,7 @@ import (
 	"net/http"
 	"net/url"
 	"regexp"
+	"slices"
 	"strings"
 	"time"
 
@@ -17,7 +18,8 @@ import (
 // LDAP directory sign-in (Business: ldap). The login form is the same one
 // local accounts use: the password is tried against the local credential
 // first, then against the directory. Directory users are provisioned
-// just-in-time with auth_provider_id "ldap:<dn>" and go through
+// just-in-time with auth_provider_id "ldap:id:<permanent id>", or "ldap:<dn>"
+// when the directory gives no id (store.DirectorySubject), and go through
 // completeSignInWith so the directory's admin groups apply.
 
 func (s *Server) directoryConfig(r *http.Request) (*store.Directory, auth.LDAPConfig, bool) {
@@ -68,7 +70,13 @@ func (s *Server) tryDirectoryLogin(w http.ResponseWriter, r *http.Request, login
 		WriteError(w, r, newError(http.StatusForbidden, "sign_in_refused", "auth_error", "Your directory account has no email address; ask an administrator to set one."))
 		return true
 	}
-	identity := &auth.Identity{Subject: "ldap:" + strings.ToLower(lu.DN), Email: lu.Email, EmailVerified: true, Name: lu.Name, Groups: lu.Groups}
+	dn := strings.ToLower(lu.DN)
+	subject, err := s.Store.DirectorySubject(r.Context(), lu.ID, dn, lu.Email)
+	if err != nil {
+		WriteError(w, r, err)
+		return true
+	}
+	identity := &auth.Identity{Subject: subject, Provider: store.SCIMProviderLDAP, DN: dn, Email: lu.Email, EmailVerified: true, Name: lu.Name, Groups: lu.Groups}
 	rec := &redirectRecorder{header: http.Header{}}
 	s.completeSignInWith(rec, r, identity, safeRedirect(redirectTo), d.AdminGroups)
 	for _, c := range rec.cookies {
@@ -78,6 +86,8 @@ func (s *Server) tryDirectoryLogin(w http.ResponseWriter, r *http.Request, login
 		WriteError(w, r, newError(http.StatusForbidden, "sign_in_refused", "auth_error", unescapeQuery(loc[len("/auth/login?error="):])))
 		return true
 	}
+	// Failures were counted under the name as typed, which can be a short one.
+	_ = s.Store.ClearSignInFailures(r.Context(), login)
 	WriteJSON(w, http.StatusOK, map[string]any{"signed_in": true, "redirect_to": safeRedirect(redirectTo)})
 	return true
 }
@@ -99,8 +109,32 @@ type directoryBody struct {
 	GroupNameAttr string   `json:"group_name_attr"`
 	AdminGroups   []string `json:"admin_groups"`
 	DefaultDomain string   `json:"default_domain"`
-	WindowsDomain string   `json:"windows_domain"`
+	WindowsDomain *string  `json:"windows_domain"`
 	Enabled       *bool    `json:"enabled"`
+}
+
+// storedDirectoryBody is what a save or a test starts from: an optional field
+// the caller leaves out keeps its stored value instead of falling back to the
+// default. An explicit "", [] or false still applies. url and base_dn stay
+// required, and a blank bind_password keeps the stored one.
+func storedDirectoryBody(d *store.Directory) directoryBody {
+	if d == nil {
+		return directoryBody{}
+	}
+	enabled := d.Enabled
+	return directoryBody{
+		StartTLS: d.StartTLS, SkipVerify: d.SkipVerify, BindDN: d.BindDN, UserFilter: d.UserFilter, EmailAttr: d.EmailAttr,
+		NameAttr: d.NameAttr, GroupsAttr: d.GroupsAttr, GroupFilter: d.GroupFilter, GroupNameAttr: d.GroupNameAttr,
+		AdminGroups: slices.Clone(d.AdminGroups), DefaultDomain: d.DefaultDomain, Enabled: &enabled,
+	}
+}
+
+// keepWindowsDomain fills in the stored Windows name when the caller left it
+// out. It means nothing without a default domain, so clearing that drops it.
+func (b *directoryBody) keepWindowsDomain(d *store.Directory) {
+	if b.WindowsDomain == nil && d != nil && strings.TrimSpace(b.DefaultDomain) != "" {
+		b.WindowsDomain = &d.WindowsDomain
+	}
 }
 
 // domainPattern is a DNS-style UPN/email suffix: corp.example.com, or a
@@ -189,7 +223,10 @@ func (b directoryBody) validate() (store.Directory, *APIError) {
 	if apiErr != nil {
 		return store.Directory{}, apiErr
 	}
-	windows, apiErr := normalizeWindowsDomain(b.WindowsDomain, domain)
+	windows := ""
+	if b.WindowsDomain != nil {
+		windows, apiErr = normalizeWindowsDomain(*b.WindowsDomain, domain)
+	}
 	if apiErr != nil {
 		return store.Directory{}, apiErr
 	}
@@ -214,6 +251,14 @@ func directoryView(d *store.Directory) map[string]any {
 	}
 }
 
+// directoryAudit is the directory in the audit log: every setting, and only
+// whether there is a bind password.
+func directoryAudit(d *store.Directory) map[string]any {
+	v := directoryView(d)
+	delete(v, "updated_at")
+	return v
+}
+
 func (s *Server) handleAdminGetDirectory(w http.ResponseWriter, r *http.Request) {
 	licensed := s.requireFeature("ldap") == nil
 	d, err := s.Store.Directory(r.Context())
@@ -229,17 +274,28 @@ func (s *Server) handleAdminGetDirectory(w http.ResponseWriter, r *http.Request)
 }
 
 func (s *Server) handleAdminPutDirectory(w http.ResponseWriter, r *http.Request) {
-	var body directoryBody
+	prev, err := s.Store.Directory(r.Context())
+	if err != nil && !errors.Is(err, store.ErrNoDirectory) {
+		WriteError(w, r, ErrInternal())
+		return
+	}
+	body := storedDirectoryBody(prev)
 	if apiErr := decodeAuthJSON(w, r, &body); apiErr != nil {
 		WriteError(w, r, apiErr)
 		return
 	}
+	body.keepWindowsDomain(prev)
 	d, apiErr := body.validate()
 	if apiErr != nil {
 		WriteError(w, r, apiErr)
 		return
 	}
-	prev, _ := s.Store.Directory(r.Context())
+	if prev == nil || (d.Enabled && !prev.Enabled) {
+		if err := s.requireFeature("ldap"); err != nil {
+			WriteError(w, r, err)
+			return
+		}
+	}
 	if body.BindPassword == "" && prev != nil && prev.BindPasswordEnc != "" && !sameDestination(prev.URL, d.URL) {
 		WriteError(w, r, errSecretNeedsReentry("bind password", "bind_password"))
 		return
@@ -251,16 +307,23 @@ func (s *Server) handleAdminPutDirectory(w http.ResponseWriter, r *http.Request)
 	}
 	var before any
 	if prev != nil {
-		before = map[string]any{"url": prev.URL, "enabled": prev.Enabled, "default_domain": prev.DefaultDomain, "windows_domain": prev.WindowsDomain}
+		before = directoryAudit(prev)
 	}
+	after := directoryAudit(saved)
+	after["bind_password_changed"] = body.BindPassword != ""
 	s.reevaluateGroupAdmins(r.Context())
-	s.audit(r, "directory.update", "directory", "ldap", before, map[string]any{"url": saved.URL, "enabled": saved.Enabled, "default_domain": saved.DefaultDomain, "windows_domain": saved.WindowsDomain})
+	s.audit(r, "directory.update", "directory", "ldap", before, after)
 	WriteJSON(w, http.StatusOK, directoryView(saved))
 }
 
 func (s *Server) handleAdminDeleteDirectory(w http.ResponseWriter, r *http.Request) {
-	if _, err := s.Store.Directory(r.Context()); errors.Is(err, store.ErrNoDirectory) {
+	prev, err := s.Store.Directory(r.Context())
+	if errors.Is(err, store.ErrNoDirectory) {
 		WriteError(w, r, ErrNotFoundf("directory"))
+		return
+	}
+	if err != nil {
+		WriteError(w, r, err)
 		return
 	}
 	if err := s.Store.DeleteDirectory(r.Context()); err != nil {
@@ -268,7 +331,7 @@ func (s *Server) handleAdminDeleteDirectory(w http.ResponseWriter, r *http.Reque
 		return
 	}
 	s.reevaluateGroupAdmins(r.Context())
-	s.audit(r, "directory.delete", "directory", "ldap", nil, nil)
+	s.audit(r, "directory.delete", "directory", "ldap", directoryAudit(prev), nil)
 	w.WriteHeader(http.StatusNoContent)
 }
 
@@ -281,24 +344,31 @@ func (s *Server) handleAdminTestDirectory(w http.ResponseWriter, r *http.Request
 		directoryBody
 		Login string `json:"login"`
 	}
+	// Starts from the stored settings like PUT, so the test runs what a save
+	// of the same body would store.
+	prev, err := s.Store.Directory(r.Context())
+	if err != nil && !errors.Is(err, store.ErrNoDirectory) {
+		WriteError(w, r, ErrInternal())
+		return
+	}
+	body.directoryBody = storedDirectoryBody(prev)
 	if apiErr := decodeAuthJSON(w, r, &body); apiErr != nil {
 		WriteError(w, r, apiErr)
 		return
 	}
+	body.keepWindowsDomain(prev)
 	d, apiErr := body.directoryBody.validate()
 	if apiErr != nil {
 		WriteError(w, r, apiErr)
 		return
 	}
 	pw := body.BindPassword
-	if pw == "" {
-		if prev, err := s.Store.Directory(r.Context()); err == nil {
-			if prev.BindPasswordEnc != "" && !sameDestination(prev.URL, d.URL) {
-				WriteError(w, r, errSecretNeedsReentry("bind password", "bind_password"))
-				return
-			}
-			pw, _ = prev.BindPassword(s.Cipher)
+	if pw == "" && prev != nil {
+		if prev.BindPasswordEnc != "" && !sameDestination(prev.URL, d.URL) {
+			WriteError(w, r, errSecretNeedsReentry("bind password", "bind_password"))
+			return
 		}
+		pw, _ = prev.BindPassword(s.Cipher)
 	}
 	// A test makes the gateway connect and bind somewhere: on the record.
 	s.audit(r, "directory.test", "directory", "ldap", nil, map[string]any{"url": d.URL, "stored_password": body.BindPassword == ""})

@@ -3,19 +3,11 @@ import { Collection } from '../../components/Collection';
 import { useState, type ReactNode } from 'react';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import { api } from '../../lib/api';
-import type {
-  AdminUserRow,
-  ManagedModel,
-  Model,
-  QuotaMetricOption,
-  QuotaStatus,
-  RateLimitRule,
-  ServiceTokenRow,
-  Team,
-} from '../../lib/types';
+import type { ManagedModel, Model, QuotaMetricOption, QuotaStatus, RateLimitRule, ServiceTokenRow, Team } from '../../lib/types';
 import { formatDateTime, formatNumber, formatQuotaValue, quotaValueTitle } from '../../lib/format';
 import { AsyncSection, Badge, ConfirmDialog, Field, Modal, useToast } from '../../components/ui';
 import { IconButton, RowActions } from '../../components/IconButton';
+import { PersonPicker } from '../../components/PersonPicker';
 import { useUrlState } from '../../lib/hooks';
 import { FilterSelect, QuotaMetricOptionList, SortHeader } from '../shared';
 import { t } from '../../lib/i18n';
@@ -451,15 +443,13 @@ function CreateRateLimitModal({
 }): ReactNode {
   const toast = useToast();
   const [subjectType, setSubjectType] = useState<'user' | 'service_token'>('user');
+  // Asked outright, so a name typed but not picked can never make a rule for
+  // everybody.
+  const [onePerson, setOnePerson] = useState(false);
   const [subjectId, setSubjectId] = useState('');
   const [endpoint, setEndpoint] = useState('*');
   const [rpm, setRpm] = useState('60');
 
-  const users = useQuery({
-    queryKey: ['admin', 'users', 'for-rate-limits'],
-    queryFn: () => api.get<{ users: AdminUserRow[] }>('/api/v1/admin/users?limit=200'),
-    enabled: open,
-  });
   const serviceTokens = useQuery({
     queryKey: ['admin', 'service-tokens', 'for-rate-limits'],
     queryFn: () => api.get<{ service_tokens: ServiceTokenRow[] }>('/api/v1/admin/service-tokens?status=active'),
@@ -484,7 +474,7 @@ function CreateRateLimitModal({
   const numericRpm = Number.parseInt(rpm, 10);
   const rpmError = rpm !== '' && (Number.isNaN(numericRpm) || numericRpm < 1) ? t('adminQuotas.rlRpmError') : undefined;
   const endpointError = endpoint !== '*' && !endpoint.startsWith('/v1/') ? t('adminQuotas.rlEndpointError') : undefined;
-  const valid = rpm !== '' && !rpmError && !endpointError && (subjectType === 'user' || Boolean(subjectId));
+  const valid = rpm !== '' && !rpmError && !endpointError && ((subjectType === 'user' && !onePerson) || Boolean(subjectId));
 
   return (
     <Modal
@@ -518,16 +508,22 @@ function CreateRateLimitModal({
       </Field>
 
       {subjectType === 'user' ? (
-        <Field label={t('adminQuotas.person')} hint={t('adminQuotas.rlAppliesToHint')}>
-          <select className="select" value={subjectId} onChange={(event) => setSubjectId(event.target.value)}>
-            <option value="">{t('adminQuotas.everyPerson')}</option>
-            {(users.data?.users ?? []).map((user) => (
-              <option key={user.id} value={user.id}>
-                {user.name || user.email}
-              </option>
-            ))}
-          </select>
-        </Field>
+        <>
+          <Field label={t('adminQuotas.people')} hint={t('adminQuotas.rlAppliesToHint')}>
+            <select
+              className="select"
+              value={onePerson ? 'one' : 'every'}
+              onChange={(event) => {
+                setOnePerson(event.target.value === 'one');
+                setSubjectId('');
+              }}
+            >
+              <option value="every">{t('adminQuotas.everyPerson')}</option>
+              <option value="one">{t('adminQuotas.onePerson')}</option>
+            </select>
+          </Field>
+          {onePerson ? <PersonPicker label={t('adminQuotas.person')} value={subjectId} onChange={setSubjectId} /> : null}
+        </>
       ) : (
         <Field label={t('adminQuotas.serviceToken')} required hint={t('adminQuotas.rlServiceTokenHint')}>
           <select className="select" value={subjectId} onChange={(event) => setSubjectId(event.target.value)}>
@@ -593,11 +589,6 @@ function CreateQuotaModal({
   const [behavior, setBehavior] = useState<'let_finish' | 'hard_kill'>('let_finish');
   const [thresholds, setThresholds] = useState('80, 95');
 
-  const users = useQuery({
-    queryKey: ['admin', 'users', 'for-quotas'],
-    queryFn: () => api.get<{ users: AdminUserRow[] }>('/api/v1/admin/users?limit=200'),
-    enabled: open,
-  });
   const teams = useQuery({
     queryKey: ['admin', 'teams'],
     queryFn: () => api.get<{ teams: Team[] }>('/api/v1/admin/teams'),
@@ -704,25 +695,13 @@ function CreateQuotaModal({
         </select>
       </Field>
 
-      <Field
-        label={
-          subjectType === 'user'
-            ? t('adminQuotas.person')
-            : subjectType === 'team'
-              ? t('adminQuotas.team')
-              : t('adminQuotas.serviceToken')
-        }
-        required
-      >
-        <select className="select" value={subjectId} onChange={(event) => setSubjectId(event.target.value)}>
-          <option value="">{t('adminQuotas.choose')}</option>
-          {subjectType === 'user'
-            ? (users.data?.users ?? []).map((user) => (
-                <option key={user.id} value={user.id}>
-                  {user.name || user.email}
-                </option>
-              ))
-            : subjectType === 'team'
+      {subjectType === 'user' ? (
+        <PersonPicker label={t('adminQuotas.person')} value={subjectId} onChange={setSubjectId} />
+      ) : (
+        <Field label={subjectType === 'team' ? t('adminQuotas.team') : t('adminQuotas.serviceToken')} required>
+          <select className="select" value={subjectId} onChange={(event) => setSubjectId(event.target.value)}>
+            <option value="">{t('adminQuotas.choose')}</option>
+            {subjectType === 'team'
               ? (teams.data?.teams ?? []).map((team) => (
                   <option key={team.id} value={team.id}>
                     {team.name}
@@ -733,8 +712,9 @@ function CreateQuotaModal({
                     {token.name}
                   </option>
                 ))}
-        </select>
-      </Field>
+          </select>
+        </Field>
+      )}
 
       <Field label={t('adminQuotas.modelScope')} hint={t('adminQuotas.modelScopeHint')}>
         <select className="select" value={modelId} onChange={(event) => setModelId(event.target.value)}>

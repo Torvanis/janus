@@ -7,6 +7,7 @@ import (
 	"io"
 	"log/slog"
 	"math/rand"
+	"sync"
 	"testing"
 	"time"
 
@@ -104,6 +105,31 @@ func resultJSON(t *testing.T, r *reporting.Result) string {
 type slowPlanner struct {
 	PlannerReportExecutor
 	delay time.Duration
+	pace  *chunkPace // optional
+}
+
+// chunkPace is the longest time from one chunk's start to the next one's: on
+// a busy machine that is far more than the delay.
+type chunkPace struct {
+	mu      sync.Mutex
+	last    time.Time
+	longest time.Duration
+}
+
+func (p *chunkPace) begins() {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	now := time.Now()
+	if !p.last.IsZero() {
+		p.longest = max(p.longest, now.Sub(p.last))
+	}
+	p.last = now
+}
+
+func (p *chunkPace) slowest() time.Duration {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	return p.longest
 }
 
 func (e slowPlanner) Plan(ctx context.Context, run *store.ReportRun, scope reporting.Scope) (ReportPlan, error) {
@@ -113,6 +139,9 @@ func (e slowPlanner) Plan(ctx context.Context, run *store.ReportRun, scope repor
 }
 
 func (e slowPlanner) Execute(ctx context.Context, run *store.ReportRun, scope reporting.Scope, c store.ReportChunk) (ReportChunkResult, error) {
+	if e.pace != nil {
+		e.pace.begins()
+	}
 	select {
 	case <-ctx.Done():
 		return ReportChunkResult{}, ctx.Err()
@@ -257,8 +286,8 @@ func TestPlannerExecutorProgressAndETA(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	delay := 450 * time.Millisecond
-	w.Executor = slowPlanner{PlannerReportExecutor: PlannerReportExecutor{Store: db, Options: store.ReportPlanOptions{TargetChunkSeconds: 1e-12, MaxChunks: 8, MaxWindow: 40 * 24 * time.Hour}}, delay: delay}
+	delay, pace := 450*time.Millisecond, &chunkPace{}
+	w.Executor = slowPlanner{PlannerReportExecutor: PlannerReportExecutor{Store: db, Options: store.ReportPlanOptions{TargetChunkSeconds: 1e-12, MaxChunks: 8, MaxWindow: 40 * 24 * time.Hour}}, delay: delay, pace: pace}
 	done := make(chan error, 1)
 	began := time.Now()
 	go func() { _, err := w.RunOnce(ctx); done <- err }()
@@ -297,7 +326,7 @@ func TestPlannerExecutorProgressAndETA(t *testing.T) {
 			t.Fatalf("no eta after %d chunks", got.Progress.ChunksDone)
 		}
 		sawETA = true
-		remaining := time.Duration(got.Progress.ChunksTotal-got.Progress.ChunksDone) * delay
+		remaining := time.Duration(got.Progress.ChunksTotal-got.Progress.ChunksDone) * max(delay, pace.slowest())
 		if eta := time.Duration(*got.ETASeconds) * time.Second; eta > 2*remaining+2*time.Second {
 			t.Fatalf("eta %v for ~%v remaining (%d/%d chunks, %v in)", eta, remaining, got.Progress.ChunksDone, got.Progress.ChunksTotal, time.Since(began))
 		}

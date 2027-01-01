@@ -35,6 +35,14 @@ var localAuthMigration = migration{name: "0036_local_auth", stmt: []string{
 	)`,
 }}
 
+// totpLastStepMigration remembers the last two-factor code an account signed
+// in with, so the same code cannot be used again.
+var totpLastStepMigration = migration{name: "0112_totp_last_step", stmt: []string{
+	`ALTER TABLE local_credential ADD COLUMN totp_last_step BIGINT NOT NULL DEFAULT 0`,
+}, down: []string{
+	`ALTER TABLE local_credential DROP COLUMN totp_last_step`,
+}}
+
 // LocalAuthPrefix marks a user provisioned by local auth in auth_provider_id.
 const LocalAuthPrefix = "local|"
 
@@ -82,6 +90,20 @@ type LocalCredential struct {
 // CreateLocalUser provisions a user with a password. Role is admin only when
 // the caller says so (bootstrap or an admin creating another admin).
 func (s *Store) CreateLocalUser(ctx context.Context, email, name, password string, admin bool) (*User, error) {
+	return s.createLocalUser(ctx, email, name, password, admin, false)
+}
+
+// ErrSetupComplete refuses first-run setup once a local account exists.
+var ErrSetupComplete = errors.New("setup is already complete")
+
+// CreateFirstAdmin is first-run setup: it creates an administrator only while
+// there is no local account. Of several requests at once, on any replica, one
+// succeeds and the others get ErrSetupComplete.
+func (s *Store) CreateFirstAdmin(ctx context.Context, email, name, password string) (*User, error) {
+	return s.createLocalUser(ctx, email, name, password, true, true)
+}
+
+func (s *Store) createLocalUser(ctx context.Context, email, name, password string, admin, first bool) (*User, error) {
 	if err := CheckPasswordPolicy(s.SecurityPolicy(ctx).Passwords, password, ""); err != nil {
 		return nil, err
 	}
@@ -108,6 +130,19 @@ func (s *Store) CreateLocalUser(ctx context.Context, email, name, password strin
 		name = email[:strings.Index(email, "@")]
 	}
 	return s.withTxUser(ctx, func(tx *sql.Tx) error {
+		if first {
+			// The membership lock (lockTeamMembership), then look again.
+			if _, err := tx.ExecContext(ctx, `UPDATE schema_migration SET name = name WHERE name = '0027_team_membership'`); err != nil {
+				return err
+			}
+			var n int
+			if err := tx.QueryRowContext(ctx, `SELECT COUNT(*) FROM local_credential`).Scan(&n); err != nil {
+				return err
+			}
+			if n > 0 {
+				return ErrSetupComplete
+			}
+		}
 		if _, err := tx.ExecContext(ctx, s.rebind(`INSERT INTO app_user (id, auth_provider_id, email, name, role, is_active, created_at, last_login_at) VALUES (?, ?, ?, ?, ?, 1, ?, '')`),
 			id, LocalAuthPrefix+id, email, name, role, now); err != nil {
 			return err
@@ -129,9 +164,10 @@ func (s *Store) withTxUser(ctx context.Context, fn func(tx *sql.Tx) error, id st
 	return s.UserByID(ctx, id)
 }
 
-// UserByEmail finds a user by (case-insensitive) email.
+// UserByEmail finds a user by (case-insensitive) email. When several accounts
+// share it, an active one comes before a disabled one, then the oldest.
 func (s *Store) UserByEmail(ctx context.Context, email string) (*User, error) {
-	u, err := scanUser(s.queryRow(ctx, `SELECT `+userColumns+` FROM app_user WHERE LOWER(email) = ? ORDER BY created_at LIMIT 1`, strings.ToLower(strings.TrimSpace(email))).Scan)
+	u, err := scanUser(s.queryRow(ctx, `SELECT `+userColumns+` FROM app_user WHERE LOWER(email) = ? ORDER BY is_active DESC, created_at LIMIT 1`, strings.ToLower(strings.TrimSpace(email))).Scan)
 	if errors.Is(err, sql.ErrNoRows) {
 		return nil, ErrNotFound
 	}
@@ -139,6 +175,17 @@ func (s *Store) UserByEmail(ctx context.Context, email string) (*User, error) {
 		return nil, fmt.Errorf("load user by email: %w", err)
 	}
 	return u, nil
+}
+
+// passwordAccount is the account a password sign-in with this email is for:
+// an active one that has a password.
+func (s *Store) passwordAccount(ctx context.Context, email string) (*User, error) {
+	u, err := scanUser(s.queryRow(ctx, `SELECT `+userColumns+` FROM app_user WHERE LOWER(email) = ? AND is_active = 1
+		AND id IN (SELECT user_id FROM local_credential) ORDER BY created_at LIMIT 1`, normLogin(email)).Scan)
+	if errors.Is(err, sql.ErrNoRows) {
+		return nil, ErrNotFound
+	}
+	return u, err
 }
 
 // LocalCredential loads the credential for a user, or ErrNotFound.
@@ -178,20 +225,26 @@ func (s *Store) HasLocalCredentials(ctx context.Context) (bool, error) {
 
 // CheckPassword verifies email+password with lockout. On success it returns
 // the user and credential; when TOTP is enabled it returns ErrTOTPRequired
-// together with the user so the caller can move to the second step. Any
-// other failure is ErrBadCredentials (or ErrLocked), never a hint about
-// which part was wrong.
+// together with the user so the caller can move to the second step. A
+// refusal is ErrBadCredentials (or ErrLocked), never a hint about which part
+// was wrong. Any other error means the database could not be read, which
+// says nothing about the password.
 //
 // Lockout is per sign-in name (SignInLocked/RecordSignInFailure), so the
 // directory path shares it. A wrong password does not count here: the
 // caller tries the directory first and records one failure for the whole
-// attempt. Use CheckPasswordCounted for a password check that counts.
+// attempt.
 func (s *Store) CheckPassword(ctx context.Context, email, password string) (*User, *LocalCredential, error) {
-	if locked, _ := s.SignInLocked(ctx, email); locked {
+	if locked, _, err := s.SignInLockState(ctx, email); err != nil {
+		return nil, nil, err
+	} else if locked {
 		burnPasswordTime(password)
 		return nil, nil, ErrLocked
 	}
-	u, err := s.UserByEmail(ctx, email)
+	u, err := s.passwordAccount(ctx, email)
+	if err != nil && !errors.Is(err, ErrNotFound) {
+		return nil, nil, err
+	}
 	if err != nil {
 		// Burn the same time as a real compare so timing does not reveal
 		// whether the email exists.
@@ -199,6 +252,9 @@ func (s *Store) CheckPassword(ctx context.Context, email, password string) (*Use
 		return nil, nil, ErrBadCredentials
 	}
 	c, err := s.LocalCredential(ctx, u.ID)
+	if err != nil && !errors.Is(err, ErrNotFound) {
+		return nil, nil, err
+	}
 	if err != nil {
 		burnPasswordTime(password)
 		return nil, nil, ErrBadCredentials
@@ -227,9 +283,6 @@ func (s *Store) CheckPassword(ctx context.Context, email, password string) (*Use
 			}
 		}
 	}
-	if !u.IsActive {
-		return nil, nil, ErrBadCredentials
-	}
 	if c.TOTPEnabled {
 		// The sign-in is only half done: the failure count stays until the
 		// second step succeeds (the caller clears it then). Clearing it here
@@ -238,6 +291,23 @@ func (s *Store) CheckPassword(ctx context.Context, email, password string) (*Use
 	}
 	_ = s.ClearSignInFailures(ctx, email)
 	return u, c, nil
+}
+
+// CheckOwnPassword verifies the password of somebody already signed in, by
+// account and not by email (two accounts can share one). A wrong one is
+// ErrBadCredentials; the caller counts it.
+func (s *Store) CheckOwnPassword(ctx context.Context, userID, password string) error {
+	c, err := s.LocalCredential(ctx, userID)
+	if errors.Is(err, ErrNotFound) {
+		return ErrBadCredentials
+	}
+	if err != nil {
+		return err
+	}
+	if ok, _ := verifyPassword(c.passwordHash, password); !ok {
+		return ErrBadCredentials
+	}
+	return nil
 }
 
 // SetPassword replaces the password (admin reset or self-service change) and
@@ -274,6 +344,11 @@ func (s *Store) setPassword(ctx context.Context, userID, password, current strin
 	if prev != nil && !mustChange {
 		if pol.MinAgeHours > 0 && !prev.MustChange && nowUTC().Sub(prev.PasswordChangedAt) < time.Duration(pol.MinAgeHours)*time.Hour {
 			return fmt.Errorf("%w: a password can be changed once every %d hours; ask an administrator to reset it if you need to change it now", ErrPasswordTooNew, pol.MinAgeHours)
+		}
+		if prev.MustChange && pol.History == 0 {
+			if ok, _ := verifyPassword(prev.passwordHash, password); ok {
+				return errors.New("this is the password you signed in with: choose a different one")
+			}
 		}
 		if pol.History > 0 {
 			for i, h := range append([]string{prev.passwordHash}, prev.history()...) {
@@ -339,7 +414,7 @@ func (s *Store) StageTOTP(ctx context.Context, c *crypto.Cipher, userID, secret,
 	if err != nil {
 		return err
 	}
-	return s.exec(ctx, `UPDATE local_credential SET totp_secret_enc = ?, totp_confirmed_at = '', updated_at = ? WHERE user_id = ?`, enc, FormatTime(nowUTC()), userID)
+	return s.exec(ctx, `UPDATE local_credential SET totp_secret_enc = ?, totp_confirmed_at = '', totp_last_step = 0, updated_at = ? WHERE user_id = ?`, enc, FormatTime(nowUTC()), userID)
 }
 
 // TOTPSecret returns the decrypted secret (staged or confirmed) and its
@@ -417,9 +492,20 @@ func (s *Store) ConfirmTOTP(ctx context.Context, c *crypto.Cipher, userID string
 	return codes, nil
 }
 
-// DisableTOTP removes the second factor.
+// UseTOTPStep records that the code of this 30-second step signed the person
+// in; false when that code, or a later one, was used before.
+func (s *Store) UseTOTPStep(ctx context.Context, userID string, step int64) (bool, error) {
+	res, err := s.runner(ctx).ExecContext(ctx, s.rebind(`UPDATE local_credential SET totp_last_step = ? WHERE user_id = ? AND totp_last_step < ?`), step, userID, step)
+	if err != nil {
+		return false, fmt.Errorf("record two-factor code: %w", err)
+	}
+	n, err := res.RowsAffected()
+	return n == 1, err
+}
+
+// DisableTOTP removes the second factor; ErrNotFound when there is none.
 func (s *Store) DisableTOTP(ctx context.Context, userID string) error {
-	return s.exec(ctx, `UPDATE local_credential SET totp_secret_enc = '', totp_confirmed_at = '', recovery_codes = '', updated_at = ? WHERE user_id = ?`, FormatTime(nowUTC()), userID)
+	return s.execOne(ctx, `UPDATE local_credential SET totp_secret_enc = '', totp_confirmed_at = '', recovery_codes = '', updated_at = ? WHERE user_id = ? AND totp_secret_enc <> ''`, FormatTime(nowUTC()), userID)
 }
 
 // UseRecoveryCode consumes one recovery code; false when none matched.
@@ -500,16 +586,26 @@ func normLogin(login string) string { return strings.ToLower(strings.TrimSpace(l
 // SignInLocked reports whether login is locked now, and until when (zero:
 // until an administrator unlocks it).
 func (s *Store) SignInLocked(ctx context.Context, login string) (bool, time.Time) {
+	locked, until, _ := s.SignInLockState(ctx, login)
+	return locked, until
+}
+
+// SignInLockState is SignInLocked for a caller that must not take a database
+// error for "not locked".
+func (s *Store) SignInLockState(ctx context.Context, login string) (bool, time.Time, error) {
 	var lockedAt, until string
 	err := s.queryRow(ctx, `SELECT locked_at, locked_until FROM sign_in_lockout WHERE login = ?`, normLogin(login)).Scan(&lockedAt, &until)
+	if err != nil && !errors.Is(err, sql.ErrNoRows) {
+		return false, time.Time{}, fmt.Errorf("read sign-in lock: %w", err)
+	}
 	if err != nil || lockedAt == "" {
-		return false, time.Time{}
+		return false, time.Time{}, nil
 	}
 	if until == "" {
-		return true, time.Time{}
+		return true, time.Time{}, nil
 	}
 	u := ParseTime(until)
-	return nowUTC().Before(u), u
+	return nowUTC().Before(u), u, nil
 }
 
 // LockedMessage is what a locked person is told.
@@ -529,32 +625,52 @@ func (s *Store) RecordSignInFailure(ctx context.Context, login string, p Lockout
 		return false, nil
 	}
 	now := nowUTC()
-	var failed int
-	var first, lockedAt, until string
-	err := s.queryRow(ctx, `SELECT failed, first_failed_at, locked_at, locked_until FROM sign_in_lockout WHERE login = ?`, login).Scan(&failed, &first, &lockedAt, &until)
-	if err != nil && !errors.Is(err, sql.ErrNoRows) {
-		return false, err
+	until := ""
+	if p.LockMinutes > 0 {
+		until = FormatTime(now.Add(time.Duration(p.LockMinutes) * time.Minute))
 	}
-	// A lock that has run out, or failures outside the window, start over.
-	expired := lockedAt != "" && until != "" && !now.Before(ParseTime(until))
-	if expired || first == "" || now.Sub(ParseTime(first)) > time.Duration(p.WindowMinutes)*time.Minute {
-		failed, first, lockedAt, until = 0, FormatTime(now), "", ""
+	lockedAt := ""
+	if p.MaxFailures <= 1 {
+		lockedAt = FormatTime(now)
 	}
-	if lockedAt != "" {
+	firstUntil := until
+	if lockedAt == "" {
+		firstUntil = ""
+	}
+	// One statement, so failures at the same moment, on any replica, are all
+	// counted. A lock that has run out, or failures outside the window, start
+	// over; the row of an active lock is left alone (no row comes back).
+	const restart = `(sign_in_lockout.locked_at <> '' OR sign_in_lockout.first_failed_at < ?)`
+	const locks = `(CASE WHEN ` + restart + ` THEN 1 ELSE sign_in_lockout.failed + 1 END) >= ?`
+	windowStart := FormatTime(now.Add(-time.Duration(p.WindowMinutes) * time.Minute))
+	err := s.queryRow(ctx, `INSERT INTO sign_in_lockout (login, failed, first_failed_at, locked_until, locked_at) VALUES (?, 1, ?, ?, ?)
+		ON CONFLICT (login) DO UPDATE SET
+			failed = CASE WHEN `+restart+` THEN 1 ELSE sign_in_lockout.failed + 1 END,
+			first_failed_at = CASE WHEN `+restart+` THEN excluded.first_failed_at ELSE sign_in_lockout.first_failed_at END,
+			locked_until = CASE WHEN `+locks+` THEN CAST(? AS TEXT) ELSE '' END,
+			locked_at = CASE WHEN `+locks+` THEN excluded.first_failed_at ELSE '' END
+		WHERE sign_in_lockout.locked_at = '' OR (sign_in_lockout.locked_until <> '' AND sign_in_lockout.locked_until <= excluded.first_failed_at)
+		RETURNING locked_at`,
+		login, FormatTime(now), firstUntil, lockedAt,
+		windowStart, windowStart,
+		windowStart, p.MaxFailures, until,
+		windowStart, p.MaxFailures).Scan(&lockedAt)
+	if errors.Is(err, sql.ErrNoRows) {
 		return false, nil // already locked
 	}
-	failed++
-	lockedNow := failed >= p.MaxFailures
-	if lockedNow {
-		lockedAt = FormatTime(now)
-		if p.LockMinutes > 0 {
-			until = FormatTime(now.Add(time.Duration(p.LockMinutes) * time.Minute))
-		}
+	return err == nil && lockedAt != "", err
+}
+
+// PurgeSignInFailures removes names that are not locked and whose last count
+// started before the given time: anybody can add rows by typing names. A lock
+// that lasts until an administrator unlocks it stays.
+func (s *Store) PurgeSignInFailures(ctx context.Context, before time.Time) (int64, error) {
+	res, err := s.runner(ctx).ExecContext(ctx, s.rebind(`DELETE FROM sign_in_lockout WHERE first_failed_at < ? AND (locked_at = '' OR (locked_until <> '' AND locked_until < ?))`),
+		FormatTime(before), FormatTime(nowUTC()))
+	if err != nil {
+		return 0, fmt.Errorf("purge sign-in failures: %w", err)
 	}
-	err = s.exec(ctx, `INSERT INTO sign_in_lockout (login, failed, first_failed_at, locked_until, locked_at) VALUES (?,?,?,?,?)
-		ON CONFLICT (login) DO UPDATE SET failed = excluded.failed, first_failed_at = excluded.first_failed_at, locked_until = excluded.locked_until, locked_at = excluded.locked_at`,
-		login, failed, first, until, lockedAt)
-	return lockedNow, err
+	return res.RowsAffected()
 }
 
 // ClearSignInFailures forgets failed attempts after a successful sign-in

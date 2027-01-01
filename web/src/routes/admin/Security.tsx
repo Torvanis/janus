@@ -10,6 +10,7 @@ import { Fragment, useEffect, useMemo, useRef, useState, type ReactNode } from '
 import { useNavigate, useParams } from 'react-router-dom';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import { api, qs } from '../../lib/api';
+import { copyText } from '../../lib/clipboard';
 import { Collection } from '../../components/Collection';
 import { Continuation } from '../../components/Continuation';
 import { useCollectionState } from '../../lib/collection-state';
@@ -34,6 +35,7 @@ import type {
   SecgwMode,
   SecgwOverview,
   SecgwPolicy,
+  SecgwResolvedCheck,
   SecgwRulesCatalog,
   SecgwScopeType,
   SecgwSeverity,
@@ -821,6 +823,7 @@ function PolicyDrawer({
   const [enabled, setEnabled] = useState(policy?.enabled ?? true);
   const [mandatory, setMandatory] = useState(policy?.mandatory ?? false);
   const [syntheticRefusal, setSyntheticRefusal] = useState(policy?.synthetic_refusal ?? false);
+  const [refuseVoice, setRefuseVoice] = useState(policy?.refuse_voice ?? false);
   const [refusalText, setRefusalText] = useState(policy?.refusal_text ?? '');
   // A stored policy with no value keeps flagged messages (the meaning an
   // absent value has on policies from before the switch existed), so the
@@ -845,6 +848,7 @@ function PolicyDrawer({
     checks,
     capture: { prompt_injection_bodies: captureBodies },
     synthetic_refusal: syntheticRefusal,
+    refuse_voice: refuseVoice,
     refusal_text: refusalText,
   });
 
@@ -922,6 +926,15 @@ function PolicyDrawer({
             </label>
             <p className="field-hint" style={{ margin: '2px 0 0 48px' }}>
               {t('adminSecurity.policies.mandatoryHint')}
+            </p>
+          </div>
+          <div>
+            <label className="switch">
+              <input type="checkbox" checked={refuseVoice} onChange={(e) => setRefuseVoice(e.target.checked)} />
+              <span className="small">{t('adminSecurity.policies.refuseVoiceLabel')}</span>
+            </label>
+            <p className="field-hint" style={{ margin: '2px 0 0 48px' }}>
+              {t('adminSecurity.policies.refuseVoiceHint')}
             </p>
           </div>
           <div>
@@ -1324,6 +1337,9 @@ function CheckGate({
                   onChange={(next) => onOption('classes', next.length ? next : undefined)}
                 />
               </GroupField>
+              <p className="field-hint" style={{ margin: '-8px 0 0' }}>
+                {t('adminSecurity.policies.npiHint')}
+              </p>
               <label className="switch">
                 <input
                   type="checkbox"
@@ -2223,6 +2239,69 @@ const OUTCOME_LABELS: Record<string, MessageKey> = {
   overridden_by_mandatory: 'adminSecurity.bindings.outcomeOverridden',
 };
 
+/** The option that lists what a check looks for; none chosen is all of them. */
+const ITEM_OPTION: Record<string, string> = {
+  terms: 'term_list_ids',
+  pii: 'classes',
+  image_safety: 'categories',
+  video_safety: 'categories',
+};
+
+/**
+ * What one policy's check looks for, in words. In a combined check, what a
+ * stricter policy looks for too is named with the policy that decides it.
+ */
+function lookedFor(check: SecgwResolvedCheck, stricter: SecgwResolvedCheck[], nameOf: (id: string) => string): string {
+  const options = check.options ?? {};
+  const usesCategories = (c: SecgwResolvedCheck) => c.options?.method === 'categories';
+  const chosen = (c: SecgwResolvedCheck) =>
+    optStrings(
+      c.options,
+      c.kind === 'content_safety' ? (usesCategories(c) ? 'safety' : 'categories') : (ITEM_OPTION[c.kind] ?? ''),
+    );
+  if (check.kind === 'shape') {
+    const limits = Object.entries(options).filter(([, v]) => Boolean(v));
+    return limits.map(([k, v]) => (v === true ? k.replace(/_/g, ' ') : `${k.replace(/_/g, ' ')} ${String(v)}`)).join(', ');
+  }
+  if (check.kind === 'secrets') {
+    const off = optStrings(options, 'disable_rules');
+    const builtin = off.length
+      ? t('adminSecurity.bindings.itemsSecretsExcept', { list: off.join(', ') })
+      : t('adminSecurity.bindings.itemsSecrets');
+    return options.extra_rules_toml ? `${builtin}, ${t('adminSecurity.bindings.itemsOwnRules')}` : builtin;
+  }
+  if (check.kind === 'prompt_injection') {
+    return options.threshold ? t('adminSecurity.bindings.itemsThreshold', { score: String(options.threshold) }) : '';
+  }
+  const items = chosen(check);
+  // Pictures have a threshold per policy, so there no policy always decides.
+  const deciders = stricter.filter(
+    (s) =>
+      check.kind !== 'image_safety' &&
+      check.kind !== 'video_safety' &&
+      s.mode !== check.mode &&
+      usesCategories(s) === usesCategories(check) &&
+      (s.direction === 'both' || s.direction === check.direction),
+  );
+  const decides = (s: SecgwResolvedCheck) => t('adminSecurity.bindings.itemsDecides', { name: s.policy_name, action: s.mode });
+  if (items.length === 0 && check.kind.endsWith('_safety') && check.kind !== 'content_safety') {
+    return t('adminSecurity.bindings.itemsDefault');
+  }
+  if (items.length === 0) {
+    const notes = deciders.map((s) => {
+      const theirs = chosen(s);
+      return `${theirs.length ? theirs.map(nameOf).join(', ') : t('adminSecurity.bindings.itemsAll')}: ${decides(s)}`;
+    });
+    return [t('adminSecurity.bindings.itemsAll'), ...notes].join('; ');
+  }
+  return items
+    .map((id) => {
+      const by = deciders.find((s) => chosen(s).length === 0 || chosen(s).includes(id));
+      return by ? `${nameOf(id)} (${decides(by)})` : nameOf(id);
+    })
+    .join(', ');
+}
+
 /**
  * "Explain effective policy": pick a person or a service token from a list
  * (nobody knows a UUID by heart), optionally a model, and read back the
@@ -2248,10 +2327,24 @@ function EffectiveCard(): ReactNode {
       api.get<SecgwEffective>(`${BASE}/effective${qs({ user_id: userId, service_token_id: tokenId, model: model })}`),
   });
 
+  const termLists = useTermLists();
+  const categories = useSecurityCategories();
+  const itemName = (id: string) =>
+    termLists.data?.term_lists?.find((l) => l.id === id)?.name ??
+    categories.data?.categories?.find((c) => c.slug === id)?.name ??
+    LEGACY_CATEGORY_NAMES[id] ??
+    id.replace(/_/g, ' ');
+
   const data = explain.data ? { ...explain.data, checks: explain.data.checks ?? [], trace: explain.data.trace ?? [] } : undefined;
   const whoLabel = userId
     ? (userLabels[userId] ?? userId)
     : ((tokens.data?.service_tokens ?? []).find((s) => s.id === tokenId)?.name ?? '');
+  // One row per policy: each keeps its own mode for what it looks for.
+  const rows = (data?.checks ?? []).flatMap((c) => {
+    const parts = c.parts?.length ? c.parts : [c];
+    return parts.map((check, n) => ({ check, stricter: parts.slice(0, n), of: parts.length, first: n === 0 }));
+  });
+  const combined = (data?.checks ?? []).some((c) => (c.parts?.length ?? 0) > 1);
   const refused = (data?.trace ?? []).filter((e) => e.outcome === 'overridden_by_mandatory').length;
 
   return (
@@ -2346,18 +2439,21 @@ function EffectiveCard(): ReactNode {
                     <th scope="col">{t('adminSecurity.bindings.colMode')}</th>
                     <th scope="col">{t('adminSecurity.bindings.colDirection')}</th>
                     <th scope="col">{t('adminSecurity.bindings.colFail')}</th>
+                    <th scope="col">{t('adminSecurity.bindings.colItems')}</th>
                     <th scope="col">{t('adminSecurity.bindings.colFrom')}</th>
                   </tr>
                 </thead>
                 <tbody>
-                  {data.checks.map((c, i) => (
+                  {rows.map(({ check: c, stricter, of, first }, i) => (
                     <tr key={`${c.kind}-${i}`}>
-                      <td>
-                        <div className="row" style={{ gap: 'var(--janus-space-2)' }}>
-                          <KindGlyph kind={c.kind} />
-                          <span>{kindLabel(c.kind)}</span>
-                        </div>
-                      </td>
+                      {first ? (
+                        <td rowSpan={of}>
+                          <div className="row" style={{ gap: 'var(--janus-space-2)' }}>
+                            <KindGlyph kind={c.kind} />
+                            <span>{kindLabel(c.kind)}</span>
+                          </div>
+                        </td>
+                      ) : null}
                       <td>
                         <Badge tone={modeTone(c.mode)}>{c.mode}</Badge>
                       </td>
@@ -2366,6 +2462,9 @@ function EffectiveCard(): ReactNode {
                         {(c.kind === 'prompt_injection' || c.kind === 'content_safety') && c.mode === 'block'
                           ? (c.fail ?? 'closed')
                           : '—'}
+                      </td>
+                      <td className="small" style={{ minWidth: 200 }}>
+                        {lookedFor(c, stricter, itemName) || '—'}
                       </td>
                       <td>
                         <div className="secgw-cell-stack">
@@ -2388,6 +2487,11 @@ function EffectiveCard(): ReactNode {
               </table>
             </div>
           )}
+          {combined ? (
+            <p className="small secondary" style={{ margin: 0 }}>
+              {t('adminSecurity.bindings.combinedNote')}
+            </p>
+          ) : null}
           {data.trace.length > 0 ? (
             <div>
               <div className="overline" style={{ marginBottom: 'var(--janus-space-2)' }}>
@@ -3144,7 +3248,9 @@ function ViolationDrawer({
   const keepsText = v.kind === 'prompt_injection' || v.kind === 'pii';
 
   const copy = (value: string) => {
-    void navigator.clipboard?.writeText(value).then(() => toast(t('adminSecurity.violations.copied')));
+    void copyText(value).then((ok) =>
+      ok ? toast(t('adminSecurity.violations.copied')) : toast(t('common.copyFailed'), 'danger'),
+    );
   };
 
   return (

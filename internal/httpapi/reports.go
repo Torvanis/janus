@@ -16,17 +16,13 @@ import (
 )
 
 func reportHTTPError(w http.ResponseWriter, status int, message string) {
-	WriteJSON(w, status, map[string]any{"error": map[string]string{"message": message}})
+	WriteJSON(w, status, errorBody(w, status, "", message, nil))
 }
 
-// reportHTTPErrorCode writes {"error":{"code","message",...extra}}; extra
+// reportHTTPErrorCode is an error with its own code; extra
 // carries typed details such as cause, suggested_fix and estimate.
 func reportHTTPErrorCode(w http.ResponseWriter, status int, code, message string, extra map[string]any) {
-	body := map[string]any{"code": code, "message": message}
-	for k, v := range extra {
-		body[k] = v
-	}
-	WriteJSON(w, status, map[string]any{"error": body})
+	WriteJSON(w, status, errorBody(w, status, code, message, extra))
 }
 
 // reportMaxActiveRuns is how many queued or running runs one user may have.

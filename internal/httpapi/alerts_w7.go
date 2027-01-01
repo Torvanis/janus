@@ -49,7 +49,13 @@ func (s *Server) alertPoolMemberDown(ctx context.Context, poolID string, model *
 // reconnecting and, on the transition only, tells its owner.
 func (s *Server) markSubscriptionReauth(ctx context.Context, conn *store.SubscriptionConnection, providerName, reason string) {
 	changed, err := s.Store.MarkSubscriptionReauthOnce(ctx, conn.ID, reason)
-	if err != nil || !changed || s.Alerts == nil || conn.UserID == "" {
+	if err == nil && changed {
+		s.alertSubscriptionReauth(ctx, conn, providerName, reason)
+	}
+}
+
+func (s *Server) alertSubscriptionReauth(ctx context.Context, conn *store.SubscriptionConnection, providerName, reason string) {
+	if s.Alerts == nil || conn.UserID == "" {
 		return
 	}
 	s.Alerts.Dispatch(context.WithoutCancel(ctx), alerting.Event{
@@ -78,10 +84,20 @@ func (s *Server) OnLicenseState(st license.State) {
 	if s.Alerts == nil || s.Store == nil || st.ExpiresAt == nil {
 		return
 	}
+	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	defer cancel()
 	var sev, title, body string
 	exp := st.ExpiresAt.UTC().Format("2 January 2006")
 	switch st.Status {
 	case license.StatusExpiring:
+		// A monthly license is always within 30 days of its end. While it
+		// renews by itself that is routine: the rule is the one that hides
+		// the notice in the app (stale sync, a canceled subscription or a
+		// replaced key still alert). Asked before the alert is claimed, so
+		// a renewal that breaks later is still announced.
+		if syncState, notice := s.licenseSyncView(ctx); noticeForLicense(st, syncState, notice).SuppressExpiring {
+			return
+		}
 		sev, title = "warning", "Janus license expires on "+exp
 		body = "Renew it to keep the " + string(st.Edition) + " features. Administration → Settings → License & updates shows the details."
 	case license.StatusGrace:
@@ -93,8 +109,6 @@ func (s *Server) OnLicenseState(st license.State) {
 	default:
 		return
 	}
-	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
-	defer cancel()
 	key := fmt.Sprintf("license_expiring:%s:%d", st.Status, st.ExpiresAt.Unix())
 	if !s.claimAlert(ctx, key, licenseAlertWindow(st.Status)) {
 		return

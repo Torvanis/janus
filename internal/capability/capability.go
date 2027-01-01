@@ -213,6 +213,14 @@ func (s State) AdminMediaModality() string {
 	return ""
 }
 
+// AdminTextOnly reports that an administrator declared the model to answer in
+// text and not in audio.
+func (s State) AdminTextOnly() bool {
+	text, _ := s.Admin[adapter.CapOutText].Value.(bool)
+	audio, said := s.Admin[adapter.CapOutAudio].Value.(bool)
+	return text && said && !audio
+}
+
 // Parse reads a stored state. Empty input is an empty state.
 func Parse(raw string) (State, error) {
 	var s State

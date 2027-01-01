@@ -103,7 +103,7 @@ func reportCapRows(rows []reporting.Row, dims []string, n int, metric string, ot
 }
 
 func (f reportFactSource) rowsTop(_ context.Context, dims, metrics []string, n int, metric string) ([]reporting.Row, *reporting.TopNInfo, error) {
-	buckets, err := reportBuckets(f.facts, dims, f.loc)
+	buckets, err := reportBuckets(reportFactsFor(f.facts, metrics), dims, f.loc)
 	if err != nil {
 		return nil, nil, err
 	}

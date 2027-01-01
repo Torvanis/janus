@@ -149,3 +149,22 @@ func chatQuestionNote(q *chatQuestion) string {
 	sb.WriteString("\nTheir next message is the answer.]")
 	return sb.String()
 }
+
+// chatQuestionText is a question card as text for a person to read (exports
+// and shared links): each question, then its choices.
+func chatQuestionText(q *chatQuestion) string {
+	var sb strings.Builder
+	for i, it := range q.Questions {
+		if i > 0 {
+			sb.WriteString("\n\n")
+		}
+		sb.WriteString(it.Question)
+		for j, o := range it.Options {
+			if j == 0 {
+				sb.WriteString("\n")
+			}
+			sb.WriteString("\n- " + o.Label)
+		}
+	}
+	return sb.String()
+}

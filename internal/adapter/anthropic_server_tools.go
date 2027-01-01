@@ -1,7 +1,9 @@
 package adapter
 
 import (
+	"bytes"
 	"encoding/json"
+	"strconv"
 	"strings"
 )
 
@@ -132,6 +134,11 @@ func serverResultActivity(b anthropicServerBlock) (map[string]any, []string) {
 			Title string `json:"title"`
 		}
 		var urls []string
+		if code := serverToolError(b.Content); code != "" {
+			d := activityDelta("web_search", "failed", nil)
+			d["janus_activity"].(map[string]any)["error"] = code
+			return d, nil
+		}
 		if json.Unmarshal(b.Content, &results) == nil {
 			for _, r := range results {
 				if r.URL != "" {
@@ -181,15 +188,38 @@ func serverResultActivity(b anthropicServerBlock) (map[string]any, []string) {
 	return nil, nil
 }
 
-// citationAnnotations renders text-block citations as chat annotations.
-func citationAnnotations(cs []anthropicCitation) []any {
+// serverToolError is why a server tool did not work, in a few plain words
+// ("" when it did). Claude answers the search with an error object then, and
+// goes on without the results.
+func serverToolError(content json.RawMessage) string {
+	var e struct {
+		ErrorCode string `json:"error_code"`
+	}
+	if json.Unmarshal(content, &e) != nil {
+		return "" // a list of results
+	}
+	switch e.ErrorCode {
+	case "":
+		return ""
+	case "too_many_requests":
+		return "too many searches at the moment"
+	case "max_uses_exceeded":
+		return "the limit of searches for one answer was reached"
+	case "query_too_long", "invalid_tool_input", "invalid_input":
+		return "the search was not understood"
+	}
+	return "the search is not available at the moment"
+}
+
+// citationAnnotations renders a text block's citations as chat annotations.
+// Claude cites a whole block: start and end are its place in the reply.
+func citationAnnotations(cs []anthropicCitation, start, end int) []any {
 	var out []any
 	for _, c := range cs {
 		if c.URL == "" {
 			continue
 		}
-		out = append(out, map[string]any{"type": "url_citation",
-			"url_citation": map[string]any{"url": c.URL, "title": c.Title, "start_index": 0, "end_index": 0}})
+		out = append(out, urlCitation(c.URL, c.Title, start, end))
 	}
 	return out
 }
@@ -214,6 +244,26 @@ func (s *anthropicServerUsage) apply(u *Usage) {
 		}
 	}
 	u.ToolFeeNano = s.WebSearchRequests * anthropicWebSearchFeeNano
+}
+
+// result takes in a stream event: the result of a web search. A search that
+// failed is not billed.
+func (s *searchesSeen) result(payload []byte) {
+	if !bytes.Contains(payload, []byte(`"web_search_tool_result"`)) {
+		return
+	}
+	var ev struct {
+		Type  string `json:"type"`
+		Index int    `json:"index"`
+		Block struct {
+			anthropicServerBlock
+			ToolUseID string `json:"tool_use_id"`
+		} `json:"content_block"`
+	}
+	if json.Unmarshal(payload, &ev) == nil && ev.Type == "content_block_start" &&
+		ev.Block.Type == "web_search_tool_result" && serverToolError(ev.Block.Content) == "" {
+		s.add(firstNonEmptyStr(ev.Block.ToolUseID, strconv.Itoa(ev.Index)))
+	}
 }
 
 func firstNonEmptyStr(v ...string) string {

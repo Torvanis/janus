@@ -3,12 +3,16 @@ package adapter
 import (
 	"bytes"
 	"encoding/json"
+	"errors"
 	"fmt"
+	"maps"
 	"net/http"
 	"net/url"
+	"path"
 	"strings"
 	"sync/atomic"
 	"time"
+	"unicode/utf8"
 )
 
 // Gemini built-in tools through the native API.
@@ -112,14 +116,23 @@ func chatToGeminiNative(body []byte, model string) ([]byte, error) {
 		MaxCompletion   *int64            `json:"max_completion_tokens"`
 		Stop            json.RawMessage   `json:"stop"`
 		ReasoningEffort string            `json:"reasoning_effort"`
+		ToolChoice      json.RawMessage   `json:"tool_choice"`
+		ResponseFormat  json.RawMessage   `json:"response_format"`
+		Seed            *int64            `json:"seed"`
+		N               *int              `json:"n"`
 	}
 	if err := json.Unmarshal(body, &in); err != nil {
-		return nil, fmt.Errorf("parse chat request: %w", err)
+		return nil, callerError("", fmt.Errorf("parse chat request: %w", err))
+	}
+	if in.N != nil && *in.N > 1 {
+		// Google has candidateCount, but the reply is translated as one
+		// answer: several would run into each other.
+		return nil, callerError("n", fmt.Errorf("n=%d is not supported with sound, video, music or a built-in tool on Gemini; request one completion at a time", *in.N))
 	}
 	var system []string
 	var contents []map[string]any
 	callNames := map[string]string{}
-	for _, m := range in.Messages {
+	for i, m := range in.Messages {
 		switch m.Role {
 		case "system", "developer":
 			if t := chatText(m.Content); t != "" {
@@ -130,7 +143,10 @@ func chatToGeminiNative(body []byte, model string) ([]byte, error) {
 			if m.Role == "assistant" {
 				role = "model"
 			}
-			parts := geminiParts(m.Content)
+			parts, err := geminiParts(m.Content)
+			if err != nil {
+				return nil, callerError("messages", fmt.Errorf("messages[%d]: %w", i, err))
+			}
 			for _, raw := range m.ToolCalls {
 				var tc struct {
 					ID       string `json:"id"`
@@ -143,8 +159,10 @@ func chatToGeminiNative(body []byte, model string) ([]byte, error) {
 					continue
 				}
 				callNames[tc.ID] = tc.Function.Name
-				var args any = map[string]any{}
-				_ = json.Unmarshal([]byte(tc.Function.Arguments), &args)
+				args, err := callArguments(tc.Function.Arguments)
+				if err != nil {
+					args = json.RawMessage("{}")
+				}
 				parts = append(parts, map[string]any{"functionCall": map[string]any{"name": tc.Function.Name, "args": args},
 					"thoughtSignature": geminiSignatureFor(tc.ID)})
 			}
@@ -205,10 +223,34 @@ func chatToGeminiNative(body []byte, model string) ([]byte, error) {
 			out["toolConfig"] = map[string]any{"includeServerSideToolInvocations": true}
 		}
 	}
+	calling, callTools, err := geminiToolChoice(in.ToolChoice, len(funcs) > 0)
+	if err != nil {
+		return nil, callerError("tool_choice", err)
+	}
+	if !callTools {
+		// tool_choice "none" also covers the tools Google runs itself, which
+		// functionCallingConfig does not govern: leave every tool out.
+		tools = nil
+		delete(out, "toolConfig")
+	}
 	if len(tools) > 0 {
 		out["tools"] = tools
+		if calling != nil {
+			cfg, _ := out["toolConfig"].(map[string]any)
+			if cfg == nil {
+				cfg = map[string]any{}
+			}
+			cfg["functionCallingConfig"] = calling
+			out["toolConfig"] = cfg
+		}
 	}
 	gen := map[string]any{}
+	if err := geminiResponseFormat(gen, in.ResponseFormat); err != nil {
+		return nil, callerError("response_format", err)
+	}
+	if in.Seed != nil {
+		gen["seed"] = *in.Seed
+	}
 	if in.Temperature != nil {
 		gen["temperature"] = *in.Temperature
 	}
@@ -243,6 +285,72 @@ func chatToGeminiNative(body []byte, model string) ([]byte, error) {
 	}
 	out["generationConfig"] = gen
 	return json.Marshal(out)
+}
+
+// geminiToolChoice maps OpenAI's tool_choice onto Google's
+// functionCallingConfig (nil: Google's own default, which is "auto").
+// callTools is false for "none". The config governs function tools only, so
+// a choice that forces a call needs one.
+func geminiToolChoice(raw json.RawMessage, hasFunctions bool) (config map[string]any, callTools bool, err error) {
+	if len(raw) == 0 || string(raw) == "null" {
+		return nil, true, nil
+	}
+	var mode string
+	if json.Unmarshal(raw, &mode) == nil {
+		switch mode {
+		case "auto":
+			return nil, true, nil
+		case "none":
+			return nil, false, nil
+		case "required":
+			if !hasFunctions {
+				return nil, false, errors.New("tool_choice \"required\" needs a function tool on Gemini; its built-in tools cannot be forced")
+			}
+			return map[string]any{"mode": "ANY"}, true, nil
+		}
+		return nil, false, fmt.Errorf("tool_choice %q is not supported", mode)
+	}
+	var named struct {
+		Type     string `json:"type"`
+		Function struct {
+			Name string `json:"name"`
+		} `json:"function"`
+	}
+	if json.Unmarshal(raw, &named) != nil || named.Type != "function" || named.Function.Name == "" || !hasFunctions {
+		return nil, false, errors.New("tool_choice must be auto, none, required, or one of the request's functions")
+	}
+	return map[string]any{"mode": "ANY", "allowedFunctionNames": []string{named.Function.Name}}, true, nil
+}
+
+// geminiResponseFormat writes OpenAI's response_format as Google's
+// responseMimeType and responseJsonSchema.
+func geminiResponseFormat(gen map[string]any, raw json.RawMessage) error {
+	if len(raw) == 0 || string(raw) == "null" {
+		return nil
+	}
+	var format struct {
+		Type       string `json:"type"`
+		JSONSchema struct {
+			Schema json.RawMessage `json:"schema"`
+		} `json:"json_schema"`
+	}
+	if err := json.Unmarshal(raw, &format); err != nil {
+		return fmt.Errorf("parse response_format: %w", err)
+	}
+	switch format.Type {
+	case "", "text":
+		return nil
+	case "json_object":
+	case "json_schema":
+		if len(format.JSONSchema.Schema) == 0 {
+			return errors.New("response_format.json_schema.schema is required")
+		}
+		gen["responseJsonSchema"] = format.JSONSchema.Schema
+	default:
+		return fmt.Errorf("response_format type %q is not supported", format.Type)
+	}
+	gen["responseMimeType"] = "application/json"
+	return nil
 }
 
 // geminiThinkingBudget is the native thinkingBudget for a reasoning effort
@@ -295,54 +403,112 @@ func chatText(raw json.RawMessage) string {
 	return b.String()
 }
 
-// geminiParts converts chat content (text, data-URL images) to parts.
-func geminiParts(raw json.RawMessage) []any {
+// geminiParts converts chat content to parts: text, images, sound, video and
+// files. A part Google cannot be given is an error, never left out.
+func geminiParts(raw json.RawMessage) ([]any, error) {
+	if len(raw) == 0 || string(raw) == "null" {
+		return nil, nil
+	}
 	var s string
 	if json.Unmarshal(raw, &s) == nil {
 		if s == "" {
-			return nil
+			return nil, nil
 		}
-		return []any{map[string]any{"text": s}}
+		return []any{map[string]any{"text": s}}, nil
 	}
 	var parts []struct {
-		Type     string `json:"type"`
-		Text     string `json:"text"`
-		ImageURL struct {
-			URL string `json:"url"`
-		} `json:"image_url"`
-		VideoURL struct {
-			URL string `json:"url"`
-		} `json:"video_url"`
+		Type       string        `json:"type"`
+		Text       string        `json:"text"`
+		ImageURL   geminiLinkRef `json:"image_url"`
+		VideoURL   geminiLinkRef `json:"video_url"`
 		InputAudio struct {
 			Data   string `json:"data"`
 			Format string `json:"format"`
 		} `json:"input_audio"`
+		File struct {
+			FileData string `json:"file_data"`
+		} `json:"file"`
 	}
-	if json.Unmarshal(raw, &parts) != nil {
-		return nil
+	if err := json.Unmarshal(raw, &parts); err != nil {
+		return nil, errors.New("content must be a string or an array of content parts")
 	}
 	var out []any
-	for _, p := range parts {
+	for i, p := range parts {
 		switch p.Type {
 		case "text":
 			if p.Text != "" {
 				out = append(out, map[string]any{"text": p.Text})
 			}
 		case "image_url", "video_url":
-			u := p.ImageURL.URL
+			u := string(p.ImageURL)
 			if p.Type == "video_url" {
-				u = p.VideoURL.URL
+				u = string(p.VideoURL)
 			}
-			if mime, data, ok := strings.Cut(strings.TrimPrefix(u, "data:"), ";base64,"); ok && strings.HasPrefix(u, "data:") {
-				out = append(out, map[string]any{"inlineData": map[string]any{"mimeType": mime, "data": data}})
+			part, err := geminiLinkPart(u)
+			if err != nil {
+				return nil, fmt.Errorf("content[%d]: %s: %w", i, p.Type, err)
 			}
+			out = append(out, part)
 		case "input_audio":
 			if p.InputAudio.Data != "" {
 				out = append(out, map[string]any{"inlineData": map[string]any{"mimeType": geminiAudioMIME(p.InputAudio.Format), "data": p.InputAudio.Data}})
 			}
+		case "file":
+			mime, data, ok := parseDataURL(p.File.FileData)
+			if !ok {
+				return nil, fmt.Errorf("content[%d]: a file part must carry file_data as a base64 data URL", i)
+			}
+			out = append(out, map[string]any{"inlineData": map[string]any{"mimeType": mime, "data": data}})
+		case "refusal":
+			// OpenAI's note on an earlier answer; nothing to replay.
+		default:
+			return nil, fmt.Errorf("content[%d]: part type %q is not supported", i, p.Type)
 		}
 	}
-	return out
+	return out, nil
+}
+
+// geminiLinkRef is an image_url or video_url: {"url": …}, or just the link.
+type geminiLinkRef string
+
+func (l *geminiLinkRef) UnmarshalJSON(raw []byte) error {
+	var link string
+	if json.Unmarshal(raw, &link) == nil {
+		*l = geminiLinkRef(link)
+		return nil
+	}
+	var ref struct {
+		URL string `json:"url"`
+	}
+	err := json.Unmarshal(raw, &ref)
+	*l = geminiLinkRef(ref.URL)
+	return err
+}
+
+// geminiLinkPart is a picture or video given as a data URL (sent inline) or
+// as a web link, which Google fetches itself (fileData; "External HTTP /
+// Signed URLs", ai.google.dev/gemini-api/docs/file-input-methods).
+func geminiLinkPart(link string) (map[string]any, error) {
+	if mime, data, ok := strings.Cut(strings.TrimPrefix(link, "data:"), ";base64,"); ok && strings.HasPrefix(link, "data:") {
+		return map[string]any{"inlineData": map[string]any{"mimeType": mime, "data": data}}, nil
+	}
+	u, err := url.Parse(link)
+	if err != nil || (u.Scheme != "https" && u.Scheme != "http") || u.Host == "" {
+		return nil, errors.New("send a web link or a base64 data URL")
+	}
+	file := map[string]any{"fileUri": link}
+	if mime := geminiLinkMIME[strings.ToLower(path.Ext(u.Path))]; mime != "" {
+		file["mimeType"] = mime
+	}
+	return map[string]any{"fileData": file}, nil
+}
+
+// geminiLinkMIME is the type of a linked file by its extension. A link
+// without a known one goes without a type (Google calls the field optional).
+var geminiLinkMIME = map[string]string{
+	".png": "image/png", ".jpg": "image/jpeg", ".jpeg": "image/jpeg", ".webp": "image/webp", ".bmp": "image/bmp",
+	".mp4": "video/mp4", ".mpeg": "video/mpeg", ".mpg": "video/mpg", ".mov": "video/quicktime", ".webm": "video/webm",
+	".avi": "video/avi", ".wmv": "video/wmv", ".flv": "video/x-flv", ".3gp": "video/3gpp",
 }
 
 // geminiAudioMIME is the MIME type of an input_audio format.
@@ -421,9 +587,14 @@ type geminiNativeResponse struct {
 					MIMEType string `json:"mimeType"`
 					Data     string `json:"data"`
 				} `json:"inlineData"`
+				// A tool Google runs, and its answer: sent when functions
+				// are offered beside it (includeServerSideToolInvocations).
+				ToolCall     *geminiToolStep `json:"toolCall"`
+				ToolResponse *geminiToolStep `json:"toolResponse"`
 			} `json:"parts"`
 		} `json:"content"`
 		FinishReason       string           `json:"finishReason"`
+		FinishMessage      string           `json:"finishMessage"`
 		GroundingMetadata  *geminiGrounding `json:"groundingMetadata"`
 		URLContextMetadata *struct {
 			URLMetadata []struct {
@@ -450,6 +621,14 @@ type geminiNativeResponse struct {
 	ModelVersion string          `json:"modelVersion"`
 	ResponseID   string          `json:"responseId"`
 	Error        json.RawMessage `json:"error"`
+}
+
+type geminiToolStep struct {
+	ID       string `json:"id"`
+	ToolType string `json:"toolType"`
+	Args     struct {
+		Queries []string `json:"queries"`
+	} `json:"args"`
 }
 
 // geminiFilterReasons are the finish and block reasons that mean Google's
@@ -486,25 +665,112 @@ type geminiGrounding struct {
 			Title string `json:"title"`
 		} `json:"web"`
 	} `json:"groundingChunks"`
+	// GroundingSupports say which part of the answer rests on which chunks.
+	GroundingSupports []struct {
+		Segment struct {
+			// Bytes from the start of the answer, end exclusive.
+			StartIndex int    `json:"startIndex"`
+			EndIndex   int    `json:"endIndex"`
+			Text       string `json:"text"`
+		} `json:"segment"`
+		GroundingChunkIndices []int `json:"groundingChunkIndices"`
+	} `json:"groundingSupports"`
+	// SearchEntryPoint holds Google's Search Suggestions, ready to show.
+	// Google's terms require them beside a grounded answer.
+	SearchEntryPoint struct {
+		RenderedContent string `json:"renderedContent"`
+	} `json:"searchEntryPoint"`
 }
 
-// geminiFinish maps native finish reasons.
+// maxSearchSuggestions bounds the Search Suggestions passed on, in bytes.
+const maxSearchSuggestions = 64 << 10
+
+// annotations are the citations of a grounded answer, said being its text so
+// far: one per supported part and source, then the sources no part names.
+func (g *geminiGrounding) annotations(said string) []any {
+	var out []any
+	named := map[int]bool{}
+	for _, s := range g.GroundingSupports {
+		start, end, ok := geminiSegment(said, s.Segment.StartIndex, s.Segment.EndIndex, s.Segment.Text)
+		if !ok {
+			continue
+		}
+		for _, i := range s.GroundingChunkIndices {
+			if i < 0 || i >= len(g.GroundingChunks) || g.GroundingChunks[i].Web == nil || g.GroundingChunks[i].Web.URI == "" {
+				continue
+			}
+			named[i] = true
+			w := g.GroundingChunks[i].Web
+			out = append(out, urlCitation(w.URI, w.Title, start, end))
+		}
+	}
+	for i, ch := range g.GroundingChunks {
+		if ch.Web != nil && ch.Web.URI != "" && !named[i] {
+			out = append(out, urlCitation(ch.Web.URI, ch.Web.Title, 0, 0))
+		}
+	}
+	return out
+}
+
+// geminiSegment turns a segment's bytes into characters of said. Google's
+// offsets are checked against the text it quotes; when they do not agree the
+// quoted text is looked up.
+func geminiSegment(said string, start, end int, text string) (from, to int, ok bool) {
+	if start < 0 || end <= start || end > len(said) || (text != "" && said[start:end] != text) {
+		if text == "" {
+			return 0, 0, false
+		}
+		if start = strings.LastIndex(said, text); start < 0 {
+			return 0, 0, false
+		}
+		end = start + len(text)
+	}
+	from = utf8.RuneCountInString(said[:start])
+	return from, from + utf8.RuneCountInString(said[start:end]), true
+}
+
+// geminiFinish maps native finish reasons. Only STOP is a finished answer: for
+// a reason such as MALFORMED_FUNCTION_CALL Google gave up on it, and what
+// arrived, if anything, is incomplete.
 func geminiFinish(r string) string {
 	switch r {
 	case "":
 		return ""
-	case "MAX_TOKENS":
-		return "length"
+	case "STOP", "FINISH_REASON_UNSPECIFIED":
+		return "stop"
 	}
 	if geminiFilterReasons[r] {
 		return "content_filter"
 	}
-	return "stop"
+	return "length"
+}
+
+// geminiGaveUp says in plain words that Google ended a reply unfinished for a
+// reason other than its length or its content filter, "" for any other end.
+func geminiGaveUp(reason, message string) string {
+	if geminiFinish(reason) != "length" || reason == "MAX_TOKENS" || reason == "CONTINUATION" {
+		return ""
+	}
+	s := "Google ended this reply before it was finished (" + reason + ")"
+	if m := strings.TrimSuffix(strings.TrimSpace(message), "."); m != "" {
+		s += ": " + m
+	}
+	return s
+}
+
+// geminiCallsFinish is the finish reason of a reply that holds tool calls:
+// tool_calls, unless the reply was cut or stopped and calls may be missing.
+func geminiCallsFinish(finish string) string {
+	if finish == "length" || finish == "content_filter" {
+		return finish
+	}
+	return "tool_calls"
 }
 
 // geminiNativeDeltas renders one native response (or stream chunk) as chat
-// deltas: text, reasoning, tool calls, activity, annotations.
-func geminiNativeDeltas(r *geminiNativeResponse, toolIndex *int) (deltas []map[string]any, finish string) {
+// deltas: text, reasoning, tool calls, activity, annotations. said collects
+// the answer's text, which citations point into.
+func geminiNativeDeltas(r *geminiNativeResponse, toolIndex *int, said *strings.Builder) (deltas []map[string]any, finish string) {
 	for _, c := range r.Candidates {
 		for _, p := range c.Content.Parts {
 			switch {
@@ -540,6 +806,7 @@ func geminiNativeDeltas(r *geminiNativeResponse, toolIndex *int) (deltas []map[s
 			case p.Thought && p.Text != "":
 				deltas = append(deltas, map[string]any{"reasoning_content": p.Text})
 			case p.Text != "":
+				said.WriteString(p.Text)
 				deltas = append(deltas, map[string]any{"content": p.Text})
 			}
 		}
@@ -553,16 +820,13 @@ func geminiNativeDeltas(r *geminiNativeResponse, toolIndex *int) (deltas []map[s
 						}{ch.Web.URI})
 					}
 				}
-				deltas = append(deltas, activityDelta("web_search", "done", a))
-			}
-			var anns []any
-			for _, ch := range g.GroundingChunks {
-				if ch.Web != nil && ch.Web.URI != "" {
-					anns = append(anns, map[string]any{"type": "url_citation", "url_citation": map[string]any{
-						"url": ch.Web.URI, "title": ch.Web.Title, "start_index": 0, "end_index": 0}})
+				d := activityDelta("web_search", "done", a)
+				if html := g.SearchEntryPoint.RenderedContent; html != "" && len(html) <= maxSearchSuggestions {
+					d["janus_activity"].(map[string]any)["search_suggestions"] = html
 				}
+				deltas = append(deltas, d)
 			}
-			if len(anns) > 0 {
+			if anns := g.annotations(said.String()); len(anns) > 0 {
 				deltas = append(deltas, map[string]any{"annotations": anns})
 			}
 		}
@@ -576,6 +840,9 @@ func geminiNativeDeltas(r *geminiNativeResponse, toolIndex *int) (deltas []map[s
 		}
 		if f := geminiFinish(c.FinishReason); f != "" {
 			finish = f
+		}
+		if why := geminiGaveUp(c.FinishReason, c.FinishMessage); why != "" {
+			deltas = append(deltas, map[string]any{"refusal": why})
 		}
 	}
 	if refusal := geminiRefusal(r); refusal != "" {
@@ -645,7 +912,8 @@ func geminiNativeCompletion(body []byte, model string) ([]byte, error) {
 		return body, nil
 	}
 	idx := 0
-	deltas, finish := geminiNativeDeltas(&r, &idx)
+	var said strings.Builder
+	deltas, finish := geminiNativeDeltas(&r, &idx, &said)
 	msg := map[string]any{"role": "assistant"}
 	var text, reasoning, refusal strings.Builder
 	var calls, anns, acts []any
@@ -685,7 +953,7 @@ func geminiNativeCompletion(body []byte, model string) ([]byte, error) {
 	}
 	if len(calls) > 0 {
 		msg["tool_calls"] = calls
-		finish = "tool_calls"
+		finish = geminiCallsFinish(finish)
 	}
 	if len(anns) > 0 {
 		msg["annotations"] = anns
@@ -716,6 +984,8 @@ type geminiNativeStream struct {
 	done    atomic.Bool
 	// raw: the upstream answered with a non-SSE (error) body.
 	raw bool
+	// said is the answer's text so far.
+	said strings.Builder
 }
 
 func (t *geminiNativeStream) chunk(delta map[string]any, finish *string, usage map[string]any) []byte {
@@ -767,7 +1037,7 @@ func (t *geminiNativeStream) TransformStreamLine(line []byte) ([]byte, error) {
 		}
 		out = append(out, t.chunk(map[string]any{"role": "assistant", "content": ""}, nil, nil)...)
 	}
-	deltas, finish := geminiNativeDeltas(&r, &t.tools)
+	deltas, finish := geminiNativeDeltas(&r, &t.tools, &t.said)
 	for _, d := range deltas {
 		out = append(out, t.chunk(d, nil, nil)...)
 	}
@@ -788,7 +1058,7 @@ func (t *geminiNativeStream) end() []byte {
 	}
 	finish := t.finish
 	if t.tools > 0 {
-		finish = "tool_calls"
+		finish = geminiCallsFinish(finish)
 	}
 	if finish == "" {
 		finish = "stop"
@@ -801,15 +1071,26 @@ func (t *geminiNativeStream) end() []byte {
 	return append(out, []byte("data: [DONE]\n\n")...)
 }
 
-// FinishStream ends the stream when the upstream closes (no [DONE]).
-func (t *geminiNativeStream) FinishStream() []byte { return t.end() }
+// FinishStream ends the stream when the upstream closes (no [DONE]). Google's
+// last chunk carries a finishReason; without one the answer was cut short and
+// must not be closed as if it were complete.
+func (t *geminiNativeStream) FinishStream() []byte {
+	if t.finish == "" {
+		return nil
+	}
+	return t.end()
+}
 
 // geminiNativeCollector meters native stream chunks: token counts from
 // the latest usageMetadata; search queries summed over the chunks that
-// carry grounding metadata (each query is billed once).
+// carry grounding metadata (each query is billed once). That metadata comes
+// at the end of an answer, so a stream that was cut is counted by the searches
+// it showed as well: a search step's queries once its response is there.
 type geminiNativeCollector struct {
 	usage   Usage
-	queries map[string]bool
+	queries searchesSeen
+	asked   map[string][]string // queries of the search steps, by step
+	ran     searchesSeen
 }
 
 func (c *geminiNativeCollector) Feed(line []byte) {
@@ -833,21 +1114,38 @@ func (c *geminiNativeCollector) Feed(line []byte) {
 		if g := cand.GroundingMetadata; g != nil {
 			for _, q := range g.WebSearchQueries {
 				if q = strings.TrimSpace(q); q != "" {
-					if c.queries == nil {
-						c.queries = map[string]bool{}
+					c.queries.add(q)
+				}
+			}
+		}
+		for _, p := range cand.Content.Parts {
+			if t := p.ToolCall; t != nil && strings.HasPrefix(t.ToolType, "GOOGLE_SEARCH") {
+				if c.asked == nil {
+					c.asked = map[string][]string{}
+				}
+				c.asked[t.ID] = t.Args.Queries
+			}
+			if t := p.ToolResponse; t != nil {
+				for _, q := range c.asked[t.ID] {
+					if q = strings.TrimSpace(q); q != "" {
+						c.ran.add(q)
 					}
-					c.queries[q] = true
 				}
 			}
 		}
 	}
-	if n := int64(len(c.queries)); n > 0 {
-		c.usage.ToolCalls = map[string]int64{ToolWebSearch: n}
-		c.usage.ToolFeeNano = n * geminiSearchFeeNano
-	}
 }
 
-func (c *geminiNativeCollector) Usage() Usage { return c.usage }
+func (c *geminiNativeCollector) Usage() Usage {
+	seen := c.queries
+	if c.usage.FinishReason == "" || len(seen) == 0 {
+		seen = maps.Clone(seen)
+		for q := range c.ran {
+			seen.add(q)
+		}
+	}
+	return seen.apply(c.usage, geminiSearchFeeNano)
+}
 
 // geminiNativeHeaders authenticates a native request.
 func geminiNativeHeaders(src http.Header, key string) http.Header {

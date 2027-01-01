@@ -1,10 +1,13 @@
 package httpapi
 
 import (
+	"context"
 	"errors"
+	"fmt"
 	"net/http"
 	"net/url"
 	"regexp"
+	"slices"
 	"strings"
 
 	"github.com/go-chi/chi/v5"
@@ -61,7 +64,7 @@ func (s *Server) handleProviderLogin(w http.ResponseWriter, r *http.Request) {
 	}
 	target, err := p.AuthCodeURL(r.Context(), redirectTo)
 	if err != nil {
-		s.renderLoginError(w, r, "Sign-in could not be started. Try again.")
+		s.providerSignInError(w, r, chi.URLParam(r, "slug"), err)
 		return
 	}
 	s.bindLoginToBrowser(w, target)
@@ -90,13 +93,13 @@ func (s *Server) handleProviderCallback(w http.ResponseWriter, r *http.Request) 
 	}
 	identity, redirectTo, err := p.Exchange(r.Context(), code, state)
 	if err != nil {
-		s.Logger.WarnContext(r.Context(), "oidc exchange failed", "provider", row.Slug, "error", err.Error())
-		s.renderLoginError(w, r, err.Error())
+		s.providerSignInError(w, r, row.Slug, err)
 		return
 	}
 	// Subjects are only unique within one issuer; namespace them so two
 	// providers can never collide on "sub=1".
 	identity.Subject = row.Slug + ":" + identity.Subject
+	identity.Provider = row.Slug
 	// Per-provider admin groups compose with JANUS_ADMIN_GROUPS (OR) and are
 	// re-evaluated on every sign-in like the global ones.
 	s.completeSignInWith(w, r, identity, redirectTo, row.AdminGroups)
@@ -127,6 +130,21 @@ type identityProviderBody struct {
 	AdminGroups  []string `json:"admin_groups"`
 	Enabled      *bool    `json:"enabled"`
 	SortOrder    int      `json:"sort_order"`
+	// ConfirmSameDirectory: the administrator says that the new issuer is the
+	// directory the slug's accounts came from (see sameDirectory).
+	ConfirmSameDirectory bool `json:"confirm_same_directory"`
+}
+
+// storedProviderBody is what a PUT starts from: an optional field the caller
+// leaves out keeps its stored value instead of falling back to the default. An
+// explicit "" or [] still means the default. slug, name, issuer_url and
+// client_id stay required, and a blank client_secret keeps the stored one.
+func storedProviderBody(p *store.IdentityProvider) identityProviderBody {
+	enabled := p.Enabled
+	return identityProviderBody{
+		Scopes: slices.Clone(p.Scopes), EmailClaim: p.EmailClaim, NameClaim: p.NameClaim, GroupsClaim: p.GroupsClaim,
+		AdminGroups: slices.Clone(p.AdminGroups), Enabled: &enabled, SortOrder: p.SortOrder,
+	}
 }
 
 func (b identityProviderBody) validate() (store.IdentityProviderInput, *APIError) {
@@ -164,6 +182,16 @@ func (s *Server) withCallback(p *store.IdentityProvider) map[string]any {
 	}
 }
 
+// providerAudit is a provider in the audit log: every setting an administrator
+// can change, without the client secret.
+func providerAudit(p *store.IdentityProvider) map[string]any {
+	return map[string]any{
+		"slug": p.Slug, "name": p.Name, "issuer_url": p.IssuerURL, "client_id": p.ClientID, "scopes": p.Scopes,
+		"email_claim": p.EmailClaim, "name_claim": p.NameClaim, "groups_claim": p.GroupsClaim, "admin_groups": p.AdminGroups,
+		"enabled": p.Enabled, "sort_order": p.SortOrder,
+	}
+}
+
 func (s *Server) handleAdminListIdentityProviders(w http.ResponseWriter, r *http.Request) {
 	rows, err := s.Store.ListIdentityProviders(r.Context())
 	if err != nil {
@@ -172,7 +200,14 @@ func (s *Server) handleAdminListIdentityProviders(w http.ResponseWriter, r *http
 	}
 	out := make([]map[string]any, 0, len(rows))
 	for _, p := range rows {
-		out = append(out, s.withCallback(p))
+		used, err := s.providerSlugInUse(r.Context(), p.Slug)
+		if err != nil {
+			WriteError(w, r, err)
+			return
+		}
+		row := s.withCallback(p)
+		row["slug_locked"] = used
+		out = append(out, row)
 	}
 	WriteJSON(w, http.StatusOK, map[string]any{"providers": out, "licensed": s.requireFeature("multi_oidc") == nil})
 }
@@ -188,8 +223,17 @@ func (s *Server) handleAdminCreateIdentityProvider(w http.ResponseWriter, r *htt
 		WriteError(w, r, apiErr)
 		return
 	}
+	if reservedSlugs[in.Slug] {
+		WriteError(w, r, errReservedSlug())
+		return
+	}
 	if in.ClientSecret == "" {
 		WriteError(w, r, ErrInvalidRequest("client_secret is required when creating a provider"))
+		return
+	}
+	accounts, err := s.sameDirectory(r.Context(), "", in.Slug, body.ConfirmSameDirectory)
+	if err != nil {
+		WriteError(w, r, err)
 		return
 	}
 	p, err := s.Store.CreateIdentityProvider(r.Context(), s.Cipher, in)
@@ -201,8 +245,68 @@ func (s *Server) handleAdminCreateIdentityProvider(w http.ResponseWriter, r *htt
 		WriteError(w, r, ErrInternal())
 		return
 	}
-	s.audit(r, "identity_provider.create", "identity_provider", p.ID, nil, map[string]any{"slug": p.Slug, "issuer_url": p.IssuerURL})
+	after := providerAudit(p)
+	auditSameDirectory(after, accounts)
+	s.audit(r, "identity_provider.create", "identity_provider", p.ID, nil, after)
 	WriteJSON(w, http.StatusCreated, s.withCallback(p))
+}
+
+// reservedSlugs name something else in an account's sign-in id or in the
+// directory sync setting.
+var reservedSlugs = map[string]bool{store.SCIMProviderMain: true, store.SCIMProviderLDAP: true, "local": true, "scim": true, "purged": true}
+
+func errReservedSlug() *APIError {
+	return ErrInvalidRequest("Janus uses this slug itself. Choose another one.").WithParam("slug")
+}
+
+// providerSlugInUse reports that accounts, or the directory sync setting, are
+// tied to a provider's slug.
+func (s *Server) providerSlugInUse(ctx context.Context, slug string) (bool, error) {
+	chosen, err := s.Store.SCIMSignInProvider(ctx)
+	if err != nil || chosen == slug {
+		return err == nil, err
+	}
+	n, err := s.Store.AccountsFromProvider(ctx, slug)
+	return n > 0, err
+}
+
+// sameDirectory guards the accounts tied to a slug when another issuer takes
+// their place. A subject is unique within one issuer only: behind a different
+// directory the same one can be somebody else, who would get the account. Only
+// the administrator knows whether it is the same directory, so they have to
+// say so. It returns how many accounts that was about. id is the provider being
+// changed, "" for a new one.
+func (s *Server) sameDirectory(ctx context.Context, id, slug string, confirmed bool) (int, error) {
+	if p, err := s.Store.IdentityProviderBySlug(ctx, slug); err == nil && p.ID != id {
+		return 0, nil // Another provider has the slug: the save is refused for that.
+	} else if err != nil && !errors.Is(err, store.ErrNotFound) {
+		return 0, err
+	}
+	n, err := s.Store.AccountsFromProvider(ctx, slug)
+	if err != nil || n == 0 || confirmed {
+		return n, err
+	}
+	accounts, belong := "1 account", "belongs"
+	if n > 1 {
+		accounts, belong = fmt.Sprintf("%d accounts", n), "belong"
+	}
+	return n, ErrConflict(accounts + " already " + belong + " to the slug " + slug + ". Confirm that the issuer is the same directory at a new address. " +
+		"If it is a different directory, someone could be signed in to another person's account: add it as a new provider with a slug of its own instead.").
+		WithParam("confirm_same_directory")
+}
+
+// auditSameDirectory adds a confirmation that was needed to an audit value.
+func auditSameDirectory(value map[string]any, accounts int) {
+	if accounts > 0 {
+		value["confirmed_same_directory"], value["accounts_affected"] = true, accounts
+	}
+}
+
+// sameIssuer reports whether two issuer URLs are one, however they are written.
+func sameIssuer(a, b string) bool {
+	x, errX := url.Parse(strings.TrimSpace(a))
+	y, errY := url.Parse(strings.TrimSpace(b))
+	return errX == nil && errY == nil && sameDestination(a, b) && strings.TrimRight(x.Path, "/") == strings.TrimRight(y.Path, "/") && x.RawQuery == y.RawQuery
 }
 
 func (s *Server) handleAdminUpdateIdentityProvider(w http.ResponseWriter, r *http.Request) {
@@ -212,7 +316,11 @@ func (s *Server) handleAdminUpdateIdentityProvider(w http.ResponseWriter, r *htt
 		WriteError(w, r, ErrNotFoundf("identity provider"))
 		return
 	}
-	var body identityProviderBody
+	if err != nil {
+		WriteError(w, r, err)
+		return
+	}
+	body := storedProviderBody(before)
 	if apiErr := decodeAuthJSON(w, r, &body); apiErr != nil {
 		WriteError(w, r, apiErr)
 		return
@@ -222,9 +330,38 @@ func (s *Server) handleAdminUpdateIdentityProvider(w http.ResponseWriter, r *htt
 		WriteError(w, r, apiErr)
 		return
 	}
+	if in.Enabled && !before.Enabled {
+		if err := s.requireFeature("multi_oidc"); err != nil {
+			WriteError(w, r, err)
+			return
+		}
+	}
 	if in.ClientSecret == "" && !sameDestination(before.IssuerURL, in.IssuerURL) {
 		WriteError(w, r, errSecretNeedsReentry("client secret", "client_secret"))
 		return
+	}
+	if in.Slug != before.Slug {
+		if reservedSlugs[in.Slug] {
+			WriteError(w, r, errReservedSlug())
+			return
+		}
+		used, err := s.providerSlugInUse(r.Context(), before.Slug)
+		if err != nil {
+			WriteError(w, r, err)
+			return
+		}
+		if used {
+			WriteError(w, r, ErrConflict("The slug cannot be changed any more: people have signed in with this provider, or directory sync uses it, and their accounts are tied to it.").WithParam("slug"))
+			return
+		}
+	}
+	accounts := 0
+	if in.Slug != before.Slug || !sameIssuer(before.IssuerURL, in.IssuerURL) {
+		// A slug taken over from a deleted provider may still have accounts.
+		if accounts, err = s.sameDirectory(r.Context(), id, in.Slug, body.ConfirmSameDirectory); err != nil {
+			WriteError(w, r, err)
+			return
+		}
 	}
 	p, err := s.Store.UpdateIdentityProvider(r.Context(), s.Cipher, id, in)
 	if errors.Is(err, store.ErrProviderSlugTaken) {
@@ -239,8 +376,10 @@ func (s *Server) handleAdminUpdateIdentityProvider(w http.ResponseWriter, r *htt
 		s.Registry.Forget(before.Slug)
 	}
 	s.reevaluateGroupAdmins(r.Context())
-	s.audit(r, "identity_provider.update", "identity_provider", p.ID, map[string]any{"slug": before.Slug, "enabled": before.Enabled, "issuer_url": before.IssuerURL},
-		map[string]any{"slug": p.Slug, "enabled": p.Enabled, "issuer_url": p.IssuerURL, "client_secret_changed": in.ClientSecret != ""})
+	after := providerAudit(p)
+	after["client_secret_changed"] = in.ClientSecret != ""
+	auditSameDirectory(after, accounts)
+	s.audit(r, "identity_provider.update", "identity_provider", p.ID, providerAudit(before), after)
 	WriteJSON(w, http.StatusOK, s.withCallback(p))
 }
 
@@ -251,6 +390,20 @@ func (s *Server) handleAdminDeleteIdentityProvider(w http.ResponseWriter, r *htt
 		WriteError(w, r, ErrNotFoundf("identity provider"))
 		return
 	}
+	if err != nil {
+		WriteError(w, r, err)
+		return
+	}
+	chosen, err := s.Store.SCIMSignInProvider(r.Context())
+	if err != nil {
+		WriteError(w, r, err)
+		return
+	}
+	if chosen == before.Slug {
+		// Synced people who have not signed in yet could not sign in at all.
+		WriteError(w, r, ErrConflict("Directory sync uses this provider: the people it adds sign in with it. Choose another one first under Settings → Sign-in & provisioning → Synced people sign in with."))
+		return
+	}
 	if err := s.Store.DeleteIdentityProvider(r.Context(), id); err != nil {
 		WriteError(w, r, ErrInternal())
 		return
@@ -259,7 +412,7 @@ func (s *Server) handleAdminDeleteIdentityProvider(w http.ResponseWriter, r *htt
 		s.Registry.Forget(before.Slug)
 	}
 	s.reevaluateGroupAdmins(r.Context())
-	s.audit(r, "identity_provider.delete", "identity_provider", id, map[string]any{"slug": before.Slug}, nil)
+	s.audit(r, "identity_provider.delete", "identity_provider", id, providerAudit(before), nil)
 	w.WriteHeader(http.StatusNoContent)
 }
 

@@ -8,6 +8,7 @@ import (
 	"net/http"
 	"strings"
 	"time"
+	"unicode/utf8"
 )
 
 func init() { Register(&Anthropic{}) }
@@ -115,7 +116,7 @@ func (a *Anthropic) Prepare(up Upstream, req *Request) (*Prepared, error) {
 	if !isChatCompletions(req) {
 		return &Prepared{URL: joinURL(up.BaseURL, req.Path), Header: header, Body: req.Body}, nil
 	}
-	body, err := chatToMessages(req.Body)
+	body, err := chatToMessagesUpTo(req.Body, req.MaxOutput)
 	if err != nil {
 		return nil, err
 	}
@@ -173,16 +174,20 @@ type chatMessage struct {
 // stream_options — usage is always reported), or rejected with an error
 // naming the field when honoring it silently is impossible (n > 1, audio
 // input). Nothing is discarded by accident.
-func chatToMessages(body []byte) ([]byte, error) {
+func chatToMessages(body []byte) ([]byte, error) { return chatToMessagesUpTo(body, 0) }
+
+// chatToMessagesUpTo is chatToMessages for a model whose output limit the
+// provider reported (0: not known, the model's generation decides).
+func chatToMessagesUpTo(body []byte, maxOutput int64) ([]byte, error) {
 	if len(body) == 0 {
 		return body, nil
 	}
 	var in chatCompletionRequest
 	if err := json.Unmarshal(body, &in); err != nil {
-		return nil, fmt.Errorf("parse chat completion request: %w", err)
+		return nil, callerError("", fmt.Errorf("parse chat completion request: %w", err))
 	}
 	if in.N != nil && *in.N > 1 {
-		return nil, fmt.Errorf("anthropic: n=%d is not supported by the Messages API; request one completion at a time", *in.N)
+		return nil, callerError("n", fmt.Errorf("n=%d is not supported by the Anthropic Messages API; request one completion at a time", *in.N))
 	}
 
 	out := map[string]any{"model": in.Model, "stream": in.Stream}
@@ -197,13 +202,13 @@ func chatToMessages(body []byte) ([]byte, error) {
 	for i, raw := range in.Messages {
 		var m chatMessage
 		if err := json.Unmarshal(raw, &m); err != nil {
-			return nil, fmt.Errorf("parse chat message %d: %w", i, err)
+			return nil, callerError("messages", fmt.Errorf("parse chat message %d: %w", i, err))
 		}
 		switch m.Role {
 		case "system", "developer":
 			blocks, err := systemBlocks(m.Content)
 			if err != nil {
-				return nil, fmt.Errorf("message %d: %w", i, err)
+				return nil, callerError("messages", fmt.Errorf("message %d: %w", i, err))
 			}
 			for _, b := range blocks {
 				if _, isString := b.(string); !isString {
@@ -215,13 +220,13 @@ func chatToMessages(body []byte) ([]byte, error) {
 		case "tool", "function":
 			block, err := toolResultBlock(m)
 			if err != nil {
-				return nil, fmt.Errorf("message %d: %w", i, err)
+				return nil, callerError("messages", fmt.Errorf("message %d: %w", i, err))
 			}
 			appendTurn(&messages, "user", []any{block})
 		case "assistant":
 			blocks, err := assistantBlocks(m)
 			if err != nil {
-				return nil, fmt.Errorf("message %d: %w", i, err)
+				return nil, callerError("messages", fmt.Errorf("message %d: %w", i, err))
 			}
 			if len(blocks) == 0 {
 				continue // an empty assistant turn carries nothing Anthropic accepts
@@ -230,11 +235,11 @@ func chatToMessages(body []byte) ([]byte, error) {
 		case "user":
 			blocks, err := userBlocks(m.Content)
 			if err != nil {
-				return nil, fmt.Errorf("message %d: %w", i, err)
+				return nil, callerError("messages", fmt.Errorf("message %d: %w", i, err))
 			}
 			appendTurn(&messages, "user", blocks)
 		default:
-			return nil, fmt.Errorf("message %d: role %q has no Messages API equivalent", i, m.Role)
+			return nil, callerError("messages", fmt.Errorf("message %d: role %q has no Messages API equivalent", i, m.Role))
 		}
 	}
 	trimTrailingAssistantWhitespace(messages)
@@ -275,6 +280,9 @@ func chatToMessages(body []byte) ([]byte, error) {
 			// 4,096). Non-streamed requests keep the short default —
 			// Anthropic refuses long non-streamed calls.
 			out["max_tokens"] = claudeMaxOutput(in.Model)
+			if maxOutput > 0 {
+				out["max_tokens"] = int(maxOutput)
+			}
 		}
 	}
 	if in.Temperature != nil {
@@ -292,30 +300,39 @@ func chatToMessages(body []byte) ([]byte, error) {
 
 	// Tools: OpenAI wraps the schema under function.parameters; Anthropic
 	// takes it flat as input_schema.
+	var tools []map[string]any
 	if len(in.Tools) > 0 {
-		tools := make([]map[string]any, 0, len(in.Tools))
+		tools = make([]map[string]any, 0, len(in.Tools))
 		for i, raw := range in.Tools {
 			tool, err := anthropicTool(raw)
 			if err != nil {
-				return nil, fmt.Errorf("tools[%d]: %w", i, err)
+				return nil, callerError("tools", fmt.Errorf("tools[%d]: %w", i, err))
 			}
 			tools = append(tools, tool)
 		}
 		out["tools"] = tools
 		if choice, err := anthropicToolChoice(in.ToolChoice, in.ParallelToolCalls); err != nil {
-			return nil, err
+			return nil, callerError("tool_choice", err)
 		} else if choice != nil {
 			out["tool_choice"] = choice
 		}
 	}
 
-	// response_format: the Messages API has no JSON mode, so the constraint
-	// is expressed the way Anthropic documents it — as an instruction in
-	// the system prompt (with the schema inlined for json_schema). The
-	// request still succeeds and the model is told exactly what to emit.
-	if instruction, err := responseFormatInstruction(in.ResponseFormat); err != nil {
-		return nil, err
-	} else if instruction != "" {
+	// response_format: a JSON schema goes to output_config.format, which
+	// Claude enforces, when the model and the schema allow it
+	// (anthropic_json.go; set below, next to the effort). Otherwise the
+	// constraint is an instruction in the system prompt, with the schema
+	// inlined for json_schema: the Messages API has no plain JSON mode.
+	instruction, err := responseFormatInstruction(in.ResponseFormat)
+	if err != nil {
+		return nil, callerError("response_format", err)
+	}
+	outputFormat := claudeOutputFormat(in.Model, in.ResponseFormat, messages)
+	claudeStrictTools(in.Model, in.Tools, tools, outputFormat)
+	if outputFormat != nil {
+		instruction = ""
+	}
+	if instruction != "" {
 		switch sys := out["system"].(type) {
 		case string:
 			out["system"] = sys + "\n\n" + instruction
@@ -341,6 +358,14 @@ func chatToMessages(body []byte) ([]byte, error) {
 		out["thinking"] = in.Thinking
 	} else {
 		applyAnthropicEffort(out, in.Model, chatEffort(in.ReasoningEffort, in.Reasoning), in.MaxCompletionTokens != nil || in.MaxTokens != nil)
+	}
+	if outputFormat != nil {
+		cfg, _ := out["output_config"].(map[string]any)
+		if cfg == nil {
+			cfg = map[string]any{}
+		}
+		cfg["format"] = outputFormat
+		out["output_config"] = cfg
 	}
 
 	encoded, err := json.Marshal(out)
@@ -528,8 +553,12 @@ func assistantBlocks(m chatMessage) ([]any, error) {
 				blocks = append(blocks, map[string]any{"type": "text", "text": text})
 			}
 		} else {
+			// Numbers keep their digits: a replayed tool_use block may hold
+			// a 64-bit id.
 			var parts []map[string]any
-			if err := json.Unmarshal(m.Content, &parts); err != nil {
+			dec := json.NewDecoder(bytes.NewReader(m.Content))
+			dec.UseNumber()
+			if err := dec.Decode(&parts); err != nil {
 				return nil, fmt.Errorf("assistant content must be a string or an array of content parts")
 			}
 			for _, p := range parts {
@@ -552,17 +581,30 @@ func assistantBlocks(m chatMessage) ([]any, error) {
 		if call.Type != "" && call.Type != "function" {
 			return nil, fmt.Errorf("tool_calls[%d]: type %q is not supported", i, call.Type)
 		}
-		input := map[string]any{}
-		if args := strings.TrimSpace(call.Function.Arguments); args != "" {
-			if err := json.Unmarshal([]byte(args), &input); err != nil {
-				return nil, fmt.Errorf("tool_calls[%d]: arguments must be a JSON object: %w", i, err)
-			}
+		input, err := callArguments(call.Function.Arguments)
+		if err != nil {
+			return nil, fmt.Errorf("tool_calls[%d]: arguments must be a JSON object: %w", i, err)
 		}
 		blocks = append(blocks, map[string]any{
 			"type": "tool_use", "id": call.ID, "name": call.Function.Name, "input": input,
 		})
 	}
 	return blocks, nil
+}
+
+// callArguments checks that a tool call's arguments are a JSON object and
+// returns them as they were written. Decoding them would turn numbers into
+// floating point and change a 64-bit id. No arguments are an empty object.
+func callArguments(args string) (json.RawMessage, error) {
+	args = strings.TrimSpace(args)
+	if args == "" || args == "null" {
+		return json.RawMessage("{}"), nil
+	}
+	var object map[string]json.RawMessage
+	if err := json.Unmarshal([]byte(args), &object); err != nil {
+		return nil, err
+	}
+	return json.RawMessage(args), nil
 }
 
 // toolResultBlock translates a role:tool message into the tool_result block
@@ -639,7 +681,7 @@ func anthropicTool(raw json.RawMessage) (map[string]any, error) {
 			Name        string          `json:"name"`
 			Description string          `json:"description"`
 			Parameters  json.RawMessage `json:"parameters"`
-			Strict      *bool           `json:"strict"`
+			Strict      *bool           `json:"strict"` // claudeStrictTools
 		} `json:"function"`
 		// Anthropic-native tool definitions (name/input_schema at top
 		// level, or server tools like web_search) pass through.
@@ -800,13 +842,16 @@ func openAIFinishReason(stop string) string {
 	switch stop {
 	case "":
 		return ""
-	case "max_tokens":
+	case "max_tokens", "model_context_window_exceeded", "schema_enforcement_failed", "pause_turn":
+		// All leave an incomplete answer. schema_enforcement_failed is
+		// reported this way by Anthropic's own OpenAI-compatible endpoint;
+		// pause_turn is Claude stopping between runs of its own tools.
 		return "length"
 	case "tool_use":
 		return "tool_calls"
 	case "refusal":
 		return "content_filter"
-	default: // end_turn, stop_sequence, pause_turn
+	default: // end_turn, stop_sequence
 		return "stop"
 	}
 }
@@ -830,7 +875,9 @@ func openAIUsage(u anthropicUsageBlock) map[string]any {
 }
 
 // TransformResponse wraps a Messages response as an OpenAI chat.completion:
-// text blocks concatenate into choices[0].message.content, tool_use blocks
+// text blocks concatenate into choices[0].message.content (for an enforced
+// JSON answer with provider-run tools only the last one is the answer, and
+// the others join the reasoning), tool_use blocks
 // become tool_calls with JSON-encoded arguments, thinking blocks surface as
 // reasoning_content, and stop_reason maps to finish_reason. Error bodies
 // ({"type":"error",…}) already nest error.message where OpenAI clients look
@@ -847,7 +894,16 @@ func (a *Anthropic) TransformResponse(req *Request, body []byte) ([]byte, error)
 	var text, reasoning strings.Builder
 	var toolCalls []map[string]any
 	var activity, annotations []any
-	for _, block := range msg.Content {
+	chars := 0
+	answerFrom := 0 // the block the answer's text begins with
+	if claudeJSONIsLast(req) {
+		for i, block := range msg.Content {
+			if block.Type == "text" && strings.TrimSpace(block.Text) != "" {
+				answerFrom = i
+			}
+		}
+	}
+	for i, block := range msg.Content {
 		switch block.Type {
 		case "server_tool_use":
 			if a := serverToolActivity(block.Name, block.Input, "searching"); a != nil {
@@ -863,8 +919,15 @@ func (a *Anthropic) TransformResponse(req *Request, body []byte) ([]byte, error)
 		}
 		switch block.Type {
 		case "text":
+			if i < answerFrom {
+				reasoning.WriteString(block.Text)
+				annotations = append(annotations, citationAnnotations(block.Citations, 0, 0)...)
+				continue
+			}
+			start := chars
 			text.WriteString(block.Text)
-			annotations = append(annotations, citationAnnotations(block.Citations)...)
+			chars += utf8.RuneCountInString(block.Text)
+			annotations = append(annotations, citationAnnotations(block.Citations, start, chars)...)
 		case "thinking":
 			reasoning.WriteString(block.Thinking)
 		case "tool_use":
@@ -926,7 +989,7 @@ func (a *Anthropic) NewStreamTransformer(req *Request, _ http.Header) StreamTran
 	if !isChatCompletions(req) {
 		return PassthroughStream{}
 	}
-	return &anthropicStreamTransformer{adapter: a, model: reqModel(req), toolIndex: map[int]int{}}
+	return &anthropicStreamTransformer{adapter: a, model: reqModel(req), toolIndex: map[int]int{}, jsonLast: claudeJSONIsLast(req)}
 }
 
 func reqModel(req *Request) string {
@@ -971,6 +1034,45 @@ type anthropicStreamTransformer struct {
 	outputTokens int64
 	sawSSE       bool
 	done         bool
+	// chars counts the characters of the reply so far. cited are the
+	// citations of the text block being written, which began at citedFrom:
+	// they are sent when it ends, with its place in the reply.
+	chars, citedFrom int
+	cited            []anthropicCitation
+	// jsonLast: only the last text block is the answer (claudeJSONIsLast).
+	// Which one that is shows only when the next begins or the reply ends, so
+	// the text of block heldFrom waits in held until then.
+	jsonLast bool
+	held     strings.Builder
+	heldFrom int
+}
+
+// release sends the held text under field: "reasoning_content" when another
+// text block follows it, "content" when it is the answer.
+func (t *anthropicStreamTransformer) release(field string) []byte {
+	if t.held.Len() == 0 {
+		return nil
+	}
+	b, err := t.chunk(map[string]any{field: t.held.String()}, nil, nil)
+	t.held.Reset()
+	if err != nil {
+		return nil
+	}
+	return b
+}
+
+// citations sends what the text block that just ended cites.
+func (t *anthropicStreamTransformer) citations() []byte {
+	cited := t.cited
+	t.cited = nil
+	if len(cited) == 0 {
+		return nil
+	}
+	b, err := t.chunk(map[string]any{"annotations": citationAnnotations(cited, t.citedFrom, t.chars)}, nil, nil)
+	if err != nil {
+		return nil
+	}
+	return b
 }
 
 type anthropicStreamEvent struct {
@@ -1032,6 +1134,7 @@ func (t *anthropicStreamTransformer) TransformStreamLine(line []byte) ([]byte, e
 		t.created = t.adapter.created()
 		return t.chunk(map[string]any{"role": "assistant", "content": ""}, nil, nil)
 	case "content_block_start":
+		t.citedFrom = t.chars
 		if b := ev.ContentBlock; b != nil {
 			switch b.Type {
 			case "server_tool_use":
@@ -1074,7 +1177,7 @@ func (t *anthropicStreamTransformer) TransformStreamLine(line []byte) ([]byte, e
 		switch {
 		case ev.Delta.Type == "citations_delta":
 			if c := ev.Delta.Citation; c != nil && c.URL != "" {
-				return t.chunk(map[string]any{"annotations": citationAnnotations([]anthropicCitation{*c})}, nil, nil)
+				t.cited = append(t.cited, *c)
 			}
 			return nil, nil
 		case ev.Delta.Type == "input_json_delta":
@@ -1090,7 +1193,16 @@ func (t *anthropicStreamTransformer) TransformStreamLine(line []byte) ([]byte, e
 			return t.chunk(map[string]any{"reasoning_content": ev.Delta.Thinking}, nil, nil)
 		case ev.Delta.Type == "signature_delta":
 			return nil, nil
+		case t.jsonLast && (ev.Delta.Type == "text_delta" || ev.Delta.Type == ""):
+			var earlier []byte
+			if ev.Index != t.heldFrom && strings.TrimSpace(ev.Delta.Text) != "" {
+				earlier = t.release("reasoning_content")
+				t.heldFrom = ev.Index
+			}
+			t.held.WriteString(ev.Delta.Text)
+			return earlier, nil
 		case ev.Delta.Type == "text_delta", ev.Delta.Type == "":
+			t.chars += utf8.RuneCountInString(ev.Delta.Text)
 			return t.chunk(map[string]any{"content": ev.Delta.Text}, nil, nil)
 		default:
 			return nil, nil
@@ -1114,7 +1226,9 @@ func (t *anthropicStreamTransformer) TransformStreamLine(line []byte) ([]byte, e
 				finish = mapped
 			}
 		}
-		return t.chunk(map[string]any{}, &finish, nil)
+		out := append(t.release("content"), t.citations()...)
+		b, err := t.chunk(map[string]any{}, &finish, nil)
+		return append(out, b...), err
 	case "content_block_stop":
 		if p, ok := t.server[ev.Index]; ok {
 			delete(t.server, ev.Index)
@@ -1123,7 +1237,7 @@ func (t *anthropicStreamTransformer) TransformStreamLine(line []byte) ([]byte, e
 				return t.chunk(a, nil, nil)
 			}
 		}
-		return nil, nil
+		return t.citations(), nil
 	case "message_stop":
 		return t.finish(), nil
 	case "error":
@@ -1149,6 +1263,7 @@ func (t *anthropicStreamTransformer) finish() []byte {
 		CacheCreationInputTokens: t.writeTokens,
 	})
 	frame, _ := t.chunk(nil, nil, usage)
+	frame = append(t.release("content"), frame...)
 	return append(frame, []byte("data: [DONE]\n\n")...)
 }
 
@@ -1344,6 +1459,10 @@ func (a *Anthropic) NewStreamCollector() StreamCollector { return &anthropicStre
 type anthropicStreamCollector struct {
 	usage  Usage
 	writes cacheWriteTally
+	// searches are the results that arrived; counted says that Anthropic's
+	// own count came (message_delta).
+	searches searchesSeen
+	counted  bool
 }
 
 func (c *anthropicStreamCollector) Feed(line []byte) {
@@ -1385,6 +1504,8 @@ func (c *anthropicStreamCollector) Feed(line []byte) {
 		frame.FinishReason = env.Delta.StopReason
 	}
 	env.Usage.ServerToolUse.apply(&frame)
+	c.counted = c.counted || env.Usage.ServerToolUse != nil
+	c.searches.result(payload)
 	if env.Message != nil {
 		env.Message.Usage.applyConditions(&frame)
 	}
@@ -1410,6 +1531,9 @@ func (c *anthropicStreamCollector) Feed(line []byte) {
 func (c *anthropicStreamCollector) Usage() Usage {
 	u := c.usage
 	u.TokensCacheWrite5m, u.TokensCacheWrite1h = c.writes.resolve()
+	if !c.counted {
+		u = c.searches.apply(u, anthropicWebSearchFeeNano)
+	}
 	return u.withCacheInPrompt()
 }
 

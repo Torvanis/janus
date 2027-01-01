@@ -254,6 +254,9 @@ type pendingRoute struct {
 	// callerBody is the request before the route rewrote it, so an
 	// evaluation replays what the default would really have been sent.
 	callerBody []byte
+	// sameReply is set on a later step of a reply in Chat that needs no
+	// decision of its own (replyRoute).
+	sameReply bool
 	// instructions records what router instructions did to the forwarded
 	// body: router, route, router+route, not_applied, or "" (none set).
 	instructions string
@@ -302,6 +305,9 @@ func (s *Server) prepareRoute(ctx context.Context, r *http.Request, body []byte,
 	pr.cands = s.routeCandidates(ctx, cfg)
 	if !routing.NeedsDecision(cfg) {
 		pr.settle(routing.Default(cfg, 0, store.RouteReasonDefault, nil))
+		return pr
+	}
+	if s.routeOfReply(ctx, pr, func() routing.Context { return s.routingContext(ctx, body, granted, subject, router.ID) }) {
 		return pr
 	}
 	st, err := s.routingState(ctx)
@@ -430,17 +436,22 @@ func (s *Server) guardWillCall(ctx context.Context, eff *secgw.Effective, pr *pe
 		return false
 	}
 	for _, kind := range []store.SecgwCheckKind{store.SecgwCheckPromptInjection, store.SecgwCheckContentSafety} {
-		c, ok := eff.Has(kind, store.SecgwDirectionIngress)
-		if !ok || c.ClassifierModelID == "" {
+		check, ok := eff.Has(kind, store.SecgwDirectionIngress)
+		if !ok {
 			continue
 		}
-		cl, err := s.secgwClassifiers().For(ctx, c.ClassifierModelID)
-		if err != nil {
-			continue
-		}
-		if d, ok := cl.(routingClassifier); ok && d.IsDecision() && d.Key() == pr.st.classifier.Key() && secgw.CanCarry(c, pr.extra.Timeout) {
-			if pr.mode == store.RouterModeLive || d.Style() == classify.StyleCombined {
-				return true
+		for _, c := range check.ModelChecks() {
+			if c.ClassifierModelID == "" {
+				continue
+			}
+			cl, err := s.secgwClassifiers().For(ctx, c.ClassifierModelID)
+			if err != nil {
+				continue
+			}
+			if d, ok := cl.(routingClassifier); ok && d.IsDecision() && d.Key() == pr.st.classifier.Key() && secgw.CanCarry(c, pr.extra.Timeout) {
+				if pr.mode == store.RouterModeLive || d.Style() == classify.StyleCombined {
+					return true
+				}
 			}
 		}
 	}
@@ -455,8 +466,8 @@ func policyMayStop(eff *secgw.Effective) bool {
 	if eff.Empty() {
 		return false
 	}
-	for _, c := range eff.Checks {
-		if c.Enabled && (c.Mode == store.SecgwModeRedact || c.Mode == store.SecgwModeBlock) && c.Direction != store.SecgwDirectionEgress {
+	for kind := range eff.Checks {
+		if c, ok := eff.Has(kind, store.SecgwDirectionIngress); ok && c.Mode != store.SecgwModeObserve {
 			return true
 		}
 	}
@@ -715,7 +726,7 @@ func (s *Server) routingContext(ctx context.Context, body []byte, granted map[st
 	}
 	return routing.Context{
 		Blocked:         blocked,
-		EstimatedTokens: int64(len(body) / 4),
+		EstimatedTokens: estimateRequestTokens(body),
 		Granted: func(modelID string) bool {
 			_, ok := granted[modelID]
 			return ok
@@ -819,13 +830,14 @@ func (s *Server) persistRouteDecision(d *store.RoutingDecision) {
 }
 
 // shadowRoute decides a shadow router's request in the background: what
-// would have served, recorded without touching the request.
-func (s *Server) shadowRoute(pr *pendingRoute, event *store.UsageEvent, body []byte) {
+// would have served, recorded without touching the request. from is the
+// request's context.
+func (s *Server) shadowRoute(from context.Context, pr *pendingRoute, event *store.UsageEvent, body []byte) {
 	if pr == nil || pr.mode == store.RouterModeLive || pr.st == nil || pr.extra == nil {
 		return
 	}
 	requestID, userID, svcID := event.RequestID, event.UserID, event.ServiceTokenID
-	rc := routing.Context{EstimatedTokens: int64(len(body) / 4)}
+	rc := routing.Context{EstimatedTokens: estimateRequestTokens(body)}
 	record := func(res classify.Result, err error, elapsed time.Duration, calls int) {
 		d := &store.RoutingDecision{RequestID: requestID, RouterID: pr.router.ID, Mode: store.RouterModeShadow,
 			DecisionMs: int(elapsed.Milliseconds()), Calls: calls, UserID: userID, ServiceTokenID: svcID}
@@ -858,7 +870,7 @@ func (s *Server) shadowRoute(pr *pendingRoute, event *store.UsageEvent, body []b
 	case s.routingRT().shadow <- func() {
 		// The request id rides along so the call's usage event is tied to
 		// the request that caused it.
-		ctx, cancel := context.WithTimeout(classify.WithFeature(context.WithValue(context.Background(), ctxRequestID, requestID), routingFeature, "async"), budget*4)
+		ctx, cancel := context.WithTimeout(classify.WithFeature(withRunBill(context.WithValue(context.Background(), ctxRequestID, requestID), from), routingFeature, "async"), budget*4)
 		defer cancel()
 		started := time.Now()
 		res, err := pr.st.classifier.Decide(ctx, text, questions)
@@ -1109,7 +1121,12 @@ func effectiveDiffers(a, b *secgw.Effective) bool {
 	}
 	for k, ca := range a.Checks {
 		cb, ok := b.Checks[k]
-		if !ok || ca.BindingID != cb.BindingID || ca.PolicyID != cb.PolicyID {
+		if !ok {
+			return true
+		}
+		_, more := cb.Beyond(ca)
+		_, less := ca.Beyond(cb)
+		if more || less {
 			return true
 		}
 	}
@@ -1117,8 +1134,8 @@ func effectiveDiffers(a, b *secgw.Effective) bool {
 }
 
 // addedChecks is the part of b that a did not already run: checks b adds,
-// or holds from a different binding or policy. The served model's second
-// ingress pass runs only these.
+// or what a policy adds to one of them. The served model's second ingress
+// pass runs only these.
 func addedChecks(a, b *secgw.Effective) *secgw.Effective {
 	if b.Empty() {
 		return b
@@ -1126,8 +1143,10 @@ func addedChecks(a, b *secgw.Effective) *secgw.Effective {
 	out := &secgw.Effective{Checks: map[store.SecgwCheckKind]secgw.ResolvedCheck{}, Policy: b.Policy}
 	for k, cb := range b.Checks {
 		if a != nil {
-			if ca, ok := a.Checks[k]; ok && ca.BindingID == cb.BindingID && ca.PolicyID == cb.PolicyID {
-				continue
+			if ca, ok := a.Checks[k]; ok {
+				if cb, ok = cb.Beyond(ca); !ok {
+					continue
+				}
 			}
 		}
 		out.Checks[k] = cb

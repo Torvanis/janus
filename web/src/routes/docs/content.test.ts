@@ -14,6 +14,8 @@ const CODES_EMITTED_BY_GATEWAY = [
   'policy.endpoint_blocked',
   'policy.token_invalid',
   'policy.rate_limit',
+  'policy.voice_limit',
+  'policy.voice_event_refused',
   'policy.security_blocked',
   'policy.response_too_large',
   'policy.service_token_scope',
@@ -63,7 +65,7 @@ describe('error catalog', () => {
   });
 
   it('uses unique anchors so deep links resolve to one section', () => {
-    const codes = ERROR_CATALOG.map((entry) => entry.code);
+    const codes = ERROR_CATALOG.flatMap((entry) => [entry.code, ...(entry.codes ?? []).map((c) => c.code)]);
     expect(new Set(codes).size).toBe(codes.length);
   });
 });

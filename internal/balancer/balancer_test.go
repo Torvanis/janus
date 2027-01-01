@@ -256,6 +256,59 @@ func TestBreakerOpensHalfOpensAndBacksOff(t *testing.T) {
 	}
 }
 
+// Listing the members (a request choosing among them, the health panel)
+// must not use up a recovering member's only trial.
+func TestMembersDoesNotClaimTheTrial(t *testing.T) {
+	r := NewRegistry(nil, nil)
+	now := time.Unix(1000, 0)
+	b := r.Breaker("p", "m")
+	for i := 0; i < b.Threshold; i++ {
+		b.Failure(now)
+	}
+	later := now.Add(time.Minute)
+	in := []MemberInput{{ModelID: "m", Weight: 1, Servable: true}}
+	for i := 0; i < 3; i++ {
+		if ms := r.Members("p", in, later); !ms[0].Healthy {
+			t.Fatalf("listing %d: the member is out after its cooldown", i+1)
+		}
+	}
+	trial, ok := b.Claim(later)
+	if !ok || trial == 0 {
+		t.Fatal("no trial left to claim")
+	}
+	if ms := r.Members("p", in, later); ms[0].Healthy {
+		t.Fatal("listed as healthy while its trial is in flight")
+	}
+	b.Release(trial)
+	if !b.Healthy(later) {
+		t.Fatal("a trial without a verdict was not given back")
+	}
+}
+
+// A request may only give back the trial it holds itself.
+func TestReleaseIgnoresAnotherRequestsTrial(t *testing.T) {
+	b := NewBreaker()
+	now := time.Unix(1000, 0)
+	for i := 0; i < b.Threshold; i++ {
+		b.Failure(now)
+	}
+	now = now.Add(time.Minute)
+	first, _ := b.Claim(now)
+	now = b.Failure(now)
+	second, ok := b.Claim(now)
+	if !ok || second == first {
+		t.Fatalf("second trial %d after %d, ok=%v", second, first, ok)
+	}
+	b.Release(first)
+	if b.Healthy(now) {
+		t.Fatal("a decided trial released the one now in flight")
+	}
+	b.Release(second)
+	if !b.Healthy(now) {
+		t.Fatal("the trial's own holder could not release it")
+	}
+}
+
 const vllmMetrics = `# HELP vllm:num_requests_running Number of requests in model execution batches.
 # TYPE vllm:num_requests_running gauge
 vllm:num_requests_running{engine="0",model_name="qwen3.8-27b"} 3.0
@@ -366,5 +419,42 @@ func TestServerRoot(t *testing.T) {
 		if got := ServerRoot(in); got != want {
 			t.Fatalf("%s -> %s", in, got)
 		}
+	}
+}
+
+// Requests that were already on a member when it was taken out fail in the
+// same outage: they must not lengthen it.
+func TestFailuresOfTheSameOutageCountOnce(t *testing.T) {
+	b := NewBreaker()
+	now := time.Unix(1000, 0)
+	for i := 0; i < 18; i++ {
+		b.FailureOf(0, now)
+	}
+	if out := b.OpenUntil().Sub(now); out != 5*time.Second {
+		t.Fatalf("18 requests lost at once take the member out for %v, not 5s", out)
+	}
+	// They may also come in while the member is being tried again.
+	now = b.OpenUntil()
+	trial, ok := b.Claim(now)
+	if !ok || trial == 0 {
+		t.Fatal("no trial after the cooldown")
+	}
+	if !b.FailureOf(0, now).IsZero() || b.OpenUntil().After(now) {
+		t.Error("a request from before the outage ended the trial")
+	}
+	// The trial itself says whether the member is still down.
+	if until := b.FailureOf(trial, now); until.Sub(now) != 10*time.Second {
+		t.Errorf("a failed trial takes the member out for %v, want 10s", until.Sub(now))
+	}
+	if !b.FailureOf(trial, now).IsZero() {
+		t.Error("a trial was counted twice")
+	}
+	now = b.OpenUntil()
+	if _, ok := b.Claim(now); !ok {
+		t.Fatal("no trial after the longer cooldown")
+	}
+	b.Success()
+	if !b.Healthy(now) {
+		t.Error("a passed trial does not bring the member back")
 	}
 }

@@ -22,6 +22,9 @@ type decisionCall struct {
 	// Requests is how many requests the call took (the per-request fee
 	// applies to each); 0 counts as one.
 	Requests int
+	// LongPrompt prices the tokens with the model's price lines as well: a
+	// video passes the size from which a provider charges more.
+	LongPrompt bool
 }
 
 // decisionCost prices one decision call by the model's cost source:
@@ -35,8 +38,9 @@ type decisionCall struct {
 //     automatic only in name; it is kept so saved settings stay valid;
 //   - none: free.
 //
-// The per-request fee is added for every source except none. The returned
-// accounting mode says where the figure came from.
+// The per-request fee is added for every source except none. Without one, the
+// rate card's price per request is billed for each request, as part of the
+// card. The returned accounting mode says where the figure came from.
 func (s *Server) decisionCost(ctx context.Context, model *store.Model, c decisionCall) (int64, string) {
 	if s.Config != nil && s.Config.LocalOnly {
 		return 0, usage.AccountingUpstream
@@ -53,9 +57,28 @@ func (s *Server) decisionCost(ctx context.Context, model *store.Model, c decisio
 	case set.CostSource == store.CostSourceProvider:
 		cost = 0
 	default:
-		cost = usage.ComputeCostAll(usage.TokenCounts{In: c.TokensIn, Out: c.TokensOut, Cached: c.TokensCached}, s.decisionRates(ctx, model))
+		cost = s.decisionTokenCost(ctx, model, c) + s.decisionCardRequests(ctx, model, set, c)
 	}
 	return cost + set.RequestFeeNano*int64(max(1, c.Requests)), mode
+}
+
+// decisionCardRequests is the card's price per request for a call's requests.
+// The fee on the decision model is the same price kept in another place: when
+// it is set, it is the one that counts.
+func (s *Server) decisionCardRequests(ctx context.Context, model *store.Model, set store.DecisionSetting, c decisionCall) int64 {
+	if set.RequestFeeNano > 0 {
+		return 0
+	}
+	nano, _, _ := s.modelRates(ctx, model).RequestPrice(int64(c.Requests), model.BillingConditions)
+	return nano
+}
+
+func (s *Server) decisionTokenCost(ctx context.Context, model *store.Model, c decisionCall) int64 {
+	counts := usage.TokenCounts{In: c.TokensIn, Out: c.TokensOut, Cached: c.TokensCached}
+	if c.LongPrompt {
+		return usage.TokenPrice(counts, s.modelRates(ctx, model))
+	}
+	return usage.ComputeCostAll(counts, s.decisionRates(ctx, model))
 }
 
 // decisionRates are the token rates a decision call is priced at when the
@@ -78,8 +101,7 @@ func (s *Server) decisionEstimate(ctx context.Context, model *store.Model, c dec
 		return nil
 	}
 	set, _ := s.cachedDecisionSetting(ctx, model.ID)
-	est := usage.ComputeCostAll(usage.TokenCounts{In: c.TokensIn, Out: c.TokensOut, Cached: c.TokensCached}, s.decisionRates(ctx, model)) +
-		set.RequestFeeNano*int64(max(1, c.Requests))
+	est := s.decisionTokenCost(ctx, model, c) + s.decisionCardRequests(ctx, model, set, c) + set.RequestFeeNano*int64(max(1, c.Requests))
 	return &est
 }
 
@@ -150,7 +172,7 @@ func (s *Server) meterDecisionCall(model *store.Model, upstream *store.Upstream)
 			event.CostNano, event.AccountingMode = s.decisionCost(ctx, model, call)
 			event.EstimatedCostNano = s.decisionEstimate(ctx, model, call, event.AccountingMode)
 		}
-		s.writeUsage(ctx, event, "secgw: write classifier usage event", nil)
+		s.writeRun(ctx, event, "secgw: write classifier usage event")
 	}
 }
 

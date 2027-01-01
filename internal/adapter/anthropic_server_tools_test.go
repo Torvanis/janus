@@ -43,7 +43,7 @@ func TestAnthropicServerTools(t *testing.T) {
 		got.Write(b)
 	}
 	s := got.String()
-	for _, want := range []string{`"janus_activity":{"query":"news today","status":"searching","type":"web_search"}`, `"sources":["https://apnews.com/a"]`, `"url_citation":{"end_index":0,"start_index":0,"title":"AP","url":"https://apnews.com/a"}`, `"content":"Talks resume."`, "data: [DONE]"} {
+	for _, want := range []string{`"janus_activity":{"query":"news today","status":"searching","type":"web_search"}`, `"sources":["https://apnews.com/a"]`, `"url_citation":{"end_index":13,"start_index":0,"title":"AP","url":"https://apnews.com/a"}`, `"content":"Talks resume."`, "data: [DONE]"} {
 		if !strings.Contains(s, want) {
 			t.Errorf("stream missing %s\n%s", want, s)
 		}

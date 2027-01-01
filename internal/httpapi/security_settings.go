@@ -270,20 +270,11 @@ func (s *Server) enforceSessionCap(r *http.Request, user *store.User, keep strin
 // signInFailed counts a failed attempt for login, audits it, and answers.
 // It reports the response it wrote.
 func (s *Server) signInFailed(w http.ResponseWriter, r *http.Request, login, reason string) {
-	pol := s.Store.SecurityPolicy(r.Context()).Lockout
-	lockedNow, err := s.Store.RecordSignInFailure(r.Context(), login, pol)
-	if err != nil {
-		s.Logger.ErrorContext(r.Context(), "record failed sign-in", "error", err.Error())
-	}
 	var u *store.User
 	if login != "" {
 		u, _ = s.Store.UserByEmail(r.Context(), login)
 	}
-	s.authAudit(r, "sign_in_failed", u, strings.ToLower(strings.TrimSpace(login)), store.AuditFailure, map[string]any{"reason": reason, "method": signInMethod(r.Context())})
-	if lockedNow {
-		s.authAudit(r, "account_locked", u, strings.ToLower(strings.TrimSpace(login)), store.AuditFailure, map[string]any{
-			"failures": pol.MaxFailures, "window_minutes": pol.WindowMinutes, "lock_minutes": pol.LockMinutes,
-		})
+	if s.countSignInFailure(r, login, u, reason) {
 		_, until := s.Store.SignInLocked(r.Context(), login)
 		WriteError(w, r, newError(http.StatusLocked, "locked", "auth_error", store.LockedMessage(until)))
 		return
@@ -291,9 +282,32 @@ func (s *Server) signInFailed(w http.ResponseWriter, r *http.Request, login, rea
 	WriteError(w, r, newError(http.StatusUnauthorized, "bad_credentials", "auth_error", store.ErrBadCredentials.Error()))
 }
 
-// refuseIfLocked answers 423 when login is locked.
+// countSignInFailure counts and audits a failed attempt for login, and
+// reports whether it locked the name.
+func (s *Server) countSignInFailure(r *http.Request, login string, u *store.User, reason string) bool {
+	pol := s.Store.SecurityPolicy(r.Context()).Lockout
+	lockedNow, err := s.Store.RecordSignInFailure(r.Context(), login, pol)
+	if err != nil {
+		s.Logger.ErrorContext(r.Context(), "record failed sign-in", "error", err.Error())
+	}
+	label := strings.ToLower(strings.TrimSpace(login))
+	s.authAudit(r, "sign_in_failed", u, label, store.AuditFailure, map[string]any{"reason": reason, "method": signInMethod(r.Context())})
+	if lockedNow {
+		s.authAudit(r, "account_locked", u, label, store.AuditFailure, map[string]any{
+			"failures": pol.MaxFailures, "window_minutes": pol.WindowMinutes, "lock_minutes": pol.LockMinutes,
+		})
+	}
+	return lockedNow
+}
+
+// refuseIfLocked answers 423 when login is locked, and 503 when that cannot
+// be read.
 func (s *Server) refuseIfLocked(w http.ResponseWriter, r *http.Request, login string) bool {
-	locked, until := s.Store.SignInLocked(r.Context(), login)
+	locked, until, err := s.Store.SignInLockState(r.Context(), login)
+	if err != nil {
+		s.signInUnavailable(w, r, err)
+		return true
+	}
 	if !locked {
 		return false
 	}

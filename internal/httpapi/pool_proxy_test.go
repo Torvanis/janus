@@ -208,7 +208,7 @@ func TestPoolRetriesAndEjectsFailingMember(t *testing.T) {
 	}
 	// 3 consecutive failures opened a's breaker; the rest skipped it without
 	// trying (a received exactly 3 chat attempts, all refused).
-	h.server.pending.Wait()
+	h.server.pending.Wait(context.Background())
 	ej, err := h.store.PoolMemberEjections(context.Background(), time.Now().UTC())
 	if err != nil || len(ej) != 1 || ej[0].ModelID != mm.Pool.Members[0].ModelID {
 		t.Fatalf("published ejections = %+v %v", ej, err)

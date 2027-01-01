@@ -26,7 +26,7 @@ import { ChargedTeam } from '../components/ChargedTeam';
 import { useDebounced, useUrlState, useUrlStateBatch } from '../lib/hooks';
 import { useLocalOnly, useMe } from '../app/session';
 import { t } from '../lib/i18n';
-import { DetailRow, FilterSelect, SearchInput, SortHeader } from './shared';
+import { DetailRow, FilterSelect, SearchInput, SortHeader, classifierRunsMeta } from './shared';
 import { Money } from '../components/Money';
 
 const PAGE_SIZE = 25;
@@ -858,6 +858,7 @@ function TokenDetailDrawer({ tokenId, onClose }: { tokenId: string | undefined; 
                   <div className="tile-value" style={{ fontSize: 'var(--janus-text-xl)' }}>
                     <Money nano={data.totals.cost_nanousd} summary />
                   </div>
+                  {classifierRunsMeta(data.totals) ? <div className="small muted">{classifierRunsMeta(data.totals)}</div> : null}
                 </div>
               )}
             </div>

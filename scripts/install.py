@@ -45,7 +45,7 @@ import time
 import urllib.error
 import urllib.request
 
-DEFAULT_VERSION = "2026.12.3"
+DEFAULT_VERSION = "2027.1.1"
 RELEASES = "https://github.com/Torvanis/janus/releases/download"
 
 # Server layout (FHS). Configuration and data survive upgrade and uninstall.
@@ -557,9 +557,13 @@ def local_get(port, path, timeout=5):
         return r.status, r.read()
 
 
-def wait_ready(port, timeout=60):
-    deadline = time.time() + timeout
-    last = ""
+def wait_ready(port, timeout=60, upgrade=False):
+    """Wait until Janus answers. A new version may change a large database for
+    minutes first, so an upgrade waits up to 30 minutes, but not for a service
+    that keeps failing to start."""
+    start = time.time()
+    deadline = start + (1800 if upgrade else timeout)
+    last, told = "", False
     while time.time() < deadline:
         try:
             status, _ = local_get(port, "/readyz")
@@ -567,6 +571,14 @@ def wait_ready(port, timeout=60):
                 return
         except Exception as err:  # noqa: BLE001 - reported below
             last = str(err)
+        if upgrade and time.time() - start > timeout:
+            restarts = systemctl("show", "-p", "NRestarts", "--value", "janus.service", check=False).stdout.strip()
+            if restarts.isdigit() and int(restarts) >= 3:
+                break
+            if not told:
+                told = True
+                print("Still waiting: the new version may change a large database for several minutes before it "
+                      "answers. Progress: journalctl -u janus -f", flush=True)
         time.sleep(1)
     logs = run(["journalctl", "-u", "janus", "-n", "25", "--no-pager"], check=False, capture=True).stdout
     raise InstallError(f"Janus did not become ready on port {port}: {last}\n{logs}")
@@ -803,7 +815,7 @@ def cmd_install(args, upgrade=False):
     systemctl("restart", "janus.service", "janus-redirect.service")
     if ACME_CONF.exists():
         systemctl("enable", "--now", "janus-acme-renew.timer")
-    wait_ready(https_port)
+    wait_ready(https_port, upgrade=upgrade)
 
     info = cert_info(CERT)
     print()

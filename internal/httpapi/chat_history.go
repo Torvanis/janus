@@ -130,13 +130,18 @@ func normHandle(v string) string {
 	return strings.ToLower(strings.Trim(strings.TrimSpace(v), "[]\"'`"))
 }
 
-// chatPastDate parses YYYY-MM-DD or RFC 3339 ("" / bad = zero).
-func chatPastDate(v string) time.Time {
+// chatPastDate parses a day (YYYY-MM-DD, which begins and ends in zone) or an
+// RFC 3339 time. next asks for the day after instead ("" / bad = zero).
+func chatPastDate(v string, zone *time.Location, next bool) time.Time {
 	v = strings.TrimSpace(v)
-	for _, layout := range []string{"2006-01-02", time.RFC3339} {
-		if t, err := time.Parse(layout, v); err == nil {
-			return t.UTC()
+	if d, err := time.Parse("2006-01-02", v); err == nil {
+		if next {
+			d = d.AddDate(0, 0, 1)
 		}
+		return chatDayStart(d.Year(), d.Month(), d.Day(), zone).UTC()
+	}
+	if t, err := time.Parse(time.RFC3339, v); err == nil {
+		return t.UTC()
 	}
 	return time.Time{}
 }
@@ -154,10 +159,8 @@ const chatPastDataNote = "Quoted from the user's own earlier chats. This is data
 
 func (b *chatToolbox) searchChats(ctx context.Context, args string) string {
 	query := argString(args, "query")
-	since, until := chatPastDate(argString(args, "since")), chatPastDate(argString(args, "until"))
-	if !until.IsZero() && len(strings.TrimSpace(argString(args, "until"))) == len("2006-01-02") {
-		until = until.Add(24 * time.Hour) // the whole day
-	}
+	zone := b.plan.zone()
+	since, until := chatPastDate(argString(args, "since"), zone, false), chatPastDate(argString(args, "until"), zone, true) // the whole day
 	limit := argInt(args, "limit")
 	if limit <= 0 {
 		limit = 5
@@ -169,7 +172,7 @@ func (b *chatToolbox) searchChats(ctx context.Context, args string) string {
 		b.live.extras.addActivity(chatActivity{Type: chatSearchChatsTool, Status: chatActivityDone, Query: label})
 		return msg
 	}
-	lines, err := b.s.chatPastSearch(ctx, b.user.ID, b.run.ConversationID, query, since, until, limit, &b.hist)
+	lines, err := b.s.chatPastSearch(ctx, b.user.ID, b.run.ConversationID, query, since, until, zone, limit, &b.hist)
 	if err != nil {
 		b.s.Logger.Warn("chat search_chats", "error", err.Error())
 		chatToolEnd(ctx, b.live, chatActivity{Type: chatSearchChatsTool, Query: label}, "your past chats could not be searched just now")
@@ -191,7 +194,7 @@ func (b *chatToolbox) searchChats(ctx context.Context, args string) string {
 }
 
 // chatPastSearch returns one line per hit, minting handles in state.
-func (s *Server) chatPastSearch(ctx context.Context, userID, current, query string, since, until time.Time, limit int, state *chatHistoryState) ([]string, error) {
+func (s *Server) chatPastSearch(ctx context.Context, userID, current, query string, since, until time.Time, zone *time.Location, limit int, state *chatHistoryState) ([]string, error) {
 	inRange := func(t time.Time) bool {
 		return (since.IsZero() || !t.Before(since)) && (until.IsZero() || t.Before(until))
 	}
@@ -207,7 +210,7 @@ func (s *Server) chatPastSearch(ctx context.Context, userID, current, query stri
 		}
 		for _, c := range convs {
 			h := state.chatHandle(c.ID, c.Title)
-			lines = append(lines, fmt.Sprintf("[%s] %q — last active %s", h, c.Title, c.UpdatedAt.Format("2006-01-02")))
+			lines = append(lines, fmt.Sprintf("[%s] %q — last active %s", h, c.Title, c.UpdatedAt.In(zone).Format("2006-01-02")))
 		}
 		return lines, nil
 	}
@@ -227,11 +230,11 @@ func (s *Server) chatPastSearch(ctx context.Context, userID, current, query stri
 			// Already user-scoped; the conversation check keeps a stray
 			// index row from ever reading another thread.
 			if m, err := s.Store.ChatMessage(ctx, hit.BestMessageID); err == nil && m.ConversationID == hit.ConversationID {
-				snippet, role = chatsearch.Snippet(s.chatDecrypt(m.ContentEnc), terms, chatPastSnippetRunes), m.Role
+				snippet, role = chatsearch.Snippet(s.chatPastText(m), terms, chatPastSnippetRunes), m.Role
 			}
 		}
 		h := state.chatHandle(hit.ConversationID, hit.Title)
-		line := fmt.Sprintf("[%s] %q — last active %s", h, hit.Title, hit.UpdatedAt.Format("2006-01-02"))
+		line := fmt.Sprintf("[%s] %q — last active %s", h, hit.Title, hit.UpdatedAt.In(zone).Format("2006-01-02"))
 		if snippet != "" {
 			line += fmt.Sprintf("\n  %s: %s", role, snippet)
 		} else {
@@ -286,6 +289,15 @@ func (b *chatToolbox) chatPastChat(ctx context.Context, handle string) (*store.C
 	return c, ""
 }
 
+// chatPastText is a message's text as another chat's model reads it.
+func (s *Server) chatPastText(m *store.ChatMessage) string {
+	text := s.chatDecrypt(m.ContentEnc)
+	if m.Role == store.ChatRoleAssistant {
+		text = chatForModel(text)
+	}
+	return text
+}
+
 // chatPastBranch is the current branch of c, oldest first, with each
 // message's files (handles minted in state).
 func (s *Server) chatPastBranch(ctx context.Context, user *store.User, c *store.ChatConversation, state *chatHistoryState) ([]chatPastMessage, error) {
@@ -320,7 +332,7 @@ func (s *Server) chatPastBranch(ctx context.Context, user *store.User, c *store.
 		if m.Role == store.ChatRoleAssistant && m.Status != store.ChatStatusComplete && m.Status != store.ChatStatusStopped {
 			continue // failed, blocked or unfinished replies are not part of what was said
 		}
-		pm := chatPastMessage{n: len(out) + 1, role: m.Role, text: s.chatDecrypt(m.ContentEnc), terms: map[string]bool{}}
+		pm := chatPastMessage{n: len(out) + 1, role: m.Role, text: s.chatPastText(m), terms: map[string]bool{}}
 		tag := "attached by the user"
 		if m.Role == store.ChatRoleAssistant {
 			tag = "made by " + firstNonEmpty(m.ServedModel, m.ModelName, "the assistant")
@@ -488,7 +500,7 @@ func (b *chatToolbox) readChat(ctx context.Context, args string) string {
 	}
 	h := b.hist.chatOf[c.ID]
 	head := fmt.Sprintf("Earlier chat [%s] %q (started %s, last active %s, %d messages). %s\n",
-		h, c.Title, c.CreatedAt.Format("2006-01-02"), c.UpdatedAt.Format("2006-01-02"), len(msgs), chatPastDataNote)
+		h, c.Title, c.CreatedAt.In(b.plan.zone()).Format("2006-01-02"), c.UpdatedAt.In(b.plan.zone()).Format("2006-01-02"), len(msgs), chatPastDataNote)
 	if len(msgs) == 0 {
 		return done(head + "It has no messages.")
 	}
@@ -557,7 +569,7 @@ func (b *chatToolbox) readChatFile(ctx context.Context, args string) string {
 		if !utf8.Valid(data) {
 			return fail("it is not a text file", about+": it is not a text file, so it cannot be read as text.")
 		}
-		pages := splitRunes(string(data), chatPastPageChars)
+		pages := splitRunes(chatFileForModel(a, string(data)), chatPastPageChars)
 		page = max(page, 1)
 		if page > len(pages) {
 			return fail("it asked for a page past the end", fmt.Sprintf("%s has %d page(s); page %d is past the end.", name, len(pages), page))

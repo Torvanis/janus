@@ -151,11 +151,9 @@ func TestUsageBatcherConcurrentEnqueueAndStop(t *testing.T) {
 	// connection, and on a loaded CI runner under the race detector the last
 	// of them waited longer than the 15 second write timeout (265 of 300
 	// written). This test is about ordering, not about that timeout.
-	saved := usageWriteTimeout
-	usageWriteTimeout = 3 * time.Minute
-	t.Cleanup(func() { usageWriteTimeout = saved })
 	h := newHarness(t)
 	b := newUsageBatcher(h.store, h.server.Logger)
+	b.timeout = 3 * time.Minute
 	const n = 300
 	var done sync.WaitGroup
 	done.Add(n)

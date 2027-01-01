@@ -706,8 +706,11 @@ var ThinkingLevels = []string{"none", "minimal", "low", "medium", "high", "xhigh
 
 // Route reasons recorded on decisions and the request log.
 const (
-	RouteReasonMatched       = "matched"
-	RouteReasonSticky        = "sticky"
+	RouteReasonMatched = "matched"
+	RouteReasonSticky  = "sticky"
+	// RouteReasonSameReply: a later step of one reply in Chat (after a tool
+	// ran) stays where the reply's first step went.
+	RouteReasonSameReply     = "same_reply"
 	RouteReasonNoMatch       = "no_match"
 	RouteReasonLowConfidence = "low_confidence"
 	RouteReasonTimeout       = "timeout"
@@ -1286,6 +1289,10 @@ func (s *Store) RouterConfigFor(ctx context.Context, id string) (string, RouterC
 	if err != nil {
 		return "", RouterConfig{}, err
 	}
+	return decodeRouterConfig(mode, raw)
+}
+
+func decodeRouterConfig(mode, raw string) (string, RouterConfig, error) {
 	var cfg RouterConfig
 	if err := json.Unmarshal([]byte(raw), &cfg); err != nil {
 		return "", RouterConfig{}, fmt.Errorf("decode router config: %w", err)

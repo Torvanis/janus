@@ -601,7 +601,7 @@ func ValidateCalculated(fields []CalculatedField, metrics []string) CalcErrors {
 
 // calcVolumeMetrics are the metrics that grow with traffic (counts and
 // money summed over requests). Rates, percentiles and latencies do not.
-const calcVolumeMetrics = "requests tokens_in tokens_out tokens_cached cost_usd errors active_users quota_denials security_blocks fallbacks estimated_requests unpriced_requests"
+const calcVolumeMetrics = "requests tokens_in tokens_out tokens_cached cost_usd errors active_users quota_denials security_blocks fallbacks estimated_requests unpriced_requests classifier_runs classifier_cost_usd"
 
 // PerUnit reports whether the formula is an amount per unit of traffic (cost
 // per request, cost per token): its volume degree is zero (or below), as for

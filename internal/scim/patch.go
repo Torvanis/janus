@@ -3,6 +3,7 @@ package scim
 import (
 	"encoding/json"
 	"reflect"
+	"slices"
 	"sort"
 	"strings"
 )
@@ -98,6 +99,10 @@ func ApplyPatch(resource map[string]any, operations []Operation) (map[string]any
 				return nil, e
 			}
 			if e = reconcilePrimary(nil, value); e != nil {
+				return nil, e
+			}
+		} else if operation.Value != nil {
+			if value, e = copyJSON(operation.Value); e != nil {
 				return nil, e
 			}
 		}
@@ -444,10 +449,25 @@ func mutate(m map[string]any, parts []string, op string, value any) (bool, error
 	for _, obj := range ps {
 		k := key(obj, parts[len(parts)-1])
 		if op == "remove" {
-			if _, ok := obj[k]; ok {
-				delete(obj, k)
-				changed = true
+			current, ok := obj[k]
+			if !ok {
+				continue
 			}
+			// Entra ID removes one member with path "members" and the member
+			// in value. RFC 7644 leaves value undefined on a remove; taking
+			// it as "remove these entries" keeps everybody else.
+			if list, isList := current.([]any); isList && value != nil {
+				kept := withoutEntries(list, value)
+				changed = changed || len(kept) != len(list)
+				if len(kept) == 0 {
+					delete(obj, k)
+				} else {
+					obj[k] = kept
+				}
+				continue
+			}
+			delete(obj, k)
+			changed = true
 			continue
 		}
 		v, err := mergeValue(obj[k], value, op)
@@ -459,6 +479,39 @@ func mutate(m map[string]any, parts []string, op string, value any) (bool, error
 	}
 	return changed, nil
 }
+
+// withoutEntries returns list without the entries named by value (one entry
+// or an array of them). Complex entries are the same when their "value" is.
+func withoutEntries(list []any, value any) []any {
+	named, ok := value.([]any)
+	if !ok {
+		named = []any{value}
+	}
+	kept := make([]any, 0, len(list))
+	for _, entry := range list {
+		if !slices.ContainsFunc(named, func(n any) bool { return sameEntry(entry, n) }) {
+			kept = append(kept, entry)
+		}
+	}
+	return kept
+}
+
+func sameEntry(entry, named any) bool {
+	record, ok := entry.(map[string]any)
+	if !ok {
+		return reflect.DeepEqual(entry, named)
+	}
+	if want, ok := named.(map[string]any); ok {
+		id, exists := want[key(want, "value")]
+		if !exists {
+			return reflect.DeepEqual(record, want)
+		}
+		named = id
+	}
+	id, exists := record[key(record, "value")]
+	return exists && reflect.DeepEqual(id, named)
+}
+
 func mergeValue(old, value any, op string) (any, error) {
 	if existing, ok := old.(map[string]any); ok {
 		if value == nil {

@@ -120,7 +120,7 @@ func (s *Store) PriceAccuracy(ctx context.Context, start, end time.Time, worst i
 		worst = 10
 	}
 	from, to := FormatTime(start), FormatTime(end)
-	rows, err := s.query(ctx, `SELECT upstream_id, model_id, model_name,
+	rows, err := s.query(ctx, `SELECT upstream_id, `+ranModelID+`, `+ranModelName+`,
 		COUNT(*),
 		SUM(CASE WHEN estimated_cost_nanousd IS NULL THEN 0 ELSE 1 END),
 		COALESCE(SUM(CASE WHEN estimated_cost_nanousd IS NULL THEN 0 ELSE cost_nanousd END), 0),
@@ -129,7 +129,7 @@ func (s *Store) PriceAccuracy(ctx context.Context, start, end time.Time, worst i
 		SUM(CASE WHEN estimated_cost_nanousd IS NOT NULL AND ABS(estimated_cost_nanousd - cost_nanousd) * 20 <= cost_nanousd THEN 1 ELSE 0 END),
 		SUM(CASE WHEN estimated_cost_nanousd = 0 AND cost_nanousd > 0 THEN 1 ELSE 0 END)
 		FROM usage_event WHERE `+quotedClause+` AND created_at >= ? AND created_at < ?
-		GROUP BY upstream_id, model_id, model_name`, from, to)
+		GROUP BY upstream_id, `+ranModelID+`, `+ranModelName, from, to)
 	if err != nil {
 		return nil, fmt.Errorf("price accuracy: %w", err)
 	}
@@ -149,7 +149,7 @@ func (s *Store) PriceAccuracy(ctx context.Context, start, end time.Time, worst i
 	}
 	_ = rows.Close()
 
-	rows, err = s.query(ctx, `SELECT id, request_id, created_at, upstream_id, model_id, model_name, modality, client_app,
+	rows, err = s.query(ctx, `SELECT id, request_id, created_at, upstream_id, `+ranModelID+`, `+ranModelName+`, modality, client_app,
 		cost_nanousd, estimated_cost_nanousd
 		FROM usage_event WHERE `+quotedClause+` AND created_at >= ? AND created_at < ? AND estimated_cost_nanousd IS NOT NULL
 		ORDER BY ABS(estimated_cost_nanousd - cost_nanousd) DESC, created_at DESC, id DESC LIMIT ?`, from, to, worst)
@@ -165,7 +165,7 @@ func (s *Store) PriceAccuracy(ctx context.Context, start, end time.Time, worst i
 			return nil, err
 		}
 		c.CreatedAt = ParseTime(created)
-		c.Internal = app == InternalClientApp || app == InternalRoutingClientApp || app == InternalProbeClientApp
+		c.Internal = IsInternalClientApp(app)
 		c.DiffNano = c.EstimateNano - c.QuotedNano
 		if c.QuotedNano != 0 {
 			p := float64(c.DiffNano) * 100 / float64(c.QuotedNano)
@@ -313,7 +313,7 @@ func (s *Store) BackfillQuotedEstimates(ctx context.Context, batch int) (QuotedE
 			id, created, modelID, modality, endpoint, subscription string
 			counts                                                 usage.TokenCounts
 		}
-		rows, err := s.query(ctx, `SELECT id, created_at, model_id, modality, endpoint_path, subscription_id,
+		rows, err := s.query(ctx, `SELECT id, created_at, `+ranModelID+`, modality, endpoint_path, subscription_id,
 			tokens_in, tokens_out, tokens_cached, tokens_cache_write_5m, tokens_cache_write_1h
 			FROM usage_event WHERE `+quotedClause+` AND estimated_cost_nanousd IS NULL
 			AND (created_at > ? OR (created_at = ? AND id > ?))

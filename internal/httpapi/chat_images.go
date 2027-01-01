@@ -19,6 +19,7 @@ import (
 	"github.com/torvanis/janus/internal/adapter"
 	"github.com/torvanis/janus/internal/blobstore"
 	"github.com/torvanis/janus/internal/chatfile"
+	"github.com/torvanis/janus/internal/safehttp"
 	"github.com/torvanis/janus/internal/store"
 	"github.com/torvanis/janus/internal/subscription"
 )
@@ -61,7 +62,7 @@ func (s *Server) chatImageModel(ctx context.Context, model string) bool {
 	if strings.HasPrefix(model, "my/") {
 		return false
 	}
-	resolved, err := s.Store.ResolveModelForRequest(ctx, model)
+	resolved, err := s.cachedResolveModel(ctx, model)
 	if err != nil {
 		return false
 	}
@@ -72,6 +73,10 @@ func (s *Server) chatImageModel(ctx context.Context, model string) bool {
 	case resolved.Model != nil:
 		mods = resolved.Model.Modalities
 	}
+	return onlyMakesPictures(mods)
+}
+
+func onlyMakesPictures(mods []string) bool {
 	image, chat := false, false
 	for _, m := range mods {
 		switch strings.ToLower(m) {
@@ -98,6 +103,7 @@ type chatImageResponse struct {
 // runChatImage is runChat for an image model.
 func (s *Server) runChatImage(ctx context.Context, run *store.ChatRun, live *chatLiveRun, user *store.User, token *store.Token,
 	model, prompt, requestID string) {
+	defer s.chatKeepAlive(run, live)()
 	rt := s.chatRT()
 	defer func() {
 		rt.mu.Lock()
@@ -107,6 +113,9 @@ func (s *Server) runChatImage(ctx context.Context, run *store.ChatRun, live *cha
 	}()
 	out := s.chatGenerateImage(ctx, run, live, user, token, model, prompt, requestID, 1)
 	status := out.status
+	if status == store.ChatStatusStopped {
+		status = live.stoppedStatus()
+	}
 	m := live.msg
 	if status == store.ChatStatusBlocked || status == store.ChatStatusError {
 		m.ErrorCode, m.ErrorMessage = out.errCd, out.errMsg
@@ -117,7 +126,7 @@ func (s *Server) runChatImage(ctx context.Context, run *store.ChatRun, live *cha
 	live.mu.Lock()
 	live.status = status
 	live.mu.Unlock()
-	s.chatAttachUsage(ctx, m, requestID)
+	s.chatAttachUsage(ctx, m, requestID, requestID)
 	s.chatPersist(live, out.caption, "", status)
 	s.chatFinishRun(run.ID, status)
 	bg, cancel := context.WithTimeout(context.Background(), 5*time.Second)
@@ -155,7 +164,7 @@ func (s *Server) chatImageRequest(ctx context.Context, run *store.ChatRun, live 
 	model string, req *http.Request, requestID string, first int) chatImageResult {
 	// A sink of its own: the image reply is JSON, never chat text.
 	sink := &chatSink{header: http.Header{}, live: &chatLiveRun{}}
-	s.chatDriveProxy(run, live, sink, req, requestID)
+	s.chatDriveProxy(live, sink, req, requestID)
 	sink.finishRaw()
 	out := chatImageResult{status: store.ChatStatusComplete}
 	switch {
@@ -227,7 +236,7 @@ func (s *Server) chatImageBytes(ctx context.Context, b64, rawURL string) ([]byte
 	}
 	resp, err := s.upstreamHTTPClient(ctx).Do(req)
 	if err != nil {
-		return nil, err
+		return nil, safehttp.WithoutURL(err) // the link can be signed
 	}
 	defer func() { _ = resp.Body.Close() }()
 	if resp.StatusCode != http.StatusOK {
@@ -293,11 +302,7 @@ func (s *Server) chatStoreGeneratedImage(ctx context.Context, userID, conversati
 		return err
 	}
 	a.StorageRef = blobstore.Ref(st.Kind(), key)
-	if err := s.Store.InsertChatAttachment(ctx, a); err != nil {
-		s.chatDeleteBlobs(ctx, a.StorageRef)
-		return err
-	}
-	return nil
+	return s.chatKeepMade(ctx, a)
 }
 
 // chatProxyRequestPath is chatProxyRequest for another /v1 endpoint.

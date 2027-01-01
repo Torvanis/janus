@@ -43,6 +43,20 @@ func (p *Proxy) relay(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "Janus inspecting proxy: request host does not match the CONNECT host", http.StatusMisdirectedRequest)
 		return
 	}
+	// The connection can outlive the key it was opened with. Refuse the
+	// request and close; the tool's next connection gets the 407.
+	refused, err := p.keyRefused(r.Context(), info)
+	if refused {
+		w.Header().Set("Connection", "close")
+		writeBlock(w, hostErrorStyle(info.host), "your Janus API key is no longer active. Create a new key in Janus and set it in your proxy address.")
+		return
+	}
+	if err != nil && !p.opts.FailOpen {
+		w.Header().Set("Retry-After", "2")
+		w.Header().Set("Connection", "close")
+		http.Error(w, "Janus inspecting proxy: credentials cannot be checked right now (database unreachable); retry in a few seconds", http.StatusServiceUnavailable)
+		return
+	}
 	obs := p.newObservation(r, info)
 	// A caller the gateway refuses outright (subscription tools turned off
 	// for them) gets nothing through, on any path of a decrypted host.
@@ -53,7 +67,12 @@ func (p *Proxy) relay(w http.ResponseWriter, r *http.Request) {
 	// upstream; a blocked one is answered here and never dialled.
 	// Everything else (model lists, token counts, telemetry) is relayed
 	// without a check.
-	if p.opts.Policy != nil && obs.proto != nil && p.checkPolicy(w, r, obs) {
+	switch {
+	case r.Header.Get("Upgrade") != "":
+		if p.refuseUpgrade(w, r, obs) {
+			return
+		}
+	case p.opts.Policy != nil && obs.proto != nil && p.checkPolicy(w, r, obs):
 		return
 	}
 	rp := &httputil.ReverseProxy{
@@ -108,6 +127,9 @@ type observation struct {
 	// id is the inspect_proxy_event id, known up front so violation rows
 	// written during the policy check can point at it.
 	id string
+	// upgrade marks a request to switch protocols (a WebSocket). It is
+	// always recorded, since nothing that passes over it is read.
+	upgrade bool
 
 	method, path, userAgent string
 	reqHeader               http.Header
@@ -140,8 +162,13 @@ func (p *Proxy) newObservation(r *http.Request, info *connInfo) *observation {
 		reqHeader:   r.Header,
 		reqEncoding: strings.ToLower(strings.TrimSpace(r.Header.Get("Content-Encoding"))),
 	}
+	method := r.Method
+	if r.Header.Get("Upgrade") != "" {
+		// Codex opens its model path as a WebSocket, which is a GET.
+		o.upgrade, method = true, http.MethodPost
+	}
 	for _, rec := range p.recognize {
-		if proto := rec.Recognize(info.host, r.Method, r.URL.Path); proto != nil {
+		if proto := rec.Recognize(info.host, method, r.URL.Path); proto != nil {
 			o.proto = proto
 			break
 		}
@@ -300,8 +327,8 @@ func (o *observation) finish() {
 			"decision", ev.Decision, "policy_reason", ev.PolicyReason)
 		// Calls on unrecognized paths are logged only, unless they were
 		// refused: a refused side call (model list, telemetry) is recorded
-		// so the attempt shows.
-		if (o.proto == nil && ev.Decision != store.InspectDecisionBlock) || o.p.opts.Recorder == nil {
+		// so the attempt shows. So is every WebSocket.
+		if (o.proto == nil && !o.upgrade && ev.Decision != store.InspectDecisionBlock) || o.p.opts.Recorder == nil {
 			return
 		}
 		o.p.pending.Add(1)
@@ -368,7 +395,7 @@ func (o *observation) readUsage(ev *store.InspectProxyEvent) {
 		}
 		u = o.collector.Usage()
 		reported = u.Reported
-	case o.status == 0:
+	case o.status == 0 || o.upgrade:
 		return
 	default:
 		if o.respBuf.truncated {
@@ -424,7 +451,9 @@ func decode(enc string, b []byte) ([]byte, bool) {
 	default:
 		return nil, false
 	}
-	out, err := io.ReadAll(io.LimitReader(r, 4*observeCap))
+	// One byte past the cap, so a policy check can tell a body that was cut
+	// from one that ends there.
+	out, err := io.ReadAll(io.LimitReader(r, policyBodyCap+1))
 	if err != nil && len(out) == 0 {
 		return nil, false
 	}

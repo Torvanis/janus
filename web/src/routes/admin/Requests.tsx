@@ -21,20 +21,25 @@ import { ChargedTeam } from '../../components/ChargedTeam';
 import { TimeCell } from '../../components/TableText';
 import { childSafetyLine, instructionsLine, reasonLabel, splitRouteReason } from '../../lib/routing';
 import { RouteDecisionLine } from './Routing';
+import { useLocalOnly } from '../../app/session';
 import { useLocalPreference, useUrlState, useUrlStateBatch } from '../../lib/hooks';
 import { t } from '../../lib/i18n';
 import {
   DetailRow,
   FilterSelect,
   RangePicker,
+  RequestCost,
   RequestDetail,
   SortHeader,
   TokenSizeFilter,
   tokenSizeParams,
   type RangeKey,
+  requestDuration,
 } from '../shared';
 
 const PAGE_SIZE = 50;
+/** Every request of the company can be millions: past this the page shows "10,000+". */
+const COUNT_UP_TO = 10_000;
 
 /** One (kind, model) pair in the current scope, with its request count. */
 interface RequestFacet {
@@ -140,6 +145,7 @@ function isServiceEvent(event: UsageEvent): boolean {
  * server-side (`scope=all` is honored only for admins).
  */
 export function AdminRequestsPage(): ReactNode {
+  const localOnly = useLocalOnly();
   const [range] = useUrlState<RangeKey>('range', 'week');
   const [userFilter] = useUrlState('user', '');
   const [modality] = useUrlState('modality', '');
@@ -295,12 +301,15 @@ export function AdminRequestsPage(): ReactNode {
       offset,
     ],
     queryFn: () =>
-      api.get<{ requests: UsageEvent[]; total_count: number }>(
-        `/api/v1/requests${qs({ ...filterParams, limit: PAGE_SIZE, offset })}`,
+      api.get<{ requests: UsageEvent[]; total_count: number; total_is_more?: boolean }>(
+        `/api/v1/requests${qs({ ...filterParams, limit: PAGE_SIZE, offset, count_up_to: COUNT_UP_TO })}`,
       ),
     refetchInterval: 15_000,
   });
-  useRepairCollectionPage(requests.isFetching ? undefined : requests.data?.total_count, PAGE_SIZE);
+  useRepairCollectionPage(
+    requests.isFetching || requests.data?.total_is_more ? undefined : requests.data?.total_count,
+    PAGE_SIZE,
+  );
   // Troubleshooting mode marks captured rows; the download column only
   // appears when this page has at least one, so the log looks unchanged for
   // instances that never enable capture.
@@ -652,6 +661,7 @@ export function AdminRequestsPage(): ReactNode {
                   offset={offset}
                   limit={PAGE_SIZE}
                   total={data.total_count}
+                  more={data.total_is_more}
                   onChange={(next) => setPage(String(next))}
                 />
               </>
@@ -684,6 +694,7 @@ export function AdminRequestsPage(): ReactNode {
                 <section className="card">
                   <h3 style={{ marginTop: 0 }}>Classification</h3>
                   <RequestClassificationSection event={selected} categoryName={categoryName} />
+                  {localOnly ? null : <ClassifierCostLine event={selected} />}
                 </section>
                 {selected.has_capture ? (
                   <section className="card">
@@ -726,7 +737,8 @@ function captureDownloadUrl(event: UsageEvent): string {
  *
  * "checked" is the load-bearing state: a request a policy covered and found
  * nothing has no violation row anywhere, so without it a clean request and
- * an uninspected one look identical. The detail drawer breaks down which
+ * an uninspected one look identical. "partly_checked" is the same for a
+ * reply with a part the checks could not read. The detail drawer breaks down which
  * classifiers ran and what they said.
  */
 function SecurityCell({ event }: { event: UsageEvent }): ReactNode {
@@ -737,6 +749,7 @@ function SecurityCell({ event }: { event: UsageEvent }): ReactNode {
   if (action === 'stream_cut') return <Badge tone="danger">{t('adminRequests.securityStreamCut')}</Badge>;
   if (action === 'redacted') return <Badge tone="warning">{t('adminRequests.securityRedacted')}</Badge>;
   if (count > 0) return <Badge tone="warning">{t('adminRequests.securityFindings', { count })}</Badge>;
+  if (action === 'partly_checked') return <Badge tone="neutral">{t('adminRequests.securityPartlyChecked')}</Badge>;
   return <Badge tone="success">{t('adminRequests.securityChecked')}</Badge>;
 }
 
@@ -767,7 +780,9 @@ function RequestSecuritySection({ event }: { event: UsageEvent }): ReactNode {
         if (runs.length === 0 && other.length === 0 && data.violations_scope_available && !data.violations_has_more) {
           return (
             <p className="small muted" style={{ margin: 0 }}>
-              {t('adminRequests.securityNoClassifiers')}
+              {event.secgw_action === 'partly_checked'
+                ? t('adminRequests.securityPartlyCheckedDetail')
+                : t('adminRequests.securityNoClassifiers')}
             </p>
           );
         }
@@ -792,6 +807,7 @@ function RequestSecuritySection({ event }: { event: UsageEvent }): ReactNode {
                   <div key={f.id} className="muted" style={{ marginLeft: 12 }}>
                     {titleCase(f.kind.replace(/_/g, ' '))} · {f.rule_id}
                     {f.classifier_score ? ` · ${f.classifier_score.toFixed(3)}` : ''} · {f.action}
+                    {f.policy_name ? ` · ${f.policy_name}` : ''}
                   </div>
                 ))}
               </div>
@@ -810,6 +826,7 @@ function RequestSecuritySection({ event }: { event: UsageEvent }): ReactNode {
                 <strong>{titleCase(v.kind.replace(/_/g, ' '))}</strong>{' '}
                 <span className="muted">
                   {v.rule_id} · {v.action}
+                  {v.policy_name ? ` · ${v.policy_name}` : ''}
                 </span>
               </div>
             ))}
@@ -822,6 +839,29 @@ function RequestSecuritySection({ event }: { event: UsageEvent }): ReactNode {
     </AsyncSection>
   );
 }
+
+/** What the classifier runs of one request cost, and who that is counted on. */
+function ClassifierCostLine({ event }: { event: UsageEvent }): ReactNode {
+  const security = useQuery({
+    queryKey: ['request-security', event.id],
+    queryFn: () => api.get<RequestSecurity>(`/api/v1/admin/requests/${event.id}/security`),
+  });
+  const cost = security.data?.classifier_cost;
+  if (!cost || cost.runs === 0) return null;
+  return (
+    <DetailRow label="Cost of classifier runs">
+      <span>
+        {formatUSD(cost.cost_nanousd)}
+        <span className="small muted">
+          {' '}
+          · {cost.runs} {cost.runs === 1 ? 'run' : 'runs'} ·{' '}
+          {cost.on_request_nanousd > 0 ? 'counted on this caller, on top of the request’s own cost' : 'counted separately'}
+        </span>
+      </span>
+    </DetailRow>
+  );
+}
+
 /** "Coding › Rust" for a classification tag. */
 function tagLabel(tag: ClassificationTag, categoryName: (slug: string) => string): string {
   const cat = categoryName(tag.category);
@@ -1066,30 +1106,15 @@ function EventCell({
         </td>
       );
     case 'latency':
-      return <td className="num small">{formatDuration(event.latency_ms)}</td>;
+      return <td className="num small">{requestDuration(event)}</td>;
     case 'tokensIn':
       return <td className="num small">{formatNumber(event.tokens_in)}</td>;
     case 'tokensOut':
       return <td className="num small">{formatNumber(event.tokens_out)}</td>;
     case 'cost':
-      // A zero here can mean "free" or "not metered"; the two must not look
-      // alike, so estimated and unmetered rows carry a marker inline.
       return (
         <td className="num small">
-          {formatUSD(event.cost_nanousd)}
-          {event.token_accounting_method === 'unmetered_modality' ? (
-            <span title={t('requests.unmeteredModalityHint')} style={{ marginLeft: 'var(--janus-space-2)' }}>
-              <Badge tone="danger">{t('requests.notMeteredShort')}</Badge>
-            </span>
-          ) : event.token_accounting_method === 'measured_unpriced' ? (
-            <span title={t('requests.measuredUnpricedHint')} style={{ marginLeft: 'var(--janus-space-2)' }}>
-              <Badge tone="warning">{t('requests.noPriceShort')}</Badge>
-            </span>
-          ) : event.token_accounting_method === 'byte_count_fallback' ? (
-            <span title={t('requests.estimatedFromBytes')} style={{ marginLeft: 'var(--janus-space-2)' }}>
-              <Badge tone="warning">{t('requests.estimatedShort')}</Badge>
-            </span>
-          ) : null}
+          <RequestCost event={event} />
         </td>
       );
     case 'endpoint':

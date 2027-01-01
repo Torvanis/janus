@@ -92,3 +92,37 @@ func TestParagraphGateChunksLongUnbrokenText(t *testing.T) {
 		t.Fatalf("prior %q", prior)
 	}
 }
+
+// The sound of a spoken answer leaves only after all of its words were
+// judged, and never when they were stopped.
+func TestGateHoldsSoundUntilItsWordsAreJudged(t *testing.T) {
+	frame := func(audio string) []byte {
+		return []byte("data: {\"choices\":[{\"index\":0,\"delta\":{\"audio\":" + audio + "}}]}\n\n")
+	}
+	for _, stop := range []bool{false, true} {
+		var judged string
+		g := NewParagraphGate(func(_, _, chunk string) (bool, any) {
+			judged += chunk
+			return stop && strings.Contains(chunk, "blueberry"), nil
+		})
+		var out string
+		for _, f := range [][]byte{frame(`{"data":"QUJD"}`), frame(`{"transcript":"a blueberry "}`), frame(`{"data":"REVG"}`), frame(`{"transcript":"pie"}`)} {
+			for _, r := range g.Feed(f).Release {
+				out += string(r)
+			}
+		}
+		if out != "" {
+			t.Errorf("released before the words were judged: %s", out)
+		}
+		res := g.Flush()
+		for _, r := range res.Release {
+			out += string(r)
+		}
+		if !strings.Contains(judged, "a blueberry pie") {
+			t.Errorf("judged %q", judged)
+		}
+		if res.Cut != stop || strings.Contains(out, "QUJD") == stop {
+			t.Errorf("stop %v: cut %v, delivered %q", stop, res.Cut, out)
+		}
+	}
+}

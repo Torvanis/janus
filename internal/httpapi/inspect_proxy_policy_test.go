@@ -203,3 +203,24 @@ func TestInspectProxyPolicyClaudeCodeAccountEmailDoesNotBlock(t *testing.T) {
 		t.Fatalf("typed PII must still block: %+v", dec)
 	}
 }
+
+// A WebSocket is refused only where a check covers the caller.
+func TestInspectProxyPolicyAppliesToTheCallersItCovers(t *testing.T) {
+	h := newHarness(t)
+	applies := func() bool {
+		t.Helper()
+		ok, err := h.server.InspectProxyPolicy().(inspectproxy.UpgradePolicy).Applies(context.Background(), inspectproxy.Principal{UserID: h.user.ID})
+		if err != nil {
+			t.Fatal(err)
+		}
+		return ok
+	}
+	if applies() {
+		t.Error("applies without any policy")
+	}
+	h.secgwPolicy(t, store.SecgwPolicy{Name: "watch secrets", Enabled: true, Checks: []store.SecgwCheck{
+		{Kind: store.SecgwCheckSecrets, Enabled: true, Mode: store.SecgwModeObserve, Direction: store.SecgwDirectionIngress}}})
+	if !applies() {
+		t.Error("does not apply to a caller a policy covers")
+	}
+}

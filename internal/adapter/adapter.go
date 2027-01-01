@@ -26,6 +26,7 @@ import (
 	"fmt"
 	"net/http"
 	"sort"
+	"strings"
 	"sync"
 )
 
@@ -47,6 +48,8 @@ type Request struct {
 	Body      []byte
 	Model     string
 	Streaming bool
+	// MaxOutput is the model's output-token limit when the catalog knows it.
+	MaxOutput int64
 
 	// Context, when non-nil, is the proxied request's context. Adapters that
 	// must make side-channel calls while preparing (e.g. Vertex OAuth token
@@ -69,6 +72,22 @@ type Prepared struct {
 	// before it is sent (Gemini's video download redirects to an endpoint
 	// that takes only its own key header). nil = Go's default behavior.
 	OnRedirect func(h http.Header)
+	// Signed: the signature covers URL, so nothing may be added to it (the
+	// caller's own query string would make the provider refuse the request).
+	Signed bool
+}
+
+// AddQuery appends the caller's query string to the URL, unless the URL is
+// signed.
+func (p *Prepared) AddQuery(rawQuery string) {
+	if rawQuery == "" || p.Signed {
+		return
+	}
+	sep := "?"
+	if strings.Contains(p.URL, "?") {
+		sep = "&"
+	}
+	p.URL += sep + rawQuery
 }
 
 // Usage is the token accounting extracted from an upstream response.
@@ -119,6 +138,13 @@ type Usage struct {
 	TokensCacheWrite1h int64
 	FinishReason       string
 	Reported           bool
+	// UsageFrames counts the stream frames that carried token counts. The
+	// proxy uses it to tell a count that covers everything streamed so far
+	// from an early one (Anthropic's first event says 1 output token).
+	UsageFrames int
+	// OutputEstimated is set by the proxy when a stream ended before its
+	// final count, so part of TokensOut is estimated from the text.
+	OutputEstimated bool
 
 	// CostNano is a provider-reported request cost in nano-USD; valid only
 	// when CostReported is true.
@@ -197,6 +223,7 @@ func (u *Usage) MergeStream(frame Usage) {
 		u.TokensCacheWrite5m = max64(u.TokensCacheWrite5m, frame.TokensCacheWrite5m)
 		u.TokensCacheWrite1h = max64(u.TokensCacheWrite1h, frame.TokensCacheWrite1h)
 		u.Reported = true
+		u.UsageFrames++
 	}
 	if frame.CostReported {
 		u.CostNano = frame.CostNano
@@ -397,7 +424,7 @@ func Types() []string {
 	return out
 }
 
-// Modality names (14 values). Modality is captured explicitly on every usage
+// Modality names. Modality is captured explicitly on every usage
 // event rather than inferred at query time.
 const (
 	ModalityChat       = "chat"
@@ -416,11 +443,14 @@ const (
 	// ModalityDecision is a decision-API call (typed answers, no text).
 	ModalityDecision = "decision"
 	ModalityFineTune = "fine_tune"
+	// ModalityRealtime is a live voice conversation: served over a
+	// WebSocket only, so never on a chat, speech or transcription endpoint.
+	ModalityRealtime = "realtime"
 )
 
 // AllModalities is the canonical enum, used for validation and UI filters.
 var AllModalities = []string{
 	ModalityChat, ModalityEmbedding, ModalityImage, ModalityAudio, ModalityVideo,
 	ModalityTTS, ModalitySTT, ModalityFunction, ModalityResponse, ModalityAssistant,
-	ModalityThread, ModalityFile, ModalityModeration, ModalityFineTune,
+	ModalityThread, ModalityFile, ModalityModeration, ModalityFineTune, ModalityRealtime,
 }

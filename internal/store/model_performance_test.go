@@ -4,6 +4,7 @@ import (
 	"context"
 	"math"
 	"math/rand"
+	"strings"
 	"testing"
 	"time"
 )
@@ -198,6 +199,102 @@ func TestModelPerformanceSeries(t *testing.T) {
 	if len(all.Models) != 2 || all.Models[0].ModelID != "A" || all.Models[1].ModelID != "B" {
 		t.Errorf("ranking = %+v, want A then B", all.Models)
 	}
+}
+
+// speedSample is speedSampleSQL in Go, for the references below.
+func speedSample(streaming bool, status int, errorCode, accounting string, tokensOut int64, source string, tps float64) (float64, bool) {
+	if status >= 300 || errorCode != "" || accounting == "byte_count_fallback" {
+		return 0, false
+	}
+	if tokensOut < PerfMinOutputTokens || tps <= 0 {
+		return 0, false
+	}
+	if source != "upstream" && !streaming {
+		return 0, false
+	}
+	return tps, true
+}
+
+// The figures of the Models page are added up in the database, and are what
+// reading every request of the two weeks gave.
+func TestModelActivityMatchesReadingEveryRequest(t *testing.T) {
+	eachStore(t, func(t *testing.T, s *Store) {
+		now := time.Now().UTC()
+		rng := rand.New(rand.NewSource(11))
+		week := 7 * 24 * time.Hour
+		type sums struct {
+			cur, prev, samples int64
+			tps                float64
+		}
+		want := map[string]*sums{}
+		var rows []perfRow
+		for i := range 800 {
+			r := perfRow{model: []string{"A", "B", "C"}[rng.Intn(3)], age: time.Duration(rng.Int63n(int64(15 * 24 * time.Hour))),
+				status: []int{200, 200, 200, 429, 503}[rng.Intn(5)], code: []string{"", "", "", "upstream.error", "policy.quota_exceeded"}[rng.Intn(5)],
+				accounting: []string{"", "", "byte_count_fallback"}[rng.Intn(3)], streaming: rng.Intn(2) == 0, out: rng.Int63n(40),
+				source: []string{"upstream", "calculated", ""}[rng.Intn(3)], tps: float64(rng.Intn(200)) / 4}
+			if i%40 == 0 {
+				r.age = week * time.Duration(rng.Intn(3)) // exactly on an edge
+			}
+			rows = append(rows, r)
+			if r.age > 2*week || r.age <= 0 || strings.HasPrefix(r.code, "policy.") {
+				continue
+			}
+			w := want[r.model]
+			if w == nil {
+				w = &sums{}
+				want[r.model] = w
+			}
+			if r.age > week {
+				w.prev++
+				continue
+			}
+			w.cur++
+			if v, ok := speedSample(r.streaming, r.status, r.code, r.accounting, r.out, r.source, r.tps); ok {
+				w.tps += v
+				w.samples++
+			}
+		}
+		insertPerf(t, s, now, rows...)
+		got, err := s.ModelActivityStats(context.Background(), now)
+		if err != nil || len(got) != len(want) {
+			t.Fatalf("%d models, want %d (%v)", len(got), len(want), err)
+		}
+		for id, w := range want {
+			m := ModelActivity{JobsPerDay7d: round1(float64(w.cur) / 7), JobsPerDayPrev7d: round1(float64(w.prev) / 7),
+				SpeedSamples7d: w.samples, TokensPerSecond7d: round1(w.tps / float64(w.samples))}
+			m.JobsTrend, m.JobsChangePercent = activityTrend(w.cur, w.prev)
+			if got[id] != m {
+				t.Errorf("%s: %+v, want %+v", id, got[id], m)
+			}
+		}
+	})
+}
+
+// The column is single precision, and PostgreSQL adds such numbers up in single
+// precision: beside a large sum, a slow request would not count.
+func TestModelSpeedAddsUpEveryRequest(t *testing.T) {
+	eachStore(t, func(t *testing.T, s *Store) {
+		now := time.Now().UTC()
+		var rows []perfRow
+		sum := 0.0
+		for i := range 81 {
+			tps := 0.9
+			if i == 40 { // in the middle: it counts whichever end is read first
+				tps = 1 << 24
+			}
+			sum += tps
+			rows = append(rows, perfRow{model: "A", age: time.Duration(i+1) * time.Minute, status: 200, streaming: true, out: 100, source: "upstream", tps: tps})
+		}
+		insertPerf(t, s, now, rows...)
+		got, err := s.ModelActivityStats(context.Background(), now)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if want := round1(sum / 81); got["A"].TokensPerSecond7d != want || got["A"].SpeedSamples7d != 81 {
+			t.Errorf("%v tokens per second from %d requests, want %v from 81", got["A"].TokensPerSecond7d, got["A"].SpeedSamples7d, want)
+		}
+	})
 }
 
 // perfReference is the previous per-event implementation, kept as the oracle

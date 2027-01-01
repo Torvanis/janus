@@ -57,16 +57,30 @@ const (
 // localAuthEnabled: local sign-in is offered when any local account exists
 // or when there is no other way in (no IdP, no dev auth) — first-run setup.
 func (s *Server) localAuthEnabled(r *http.Request) bool {
+	on, _ := s.localAuthState(r)
+	return on
+}
+
+// localAuthState is localAuthEnabled with the database error, for callers
+// that must not take an outage for "off".
+func (s *Server) localAuthState(r *http.Request) (bool, error) {
 	has, err := s.Store.HasLocalCredentials(r.Context())
 	if err != nil {
-		return false
+		return false, err
 	}
 	if has || (s.OIDC == nil && !s.Config.DevAuth()) {
-		return true
+		return true, nil
 	}
 	// A configured, enabled, licensed directory also uses the password form.
 	_, _, dir := s.directoryConfig(r)
-	return dir
+	return dir, nil
+}
+
+// signInUnavailable answers 503 when the database could not be read during a
+// sign-in: that says nothing about the password or code.
+func (s *Server) signInUnavailable(w http.ResponseWriter, r *http.Request, err error) {
+	s.Logger.ErrorContext(r.Context(), "sign-in could not be checked", "error", err.Error())
+	WriteError(w, r, ErrAuthUnavailable())
 }
 
 // needsSetup is true on a fresh install with no way to sign in at all: the
@@ -98,11 +112,15 @@ func (s *Server) handleLocalStatus(w http.ResponseWriter, r *http.Request) {
 // local account exists and no IdP/dev auth is configured — after that the
 // endpoint is a 404 so it can never be used to add an admin later.
 func (s *Server) handleLocalSetup(w http.ResponseWriter, r *http.Request) {
+	if _, err := s.Store.HasLocalCredentials(r.Context()); err != nil {
+		s.signInUnavailable(w, r, err)
+		return
+	}
+	// Stay a 404 (the route must not look usable once an account exists) but
+	// say what happened instead of "... was not found."
+	complete := newError(http.StatusNotFound, CodeNotFound, "invalid_request_error", "Setup is already complete. Reload the page and sign in.")
 	if !s.needsSetup(r) {
-		// Stay a 404 (the route must not look usable once an account
-		// exists) but say what happened instead of "... was not found."
-		WriteError(w, r, newError(http.StatusNotFound, CodeNotFound, "invalid_request_error",
-			"Setup is already complete. Reload the page and sign in."))
+		WriteError(w, r, complete)
 		return
 	}
 	var in struct {
@@ -114,8 +132,15 @@ func (s *Server) handleLocalSetup(w http.ResponseWriter, r *http.Request) {
 		WriteError(w, r, apiErr)
 		return
 	}
-	u, err := s.Store.CreateLocalUser(r.Context(), in.Email, in.Name, in.Password, true)
-	if err != nil {
+	u, err := s.Store.CreateFirstAdmin(r.Context(), in.Email, in.Name, in.Password)
+	switch {
+	case errors.Is(err, store.ErrSetupComplete):
+		WriteError(w, r, complete)
+		return
+	case err != nil && store.IsUnavailableError(err):
+		s.signInUnavailable(w, r, err)
+		return
+	case err != nil:
 		WriteError(w, r, ErrInvalidRequest(err.Error()))
 		return
 	}
@@ -137,8 +162,11 @@ func firstRunSetup(ctx context.Context) bool {
 }
 
 func (s *Server) handleLocalLogin(w http.ResponseWriter, r *http.Request) {
-	if !s.localAuthEnabled(r) {
-		WriteError(w, r, ErrNotFoundf("local sign-in is not enabled"))
+	if on, err := s.localAuthState(r); err != nil {
+		s.signInUnavailable(w, r, err)
+		return
+	} else if !on {
+		WriteError(w, r, newError(http.StatusNotFound, CodeNotFound, "invalid_request_error", "Password sign-in is not enabled."))
 		return
 	}
 	if ok, _ := s.RateLimits.Allow("login:"+s.clientIP(r), loginRatePerMin, time.Now()); !ok {
@@ -188,6 +216,9 @@ func (s *Server) handleLocalLogin(w http.ResponseWriter, r *http.Request) {
 	case errors.Is(err, store.ErrLocked):
 		s.refuseIfLocked(w, r, in.Email)
 		return
+	case err != nil && !errors.Is(err, store.ErrBadCredentials):
+		s.signInUnavailable(w, r, err)
+		return
 	case err != nil:
 		// Not a local account (or wrong password): try the directory if one
 		// is configured. A miss there counts one failure for the attempt.
@@ -222,7 +253,7 @@ func (s *Server) handleLocalTOTP(w http.ResponseWriter, r *http.Request) {
 	}
 	userID, ok, terr := s.Store.TakePendingLogin(r.Context(), in.Pending, false)
 	if terr != nil {
-		WriteError(w, r, ErrInternal())
+		s.signInUnavailable(w, r, terr)
 		return
 	}
 	if !ok {
@@ -233,6 +264,10 @@ func (s *Server) handleLocalTOTP(w http.ResponseWriter, r *http.Request) {
 	// codes count toward it, and a locked account gets no further guesses
 	// from a prompt that was issued before the lock.
 	pendingUser, perr := s.Store.UserByID(r.Context(), userID)
+	if perr != nil && !errors.Is(perr, store.ErrNotFound) {
+		s.signInUnavailable(w, r, perr)
+		return
+	}
 	if perr != nil {
 		WriteError(w, r, newError(http.StatusUnauthorized, "pending_expired", "auth_error", "Sign in again to get a new code prompt."))
 		return
@@ -246,13 +281,33 @@ func (s *Server) handleLocalTOTP(w http.ResponseWriter, r *http.Request) {
 	}
 	valid := false
 	unusable := false
-	if secret, alg, err := s.Store.TOTPSecret(r.Context(), s.Cipher, userID); err == nil && secret != "" {
+	refusal := "That code is not valid."
+	secret, alg, err := s.Store.TOTPSecret(r.Context(), s.Cipher, userID)
+	if err != nil && store.IsUnavailableError(err) {
+		s.signInUnavailable(w, r, err)
+		return
+	}
+	if err == nil && secret != "" {
 		unusable = !totpUsable(alg)
-		valid = validateTOTP(code, secret, alg)
+		var step int64
+		if step, valid = validateTOTP(code, secret, alg); valid {
+			// A code signs in once: somebody who saw it typed cannot use it.
+			if valid, err = s.Store.UseTOTPStep(r.Context(), userID, step); err != nil {
+				s.signInUnavailable(w, r, err)
+				return
+			}
+			if !valid {
+				refusal = "That code was already used. Wait for the next one."
+			}
+		}
 	}
 	if !valid && len(code) >= 8 {
 		// Recovery code path (8 chars, lower-case).
-		valid, _ = s.Store.UseRecoveryCode(r.Context(), s.Cipher, userID, code)
+		valid, err = s.Store.UseRecoveryCode(r.Context(), s.Cipher, userID, code)
+		if err != nil && !errors.Is(err, store.ErrNotFound) {
+			s.signInUnavailable(w, r, err)
+			return
+		}
 		if valid {
 			s.Logger.WarnContext(r.Context(), "recovery code used", "user_id", userID)
 			_ = s.appendAudit(r.Context(), &store.AuditEntry{ActorUserID: userID, ActorLabel: userID, Action: "user_recovery_code_used", ResourceType: "user", ResourceID: userID})
@@ -273,7 +328,7 @@ func (s *Server) handleLocalTOTP(w http.ResponseWriter, r *http.Request) {
 			}
 			s.authAudit(r, "sign_in_failed", u, "", store.AuditFailure, map[string]any{"reason": "bad_code", "method": "local"})
 		}
-		WriteError(w, r, newError(http.StatusUnauthorized, "bad_code", "auth_error", "That code is not valid."))
+		WriteError(w, r, newError(http.StatusUnauthorized, "bad_code", "auth_error", refusal))
 		return
 	}
 	_, _, _ = s.Store.TakePendingLogin(r.Context(), in.Pending, true)
@@ -291,7 +346,18 @@ func (s *Server) handleLocalTOTP(w http.ResponseWriter, r *http.Request) {
 // audit, session) and answers JSON with where to go next. must_change makes
 // the SPA route to the password page first.
 func (s *Server) finishLocalLogin(w http.ResponseWriter, r *http.Request, u *store.User, redirectTo string) {
-	identity := &auth.Identity{Subject: u.AuthID, Email: u.Email, EmailVerified: true, Name: u.Name}
+	identity := accountIdentity(u)
+	cred, err := s.Store.LocalCredential(r.Context(), u.ID)
+	if err != nil {
+		s.Logger.ErrorContext(r.Context(), "read credential on sign-in", "error", err.Error())
+		WriteError(w, r, ErrAuthUnavailable())
+		return
+	}
+	if cred.MustChange {
+		// The session is only good for choosing a new password (see
+		// allowedBeforePasswordChange).
+		r = r.WithContext(auth.WithPasswordChangeRequired(r.Context()))
+	}
 	// completeSignIn redirects; for the JSON API we want the outcome instead,
 	// so we run it against a recorder and translate.
 	rec := &redirectRecorder{header: http.Header{}}
@@ -305,13 +371,33 @@ func (s *Server) finishLocalLogin(w http.ResponseWriter, r *http.Request, u *sto
 		return
 	}
 	next := safeRedirect(redirectTo)
-	if cred, err := s.Store.LocalCredential(r.Context(), u.ID); err == nil && cred.MustChange {
+	if cred.MustChange {
 		next = "/settings?password=change"
 		if cred.Expired {
 			s.authAudit(r, "password_expired", u, "", store.AuditSuccess, map[string]any{"changed_at": cred.PasswordChangedAt})
 		}
 	}
 	WriteJSON(w, http.StatusOK, map[string]any{"signed_in": true, "redirect_to": next})
+}
+
+// allowedBeforePasswordChange lists what a session opened with a temporary or
+// expired password may call: what the change-password page needs, and signing
+// out (under /auth). Everything else of the API waits for the new password.
+func allowedBeforePasswordChange(r *http.Request) bool {
+	path := r.URL.Path
+	if !strings.HasPrefix(path, "/api/") && !strings.HasPrefix(path, "/v1") {
+		return true // the app's own files, the documentation, /auth
+	}
+	switch r.Method + " " + path {
+	case "GET /api/v1/config", "GET /api/v1/me", "GET /api/v1/me/local", "PUT /api/v1/me/local/password":
+		return true
+	}
+	return false
+}
+
+func errPasswordChangeRequired() *APIError {
+	return newError(http.StatusForbidden, "password_change_required", "auth_error",
+		"Your password is temporary or has expired. Choose a new one in Janus before you continue.")
 }
 
 // redirectRecorder captures the cookies and Location completeSignIn sets so
@@ -440,8 +526,7 @@ func (s *Server) handleMeSetPassword(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if !cred.MustChange {
-		if _, _, cerr := s.Store.CheckPassword(r.Context(), u.Email, in.Current); cerr != nil && !errors.Is(cerr, store.ErrTOTPRequired) {
-			WriteError(w, r, newError(http.StatusForbidden, "bad_credentials", "auth_error", "Current password is incorrect."))
+		if !s.confirmPassword(w, r, u, in.Current, "Current password is incorrect.") {
 			return
 		}
 	}
@@ -463,6 +548,40 @@ func (s *Server) handleMeSetPassword(w http.ResponseWriter, r *http.Request) {
 	WriteJSON(w, http.StatusOK, map[string]any{"changed": true})
 }
 
+// confirmPassword checks the password a signed-in person types to change how
+// they sign in, and answers when it does not pass. A wrong one counts toward
+// the same lock as the sign-in form and is audited, so an open session is no
+// way to guess the password.
+func (s *Server) confirmPassword(w http.ResponseWriter, r *http.Request, u *store.User, password, refusal string) bool {
+	r = withSignInMethod(r, "local")
+	if s.refuseIfLocked(w, r, u.Email) {
+		return false
+	}
+	if password == "" {
+		WriteError(w, r, newError(http.StatusForbidden, "bad_credentials", "auth_error", refusal))
+		return false
+	}
+	if ok, _ := s.RateLimits.Allow("password:"+u.ID, totpRatePerMin, time.Now()); !ok {
+		WriteError(w, r, newError(http.StatusTooManyRequests, "rate_limited", "auth_error", "Too many passwords tried for this account. Wait a minute and try again."))
+		return false
+	}
+	err := s.Store.CheckOwnPassword(r.Context(), u.ID, password)
+	if err == nil {
+		return true
+	}
+	if !errors.Is(err, store.ErrBadCredentials) {
+		s.signInUnavailable(w, r, err)
+		return false
+	}
+	if !s.countSignInFailure(r, u.Email, u, "wrong_password_in_session") {
+		WriteError(w, r, newError(http.StatusForbidden, "bad_credentials", "auth_error", refusal))
+		return false
+	}
+	_, until := s.Store.SignInLocked(r.Context(), u.Email)
+	WriteError(w, r, newError(http.StatusLocked, "locked", "auth_error", store.LockedMessage(until)))
+	return false
+}
+
 // handleMeTOTPStart stages a new authenticator secret. Staging replaces the
 // stored secret, so on an account whose second factor is already on it is the
 // same act as turning it off and is held to the same bar: the password, and an
@@ -482,8 +601,7 @@ func (s *Server) handleMeTOTPStart(w http.ResponseWriter, r *http.Request) {
 		// The body is optional for a first enrollment, so a missing or
 		// empty one is not an error here; it simply carries no password.
 		_ = json.NewDecoder(io.LimitReader(r.Body, 1<<16)).Decode(&in)
-		if _, _, cerr := s.Store.CheckPassword(r.Context(), u.Email, in.Password); cerr != nil && !errors.Is(cerr, store.ErrTOTPRequired) {
-			WriteError(w, r, newError(http.StatusForbidden, "bad_credentials", "auth_error", "Two-factor authentication is already on. Enter your password to set it up again."))
+		if !s.confirmPassword(w, r, u, in.Password, "Two-factor authentication is already on. Enter your password to set it up again.") {
 			return
 		}
 		s.audit(r, "user_totp_disabled", "user", u.ID, nil, map[string]any{"reason": "set up again"})
@@ -518,7 +636,7 @@ func (s *Server) handleMeTOTPConfirm(w http.ResponseWriter, r *http.Request) {
 		WriteError(w, r, ErrInvalidRequest("this enrollment uses HMAC-SHA-1, which this Janus installation does not accept (FIPS edition or STIG profile); start enrollment again"))
 		return
 	}
-	if !validateTOTP(strings.ReplaceAll(strings.TrimSpace(in.Code), " ", ""), secret, alg) {
+	if _, ok := validateTOTP(strings.ReplaceAll(strings.TrimSpace(in.Code), " ", ""), secret, alg); !ok {
 		WriteError(w, r, newError(http.StatusBadRequest, "bad_code", "auth_error", "That code is not valid. Check the time on your device and try the next code."))
 		return
 	}
@@ -540,15 +658,17 @@ func (s *Server) handleMeTOTPDisable(w http.ResponseWriter, r *http.Request) {
 		WriteError(w, r, apiErr)
 		return
 	}
-	if _, _, err := s.Store.CheckPassword(r.Context(), u.Email, in.Password); err != nil && !errors.Is(err, store.ErrTOTPRequired) {
-		WriteError(w, r, newError(http.StatusForbidden, "bad_credentials", "auth_error", "Password is incorrect."))
+	if !s.confirmPassword(w, r, u, in.Password, "Password is incorrect.") {
 		return
 	}
-	if err := s.Store.DisableTOTP(r.Context(), u.ID); err != nil {
+	err := s.Store.DisableTOTP(r.Context(), u.ID)
+	if err != nil && !errors.Is(err, store.ErrNotFound) {
 		WriteError(w, r, err)
 		return
 	}
-	s.audit(r, "user_totp_disabled", "user", u.ID, nil, nil)
+	if err == nil { // there was one to remove
+		s.audit(r, "user_totp_disabled", "user", u.ID, nil, nil)
+	}
 	WriteJSON(w, http.StatusOK, map[string]any{"enabled": false})
 }
 
@@ -560,18 +680,21 @@ func (s *Server) mountAdminLocalAuthRoutes(ar chi.Router) {
 	ar.Delete("/admin/users/{id}/totp", s.handleAdminResetTOTP)
 
 	// Admin-configured OIDC providers. Listing is always allowed (the card
-	// shows the upsell); creating, testing and editing need multi_oidc.
-	// Deleting is never gated, so a provider can be removed after a downgrade.
+	// shows the upsell); creating and testing need multi_oidc, and so does
+	// turning a provider on. Other edits (a new client secret, turning it off)
+	// and deleting are never gated, so what runs can be kept running or removed
+	// after a downgrade or an expiry.
 	ar.Get("/admin/identity-providers", s.handleAdminListIdentityProviders)
 	ar.Post("/admin/identity-providers", s.gateFeature("multi_oidc", s.handleAdminCreateIdentityProvider))
 	ar.Post("/admin/identity-providers/test", s.gateFeature("multi_oidc", s.handleAdminTestIdentityProvider))
-	ar.Put("/admin/identity-providers/{id}", s.gateFeature("multi_oidc", s.handleAdminUpdateIdentityProvider))
+	ar.Put("/admin/identity-providers/{id}", s.handleAdminUpdateIdentityProvider)
 	ar.Delete("/admin/identity-providers/{id}", s.handleAdminDeleteIdentityProvider)
 
 	// LDAP directory (Business: ldap). GET always answers so the card can upsell;
-	// DELETE is never gated, so the directory can be removed after a downgrade.
+	// PUT needs ldap only to connect or turn on a directory; DELETE is never
+	// gated, so the directory can be removed after a downgrade.
 	ar.Get("/admin/directory", s.handleAdminGetDirectory)
-	ar.Put("/admin/directory", s.gateFeature("ldap", s.handleAdminPutDirectory))
+	ar.Put("/admin/directory", s.handleAdminPutDirectory)
 	ar.Delete("/admin/directory", s.handleAdminDeleteDirectory)
 	ar.Post("/admin/directory/test", s.gateFeature("ldap", s.handleAdminTestDirectory))
 }
@@ -626,10 +749,20 @@ func (s *Server) handleAdminResetPassword(w http.ResponseWriter, r *http.Request
 
 func (s *Server) handleAdminResetTOTP(w http.ResponseWriter, r *http.Request) {
 	id := chi.URLParam(r, "id")
-	if err := s.Store.DisableTOTP(r.Context(), id); err != nil {
+	if _, err := s.Store.UserByID(r.Context(), id); errors.Is(err, store.ErrNotFound) {
+		WriteError(w, r, ErrNotFoundf("That person"))
+		return
+	} else if err != nil {
 		WriteError(w, r, err)
 		return
 	}
-	s.audit(r, "user_totp_disabled", "user", id, nil, map[string]any{"by": "admin"})
+	err := s.Store.DisableTOTP(r.Context(), id)
+	if err != nil && !errors.Is(err, store.ErrNotFound) {
+		WriteError(w, r, err)
+		return
+	}
+	if err == nil { // there was one to remove
+		s.audit(r, "user_totp_disabled", "user", id, nil, map[string]any{"by": "admin"})
+	}
 	WriteJSON(w, http.StatusOK, map[string]any{"enabled": false})
 }

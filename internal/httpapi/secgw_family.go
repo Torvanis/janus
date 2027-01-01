@@ -9,7 +9,9 @@ import (
 	"mime"
 	"mime/multipart"
 	"net/http"
+	"slices"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/torvanis/janus/internal/adapter"
@@ -34,6 +36,7 @@ const (
 	familyReplyStopNotice   = "Sorry, I stopped that answer because it isn't something I can help with here. You could try asking in a different way, or talk it over with a grown-up you trust."
 	familyUnavailableNotice = "Sorry, I can't check messages right now, so I can't answer. Please try again in a little while."
 	familyEndpointNotice    = "Sorry, that isn't available on this account."
+	familyVoiceNotice       = familyEndpointNotice
 	familyModelNotice       = "Sorry, that model isn't available on this account. Please pick a different one."
 	// childNoMediaUpload refuses a sound or video upload from a child whose
 	// age range may not turn speech into text.
@@ -77,6 +80,7 @@ const (
 	familyMediaVideo         = "video"
 	familyMediaMusic         = "music"
 	familyMediaTranscription = "transcription"
+	familyMediaVoice         = "voice"
 )
 
 // familyMediaPath is the media kind of an endpoint a covered user may call
@@ -113,6 +117,8 @@ func familyMediaAllowed(p *store.ChildProfile, kind string) bool {
 		return p.Media.Music
 	case familyMediaTranscription:
 		return p.Media.Transcription
+	case familyMediaVoice:
+		return p.Media.Voice
 	}
 	return false
 }
@@ -299,6 +305,60 @@ type familyNotice struct {
 	action string // blocked | supported
 	reply  bool
 	failed bool
+	// said is what of a voice call the notice is about, nil outside of one.
+	said *saidInCall
+}
+
+// saidInCall names turns of what a child said in a voice call in Chat. The
+// call's own check and the chat model's both judge them, each unaware of the
+// other, and the administrators are told once.
+type saidInCall struct {
+	told  *toldInCall
+	turns []int // 0 is something that belongs to no turn
+	// call is the call's id in the request log, and aloud is set when all of
+	// the answer is read out as it is (a voice made of steps).
+	call  string
+	aloud bool
+}
+
+// note tells the chat model that its answer will be heard.
+func (n *saidInCall) note() string {
+	if n.aloud {
+		return chatAloudNote
+	}
+	return chatSpokenNote
+}
+
+// toldInCall is which turns of a call the administrators know the child needs
+// support for. Both checks run on the replica that has the call.
+type toldInCall struct {
+	mu    sync.Mutex
+	turns map[int]bool
+}
+
+// news reports whether a notice still has to go out, and notes that it does.
+// It is dropped only when every turn it may be about was told: rather one
+// notice too many than none.
+func (n *familyNotice) news() bool {
+	if n.said == nil || n.reply {
+		return true
+	}
+	t := n.said.told
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	news := false
+	for _, turn := range n.said.turns {
+		news = news || !t.turns[turn]
+	}
+	if news && n.action == store.SecgwActionSupported {
+		if t.turns == nil {
+			t.turns = map[int]bool{}
+		}
+		for _, turn := range n.said.turns {
+			t.turns[turn] = turn != 0
+		}
+	}
+	return news
 }
 
 // attachFamilyNotice chains the parent notification after whatever the
@@ -318,6 +378,9 @@ func (s *Server) attachFamilyNotice(event *store.UsageEvent, n *familyNotice) {
 }
 
 func (s *Server) notifyFamily(ctx context.Context, n *familyNotice) {
+	if !n.news() {
+		return
+	}
 	if n.action != store.SecgwActionSupported {
 		// The throttle is claimed in the database: a child's requests are
 		// spread across replicas, and the guardian gets one notice per
@@ -383,6 +446,14 @@ func (s *Server) familyIngress(w http.ResponseWriter, r *http.Request, eng *secg
 		s.rejectProxyEvent(w, r, errFamily(childImageNotConfigured), event, started)
 		return true
 	}
+	if kind == familyMediaImage && event.Streaming {
+		// The image check reads whole replies: a picture sent in pieces
+		// would reach the child unchecked.
+		event.SecgwAction = store.SecgwActionBlocked
+		s.attachSecgwViolations(event, policy, prior)
+		s.rejectProxyEvent(w, r, errFamily(childImageStreamed).WithParam("stream"), event, started)
+		return true
+	}
 	judged := body
 	// makesVideo: a request that starts a video (a create, a remix or an
 	// extension). A child may only make one whose prompt Child Safety
@@ -403,6 +474,12 @@ func (s *Server) familyIngress(w http.ResponseWriter, r *http.Request, eng *secg
 			return false
 		}
 		judged, _ = json.Marshal(map[string]string{"prompt": prompt})
+	}
+	if secgw.TokenNumbers(judged) {
+		event.SecgwAction = store.SecgwActionBlocked
+		s.attachSecgwViolations(event, policy, prior)
+		s.rejectProxyEvent(w, r, errTokenNumbers("Child Safety"), event, started)
+		return true
 	}
 	out := eng.FamilyIngress(r.Context(), event.UserID, judged)
 	event.ClassifierMs += int(out.Model.Elapsed.Milliseconds())
@@ -434,6 +511,9 @@ func (s *Server) familyIngress(w http.ResponseWriter, r *http.Request, eng *secg
 	event.SecgwViolations = secgw.Recorded(vs)
 	s.attachSecgwViolations(event, policy, vs)
 	n := &familyNotice{userID: event.UserID, action: out.Action, failed: out.Failed}
+	if o := chatOriginFrom(r.Context()); o != nil {
+		n.said = o.said
+	}
 	if out.ToolOutput {
 		// Tool output the client sent (a page, search results) was not
 		// suitable: refused, but it is not the child's words, so no
@@ -461,6 +541,7 @@ func (s *Server) familyIngress(w http.ResponseWriter, r *http.Request, eng *secg
 // assistant's reply. Nothing was forwarded, so nothing is billed.
 func (s *Server) writeFamilySupport(w http.ResponseWriter, r *http.Request, event *store.UsageEvent, started time.Time) {
 	event.HTTPStatus = http.StatusOK
+	event.Refused = true // not sent on, whatever the status says
 	event.LatencyMs = int(time.Since(started).Milliseconds())
 	event.AccountingMode = usage.AccountingNone
 	event.FinishReason = "stop"
@@ -581,7 +662,7 @@ func (f *familyEgress) gate(ctx context.Context, s *Server, event *store.UsageEv
 
 // writeFamilyStreamCut ends a stream Family safety stopped: the existing
 // in-band security error frame with the kind notice and no param.
-func (s *Server) writeFamilyStreamCut(w http.ResponseWriter, flusher http.Flusher, event *store.UsageEvent, failed, withheld bool) {
+func (s *Server) writeFamilyStreamCut(w http.ResponseWriter, flusher http.Flusher, event *store.UsageEvent, msg string, withheld bool) {
 	if withheld {
 		// The tutor's note ends the reply as ordinary text: the child sees
 		// what was cleared, then the note, and the reply finishes normally.
@@ -603,20 +684,16 @@ func (s *Server) writeFamilyStreamCut(w http.ResponseWriter, flusher http.Flushe
 	event.SecgwAction = store.SecgwActionStreamCut
 	event.ErrorCode = CodeSecurityBlocked
 	s.Metrics.PolicyRejections.WithLabelValues(CodeSecurityBlocked).Inc()
-	msg := familyReplyStopNotice
-	if failed {
-		msg = familyUnavailableNotice
-	}
 	apiErr := errFamily(msg)
 	apiErr.RequestID = event.RequestID
 	payload, err := json.Marshal(map[string]any{"error": apiErr})
 	if err != nil {
 		return
 	}
-	if _, err := w.Write(append(append([]byte("data: "), payload...), '\n', '\n')); err != nil {
+	if err := writeStreamError(w, payload); err != nil {
 		return
 	}
-	_, _ = w.Write([]byte("data: [DONE]\n\n"))
+	writeStreamDone(w)
 	if flusher != nil {
 		flusher.Flush()
 	}
@@ -832,6 +909,7 @@ func (s *Server) handleGetSecgwFamily(w http.ResponseWriter, r *http.Request) {
 		writeSecgwError(w, r, err)
 		return
 	}
+	chat := s.chatAdmin(ctx)
 	WriteJSON(w, http.StatusOK, map[string]any{
 		"image_safety": map[string]any{"state": img.State, "classifier": img.Classifier, "classifier_model_id": img.Settings.ClassifierModelID},
 		"video_safety": map[string]any{"state": img.VideoState, "classifier": img.VideoClassifier, "classifier_model_id": img.Settings.VideoClassifierModelID,
@@ -840,6 +918,9 @@ func (s *Server) handleGetSecgwFamily(w http.ResponseWriter, r *http.Request) {
 		"builtin": builtins, "tutor_rule": store.TutorRule(),
 		"status": s.familyStatusFor(ctx, cfg, classifiers), "recent": recent, "support_message": FamilySupportMessage,
 		"withheld_note": familyWithheldNote,
+		// What the web search switch of an age range comes to here.
+		"web_search": map[string]bool{"on": !slices.Contains(chat.ToolsOff, store.ChatToolWebSearch), "provider": chat.ProviderSearch, "janus": chat.Search.Ready(),
+			"others": !slices.Contains(chat.ToolsOff, store.ChatToolXSearch) || !slices.Contains(chat.ToolsOff, store.ChatToolWebFetch)},
 	})
 }
 
@@ -893,12 +974,13 @@ func familyAudit(c *store.SecgwFamilyConfig) map[string]any {
 	for _, a := range c.Assignments {
 		assigned = append(assigned, a.ScopeType+":"+a.ScopeID)
 	}
-	profiles := make([]string, 0, len(c.Profiles))
+	profiles, switches := make([]string, 0, len(c.Profiles)), map[string]store.ChildMedia{}
 	for _, p := range c.Profiles {
 		profiles = append(profiles, p.ID)
+		switches[p.ID] = p.Media
 	}
 	for i, a := range c.Assignments {
 		assigned[i] += "=" + a.ProfileID
 	}
-	return map[string]any{"enabled": c.Enabled, "classifier_model_id": c.ClassifierModelID, "profiles": profiles, "ask": c.Ask, "assignments": assigned}
+	return map[string]any{"enabled": c.Enabled, "classifier_model_id": c.ClassifierModelID, "profiles": profiles, "media": switches, "ask": c.Ask, "assignments": assigned}
 }

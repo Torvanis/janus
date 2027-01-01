@@ -16,7 +16,7 @@ func (s *Server) handlePricingAccuracy(w http.ResponseWriter, r *http.Request) {
 	start, end, label := rangeBounds(r)
 	if r.URL.Query().Get("range") == "" {
 		end = time.Now().UTC()
-		start, label = end.AddDate(0, -1, 0), "month"
+		start, label = end.AddDate(0, 0, -30), "month"
 	}
 	report, err := s.Store.PriceAccuracy(r.Context(), start, end, queryInt(r, "worst", 10))
 	if err != nil {

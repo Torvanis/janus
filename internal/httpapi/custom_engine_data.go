@@ -539,7 +539,9 @@ func (s *Server) customEngineDataSend(ctx context.Context, r *http.Request, upst
 		extra[headerIgnoredParams] = strings.Join(ignored, ",")
 	}
 	event.Streaming = false
+	event.ProviderCalls = 0 // a failed try at another member of a pool is not billed
 	call := func(rendered *customengine.Rendered) ([]byte, string, *APIError) {
+		event.ProviderCalls++
 		return s.customEngineCall(ctx, upstream, apiKey, model, sec, rendered)
 	}
 	res, apiErr := s.customEngineDataRun(ctx, upstream, model, tpl, sec, op, q, call)
@@ -593,7 +595,7 @@ func (s *Server) customEngineDataSend(ctx context.Context, r *http.Request, upst
 			reported = &adapter.Usage{TokensIn: tokens, Reported: true}
 		} else {
 			// The same estimate applyUsage records (AccountingBytes).
-			tokens = usage.EstimateTokensFromBytes(int64(len(body)))
+			tokens = usage.EstimateTokensFromBytes(estimatedPromptBytes(event))
 		}
 		data := make([]map[string]any, len(res.vectors))
 		for i, v := range res.vectors {
@@ -612,7 +614,7 @@ func (s *Server) customEngineDataSend(ctx context.Context, r *http.Request, upst
 		if tokens > 0 {
 			reported = &adapter.Usage{TokensIn: tokens, Reported: true}
 		} else {
-			tokens = usage.EstimateTokensFromBytes(int64(len(body)))
+			tokens = usage.EstimateTokensFromBytes(estimatedPromptBytes(event))
 		}
 		results := []map[string]any{}
 		for _, sc := range sortedScores(res.scores, q.topN) {

@@ -64,11 +64,15 @@ func claudeAdaptive(model string) bool {
 	return major > 4 || (major == 4 && minor >= 6)
 }
 
-// claudeMaxOutput is the output-token limit of the budget-form Claude
-// models: 32,000 for Opus 4 and 4.1, 64,000 for the others.
+// claudeMaxOutput is a Claude model's output-token limit, from Anthropic's
+// model table: 128,000 from 4.6 on, 32,000 for Opus 4 and 4.1, 64,000 for
+// the others.
 func claudeMaxOutput(model string) int {
 	major, minor, ok := claudeVersion(model)
-	if ok && major == 4 && minor <= 1 && strings.Contains(strings.ToLower(model), "opus") {
+	switch {
+	case ok && claudeAdaptive(model):
+		return 128000
+	case ok && major == 4 && minor <= 1 && strings.Contains(strings.ToLower(model), "opus"):
 		return 32000
 	}
 	return 64000

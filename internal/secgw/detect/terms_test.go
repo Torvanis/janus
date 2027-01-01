@@ -173,3 +173,41 @@ func TestTermsPerformance(t *testing.T) {
 		t.Logf("%s: 5k terms over 100KB: %v (%d hits)", mode, el, len(ms))
 	}
 }
+
+// Letters that take more or fewer bytes in lower case must not move a match,
+// also when their sizes cancel out.
+func TestTermsMatchAfterLettersThatChangeSize(t *testing.T) {
+	d, err := NewTermsDetector([]TermList{{ID: "l", Name: "l", Mode: ModeExact, Terms: []string{"blueberry"}}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, text := range []string{"Ⱥ about blueberry", "\u212a about Blueberry pie", "ȺȾ\u212a blueberry", "\xff blueberry", "É blueberry"} {
+		ms := d.Detect(text)
+		if len(ms) != 1 || !strings.EqualFold(text[ms[0].Offset:ms[0].Offset+ms[0].Length], "blueberry") {
+			t.Errorf("%q: %+v", text, ms)
+		}
+	}
+}
+
+// A scan that looks back as far as LookBack sees the whole of a term, also
+// one written in letters that take more bytes than their lower case.
+func TestTermsLookBack(t *testing.T) {
+	d, err := NewTermsDetector([]TermList{{ID: "a", Mode: ModeExact, Terms: []string{"kkkk"}}, {ID: "b", Mode: ModeSubstring, Terms: []string{"plum"}}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	const kelvin = "\u212a\u212a\u212a\u212a" // four Kelvin signs
+	n, ok := d.LookBack()
+	if ms := d.Detect(kelvin); !ok || len(ms) != 1 || ms[0].Length > n {
+		t.Errorf("look back %d %v, matches %+v", n, ok, ms)
+	}
+	for _, mode := range []TermMatchMode{ModeRegex, ModeFuzzy} {
+		d, err := NewTermsDetector([]TermList{{ID: "a", Mode: mode, Terms: []string{"plum"}}})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if _, ok := d.LookBack(); ok {
+			t.Errorf("%s: a match can be longer than any bound", mode)
+		}
+	}
+}

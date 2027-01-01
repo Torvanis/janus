@@ -90,6 +90,18 @@ func (s *Store) UpsertUserFromIdentity(ctx context.Context, authID, email, name 
 	}
 }
 
+// RecordSignIn notes a sign-in that says nothing about the person's groups (a
+// password, a smart card): the last sign-in time and the sticky bootstrap
+// promotion of UpsertUserFromIdentity, with admin_via_group left as the
+// person's identity provider last set it.
+func (s *Store) RecordSignIn(ctx context.Context, userID string, bootstrapAdmin bool) (*User, error) {
+	if err := s.exec(ctx, `UPDATE app_user SET role = CASE WHEN ? THEN ? ELSE role END, last_login_at = ? WHERE id = ?`,
+		bootstrapAdmin, RoleAdmin, FormatTime(nowUTC()), userID); err != nil {
+		return nil, err
+	}
+	return s.UserByID(ctx, userID)
+}
+
 // UserByAuthID looks a user up by identity-provider subject.
 func (s *Store) UserByAuthID(ctx context.Context, authID string) (*User, error) {
 	u, err := scanUser(s.queryRow(ctx, `SELECT `+userColumns+` FROM app_user WHERE auth_provider_id = ?`, authID).Scan)

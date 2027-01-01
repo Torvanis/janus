@@ -1,6 +1,7 @@
 import { useEffect, useState, type ReactNode } from 'react';
 import { Badge, Field } from '../../components/ui';
-import { SaveBar, ToggleRow, useSaveChat, type ChatAdminDoc, type ChatWebPages, type WebPagePolicy } from './ChatAdmin';
+import { SaveBar, ToggleRow, type ChatTabProps, type ChatWebPages, type WebPagePolicy } from './ChatAdmin';
+import { useEdits, useReportDirty, useSaveChat, type ChatAdminPatch } from './chatEdits';
 
 const TRUST: Record<WebPagePolicy['tls_trust'], string> = {
   system: 'System roots',
@@ -81,30 +82,44 @@ function ListField({
  * Janus started wins over its field, which is then shown locked. This
  * server itself, link-local and cloud metadata addresses are never read.
  */
-export function WebPagesTab({ doc }: { doc: ChatAdminDoc }): ReactNode {
-  const save = useSaveChat();
-  const saved = { ...EMPTY, ...(doc.web_pages ?? {}) };
-  const [draft, setDraft] = useState<ChatWebPages>(saved);
+export function WebPagesTab({ doc, onDirty }: ChatTabProps): ReactNode {
+  // One edit per rule: two administrators can change different ones.
+  const edits = useEdits<ChatWebPages>({ ...EMPTY, ...(doc.web_pages ?? {}) }, doc);
+  const { draft, set } = edits;
   const [proxy, setProxy] = useState('');
   const [clearProxy, setClearProxy] = useState(false);
-  useEffect(() => {
-    setDraft({ ...EMPTY, ...(doc.web_pages ?? {}) });
-    setProxy('');
-    setClearProxy(false);
-  }, [doc]);
+  // The saved proxy when a new one was typed, or its removal chosen.
+  const [proxyWas, setProxyWas] = useState(doc.web_page_proxy ?? '');
+  const save = useSaveChat({
+    saved: (sent) => {
+      edits.settle(sent.web_pages);
+      if (sent.web_proxy) setProxy((p) => (p.trim() === sent.web_proxy ? '' : p));
+      if (sent.web_proxy_clear) setClearProxy(false);
+    },
+    conflict: (now) => {
+      edits.rebase({ ...EMPTY, ...(now.web_pages ?? {}) });
+      setProxyWas(now.web_page_proxy ?? '');
+    },
+  });
   const locks = doc.web_page_locks ?? {};
   const policy = doc.web_page_policy;
-  const set = <K extends keyof ChatWebPages>(key: K, value: ChatWebPages[K]) => setDraft((d) => ({ ...d, [key]: value }));
-  const dirty = JSON.stringify(draft) !== JSON.stringify(saved) || proxy !== '' || clearProxy;
+  const proxyDirty = proxy.trim() !== '' || clearProxy;
+  const dirty = edits.dirty || proxyDirty;
+  useReportDirty(dirty, onDirty);
   return (
     <form
       className="stack"
       style={{ gap: 'var(--janus-space-5)' }}
       onSubmit={(e) => {
         e.preventDefault();
-        const next: ChatAdminDoc = { ...doc, web_pages: draft };
+        const next: ChatAdminPatch = { base: {} };
+        if (edits.dirty) {
+          next.web_pages = edits.changes;
+          next.base!.web_pages = edits.base;
+        }
         if (proxy.trim()) next.web_proxy = proxy.trim();
         if (clearProxy) next.web_proxy_clear = true;
+        if (proxyDirty) next.base!.web_page_proxy = proxyWas;
         save.mutate(next);
       }}
     >
@@ -230,7 +245,10 @@ export function WebPagesTab({ doc }: { doc: ChatAdminDoc }): ReactNode {
             value={locks.proxy ? (policy?.proxy ?? '') : proxy}
             placeholder={doc.web_page_proxy || 'http://proxy.example:3128'}
             autoComplete="off"
-            onChange={(e) => setProxy(e.target.value)}
+            onChange={(e) => {
+              if (!proxyDirty) setProxyWas(doc.web_page_proxy ?? '');
+              setProxy(e.target.value);
+            }}
           />
         </Field>
         {doc.web_page_proxy && !locks.proxy ? (
@@ -238,7 +256,10 @@ export function WebPagesTab({ doc }: { doc: ChatAdminDoc }): ReactNode {
             label="Remove the saved proxy"
             hint="Pages are then read directly."
             checked={clearProxy}
-            onChange={setClearProxy}
+            onChange={(v) => {
+              if (!proxyDirty) setProxyWas(doc.web_page_proxy ?? '');
+              setClearProxy(v);
+            }}
           />
         ) : null}
         {save.error ? (
@@ -251,8 +272,9 @@ export function WebPagesTab({ doc }: { doc: ChatAdminDoc }): ReactNode {
         doc={doc}
         busy={save.isPending}
         dirty={dirty}
+        conflict={edits.conflict}
         onReset={() => {
-          setDraft(saved);
+          edits.discard();
           setProxy('');
           setClearProxy(false);
         }}

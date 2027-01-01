@@ -16,6 +16,7 @@ import (
 	"github.com/torvanis/janus/internal/authz"
 	"github.com/torvanis/janus/internal/decisions"
 	"github.com/torvanis/janus/internal/quota"
+	"github.com/torvanis/janus/internal/safehttp"
 	"github.com/torvanis/janus/internal/secgw"
 	"github.com/torvanis/janus/internal/secgw/detect"
 	"github.com/torvanis/janus/internal/store"
@@ -92,6 +93,8 @@ func (s *Server) handleDecision(w http.ResponseWriter, r *http.Request, inbound 
 			telemetry.String("error_code", event.ErrorCode),
 		)
 	}()
+	r, closeRuns := s.openRunBill(r, event)
+	defer closeRuns()
 	if err != nil {
 		s.rejectProxyEvent(w, r, ErrInvalidRequest("The request body could not be read."), event, started)
 		return
@@ -180,9 +183,10 @@ func (s *Server) handleDecision(w http.ResponseWriter, r *http.Request, inbound 
 	// A pooled alias picks its member per request, as on the chat path.
 	var route *poolRoute
 	if isPool(resolved) {
-		route = s.choosePoolMember(ctx, r, body, event, resolved.Managed)
+		route = s.choosePoolMember(ctx, r, body, event, resolved.Managed).claim()
 		switch {
 		case route != nil:
+			defer route.end()
 			resolved.Model = route.current()
 		case resolved.Fallback != nil:
 			resolved = resolved.WithFallback(store.FallbackTriggerPoolExhausted)
@@ -375,8 +379,7 @@ func (s *Server) handleDecision(w http.ResponseWriter, r *http.Request, inbound 
 		event.CostStatus = "unknown"
 	}
 	if route != nil {
-		route.begin(s.poolRegistry())
-		defer route.end()
+		route.begin()
 		event.PoolReason, event.PoolAttempts = route.reason, route.attempts()
 		w.Header().Set(headerPoolMember, model.PublicName()+"@"+model.UpstreamName)
 		w.Header().Set(headerPoolReason, route.reason)
@@ -397,10 +400,10 @@ func (s *Server) handleDecision(w http.ResponseWriter, r *http.Request, inbound 
 		if !clientGone(ctx, err) {
 			s.Metrics.UpstreamErrors.WithLabelValues(upstream.Name, "unreachable").Inc()
 			if route != nil {
-				s.poolFailure(ctx, route, "unreachable: "+err.Error())
+				s.poolFailure(ctx, route, "unreachable: "+safehttp.WithoutURL(err).Error())
 			}
 		}
-		s.rejectProxyEvent(w, r, ErrUpstreamUnavailable(upstream.Name), event, started)
+		s.failProxyEvent(w, r, ErrUpstreamUnavailable(upstream.Name), event, started, quotaSubject, model)
 		return
 	}
 	defer func() { _ = resp.Body.Close() }()
@@ -418,7 +421,7 @@ func (s *Server) handleDecision(w http.ResponseWriter, r *http.Request, inbound 
 	event.HTTPStatus = resp.StatusCode
 	event.ResponseBytes = int64(len(raw))
 	if err != nil {
-		s.rejectProxyEvent(w, r, ErrUpstreamUnavailable(upstream.Name), event, started)
+		s.failProxyEvent(w, r, ErrUpstreamUnavailable(upstream.Name), event, started, quotaSubject, model)
 		return
 	}
 	w.Header().Set(headerDecisionDialect, target)
@@ -475,6 +478,9 @@ func (s *Server) finishDecisionEvent(ctx context.Context, event *store.UsageEven
 	event.LatencyMs = int(time.Since(started).Milliseconds())
 	if len(vs) == 0 && eff != nil && !eff.Empty() && event.SecgwAction == "" {
 		event.SecgwAction = store.SecgwActionChecked
+		if event.HTTPStatus < 300 && hasEgressChecks(eff) {
+			event.SecgwAction = store.SecgwActionPartlyChecked // reply checks do not read decisions
+		}
 	}
 	if eff != nil {
 		s.attachSecgwViolations(event, eff.Policy, vs)

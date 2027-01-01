@@ -49,7 +49,7 @@ func TestPlanCapabilitiesSetAndSources(t *testing.T) {
 	}
 	var body planCapsBody
 	decodeInto(t, rec, &body)
-	if body.Provider != "xai" || body.MaxRequests != capability.MaxProbeRequests || len(body.Models) != 3 {
+	if body.Provider != "xai" || body.MaxRequests != capability.MaxProbeRequests || len(body.Models) != 4 { // and grok-voice-latest, which xAI does not list
 		t.Fatalf("body: %+v", body)
 	}
 	grok := planModelView(t, body, "grok-4.3")
@@ -61,6 +61,9 @@ func TestPlanCapabilitiesSetAndSources(t *testing.T) {
 	}
 	if v := planModelView(t, body, "grok-imagine-video"); v.NotMeasurable == "" {
 		t.Fatalf("a video model is not measured: %+v", v)
+	}
+	if v := planModelView(t, body, "grok-voice-latest"); v.NotMeasurable == "" {
+		t.Fatalf("a voice model is not measured: %+v", v)
 	}
 
 	// Set by the owner, then back to automatic.

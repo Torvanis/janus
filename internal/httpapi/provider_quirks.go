@@ -232,6 +232,20 @@ func (s *Server) learnCatalogRefusal(ctx context.Context, model *store.Model, ad
 		return fixed(quirkRetry{body: body, viaResponses: true})
 	}
 	sent := strings.ToLower(strings.TrimSpace(subscription.RequestedEffort(m)))
+	if use, refused := s.higherSearchEffort(ctx, sent, raw); refused {
+		// The provider does not search with this effort. The model takes it,
+		// so nothing is learned about the model itself.
+		if use == "" {
+			return quirkRetry{}, false
+		}
+		m["reasoning_effort"], _ = json.Marshal(use)
+		if fit.reasoning.requested == "" {
+			fit.reasoning.requested = firstNonEmpty(sent, "default")
+		}
+		fit.reasoning.sent = use
+		out, err := json.Marshal(m)
+		return quirkRetry{body: out, viaResponses: viaResponses}, err == nil
+	}
 	if sent != "" {
 		recorded := profileReasoning(model)
 		prev := recorded
@@ -314,9 +328,7 @@ func (s *Server) resendFitted(ctx context.Context, r *http.Request, base adapter
 	if err != nil {
 		return nil, nil, nil, false
 	}
-	if r.URL.RawQuery != "" {
-		prepared.URL += "?" + r.URL.RawQuery
-	}
+	prepared.AddQuery(r.URL.RawQuery)
 	out, err := http.NewRequestWithContext(ctx, r.Method, prepared.URL, bytes.NewReader(prepared.Body))
 	if err != nil {
 		return nil, nil, nil, false
