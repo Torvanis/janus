@@ -132,7 +132,7 @@ func OpenWithOptions(ctx context.Context, url string, opts PoolOptions) (*Store,
 		db.SetConnMaxLifetime(time.Hour)
 		db.SetConnMaxIdleTime(connMaxIdleTime)
 	}
-	pingCtx, cancel := context.WithTimeout(ctx, 10*time.Second)
+	pingCtx, cancel := connectContext(ctx, dialect)
 	defer cancel()
 	if err := db.PingContext(pingCtx); err != nil {
 		_ = db.Close()
@@ -153,6 +153,17 @@ func OpenWithOptions(ctx context.Context, url string, opts PoolOptions) (*Store,
 		s.ro = ro
 	}
 	return s, nil
+}
+
+// connectContext limits the first connection to a database server, which may be
+// out of reach. A SQLite file has no limit of its own: the first connection
+// creates it and turns on write-ahead logging, and that takes as long as the
+// disk needs. Giving up on a slow disk would stop a new installation.
+func connectContext(ctx context.Context, dialect Dialect) (context.Context, context.CancelFunc) {
+	if dialect == DialectSQLite {
+		return context.WithCancel(ctx)
+	}
+	return context.WithTimeout(ctx, 10*time.Second)
 }
 
 // sqliteWriterDSN adds the settings the writer connection needs. They are part
